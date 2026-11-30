@@ -186,6 +186,45 @@ func TestManager_TrustedReleasePubKeysFailClosed(t *testing.T) {
 	}
 }
 
+func TestDownload_AcceptsChecksumVariants(t *testing.T) {
+	payload := []byte("release-binary-checksum-variants")
+	sum := sha3.Sum256(payload)
+	lower := hex.EncodeToString(sum[:])
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	defer ts.Close()
+
+	for _, form := range []string{lower, strings.ToUpper(lower), "0x" + lower, "  " + lower + "\n"} {
+		path, err := Download(context.Background(), &Release{
+			DownloadURL: ts.URL,
+			Checksum:    form,
+		})
+		if err != nil {
+			t.Fatalf("checksum form %q rejected: %v", form, err)
+		}
+		_ = os.Remove(path)
+	}
+}
+
+func TestFetchLatestRelease_ChecksumFetchFailureFailsClosed(t *testing.T) {
+	assetName := binaryAssetName()
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/sha" {
+			http.Error(w, "no checksum", http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"tag_name":"v1.2.3","assets":[{"name":"` + assetName + `","browser_download_url":"http://example.invalid/bin"},{"name":"` + assetName + `.sha3sum","browser_download_url":"` + ts.URL + `/sha"}]}`))
+	}))
+	defer ts.Close()
+
+	if _, err := FetchLatestRelease(context.Background(), ts.URL); err == nil {
+		t.Fatal("expected FetchLatestRelease to fail when the checksum asset is unavailable")
+	}
+}
+
 func TestScheduler_RejectsNonValidatorProposer(t *testing.T) {
 	valA, err := crypto.NewWallet()
 	if err != nil {

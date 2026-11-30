@@ -199,7 +199,7 @@ func (mp *Mempool) Add(tx *core.Transaction) error {
 			return errors.New("mempool memory limit reached")
 		}
 		cand := mp.minHeap[0]
-		if !higherPriority(tx, cand.tx) {
+		if !canEvict(tx, cand.tx) {
 			mp.rollbackEvictionLocked(replaced, victims)
 			if len(mp.entries) >= mp.maxSize {
 				return errors.New("mempool full")

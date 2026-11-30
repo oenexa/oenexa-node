@@ -24,14 +24,54 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '>=1.24'
+          go-version-file: go.mod
           cache-dependency-path: go.sum
 
-      - name: Go Vet
-        run: go vet ./...
+      - name: Verify Module Graph and Build All Binaries
+        run: |
+          go mod verify
+          go build -mod=readonly ./...
 
-      - name: Run Go Tests
-        run: go test -v ./...
+      - name: Go Vet
+        run: go vet -mod=readonly ./...
+
+      - name: Static Analysis and Security Scan
+        run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.1.6 || true
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.22.4
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          "$(go env GOPATH)/bin/gosec" ./...
+          "$(go env GOPATH)/bin/govulncheck" ./...
+          if command -v golangci-lint >/dev/null 2>&1; then
+            golangci-lint run ./...
+          elif [ -x "$(go env GOPATH)/bin/golangci-lint" ]; then
+            "$(go env GOPATH)/bin/golangci-lint" run ./...
+          fi
+
+      - name: Check for Tracked Secrets and Unpinned Artifacts
+        run: |
+          if git ls-files | grep -E '(^|/)\.env($|\.)|\.pem$|\.key$'; then
+            echo "ERROR: secret or key file tracked in repository"
+            exit 1
+          fi
+          if git grep -n -E 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|ONXC_PASSWORD:[[:space:]]*"[^$]' deploy configs; then
+            echo "ERROR: hardcoded credential or private key detected in deploy/configs"
+            exit 1
+          fi
+
+      - name: Run Go Tests with Race Detector
+        run: |
+          go test -mod=readonly -race -count=1 -timeout 5m ./...
+          (cd deploy/extractions/oenexa-identity && go test -mod=readonly -race -count=1 ./...)
+
+      - name: Fuzz Smoke Tests
+        run: |
+          go test -mod=readonly -run='^$' -fuzz=FuzzTransactionValidate -fuzztime=5s ./internal/core
+          go test -mod=readonly -run='^$' -fuzz=FuzzBinaryBlockDecode -fuzztime=5s ./internal/storage
+          go test -mod=readonly -run='^$' -fuzz=FuzzP2PPacketDecode -fuzztime=5s ./internal/p2p
+          go test -mod=readonly -run='^$' -fuzz=FuzzJSONRPCDispatch -fuzztime=5s ./internal/rpc
+          go test -mod=readonly -run='^$' -fuzz=FuzzWASMInstrumentGas -fuzztime=5s ./internal/vm
+          go test -mod=readonly -run='^$' -fuzz=FuzzTransactionGobDecode -fuzztime=5s ./test
 
   build-and-push:
     needs: quality-and-tests

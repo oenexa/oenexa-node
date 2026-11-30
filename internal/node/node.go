@@ -305,7 +305,10 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 		trustedRelKeys = append(trustedRelKeys, pk)
 	}
 
-	scheduler := upgrade.NewScheduler(len(validators), nil)
+	scheduler := upgrade.NewScheduler(len(validators), func(p *upgrade.Proposal) {
+		n.upgradeMgr.OnUpgradeReady(p)
+	})
+	scheduler.SetMinActivationDelay(cfg.Upgrade.MinActivationDelay)
 	scheduler.SetValidatorChecker(func(addr [crypto.AddressSize]byte) bool {
 		return valAllowed[addr]
 	})
@@ -314,6 +317,7 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 		CheckInterval:         cfg.Upgrade.CheckInterval.Duration,
 		AutoApply:             cfg.Upgrade.AutoApply,
 		TrustedReleasePubKeys: trustedRelKeys,
+		Disabled:              cfg.Upgrade.Disabled,
 	}, scheduler)
 
 	hwmPath := resolveDataPath(cfg.Node.DataDir, "validator_hwm.json")
@@ -364,7 +368,7 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 			listenPort = p
 		}
 	}
-	
+
 	identity := p2p.NewIdentity(wallet.PublicKey, wallet.PrivateKey, listenAddr)
 	p2pNode, p2pErr := p2p.NewNode(identity, listenPort)
 	if p2pErr != nil {
@@ -399,7 +403,17 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 			if n.syncer != nil && blk != nil {
 				n.syncer.ObservePeerHeight(pid.String(), blk.Header.Height+1)
 			}
-			if n.engine != nil {
+			if n.engine != nil && blk != nil {
+				curH := n.engine.Height()
+				if blk.Header.Height < curH {
+					if existing := n.engine.BlockByHeight(blk.Header.Height); existing != nil && existing.Hash == blk.Hash {
+						return nil
+					}
+				} else if blk.Header.Height > curH {
+					// Keep the block eligible for a retry after catch-up: treating it
+					// as accepted here would mark it seen and permanently drop it.
+					return p2p.ErrBlockDeferred
+				}
 				return n.engine.ProcessProposal(blk)
 			}
 			return nil

@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"runtime"
-	"strings"
 	"time"
 )
 
@@ -18,7 +17,7 @@ var ErrNoRelease = errors.New("no published releases found")
 const (
 	// DefaultReleaseURL is the GitHub Releases API endpoint.
 	// Override via Config.ReleaseURL.
-	DefaultReleaseURL = "https://api.github.com/repos/oenexa/oenexa-node/releases/latest"
+	DefaultReleaseURL = "https://api.github.com/repos/oenexa/oenexa-explore/releases/latest"
 
 	httpTimeout = 30 * time.Second
 )
@@ -92,12 +91,15 @@ func FetchLatestRelease(ctx context.Context, apiURL string) (*Release, error) {
 		if a.Name == wantName {
 			downloadURL = a.BrowserDownloadURL
 		}
-		if a.Name == checksumName {
-			// Fetch the checksum asset inline (it's tiny).
+		if a.Name == checksumName && checksum == "" {
+			// Fetch the checksum asset inline (it's tiny). A failed fetch must not
+			// silently produce a release with no checksum: Download would then
+			// fail later and the manager could never apply the upgrade.
 			cs, err := fetchText(ctx, client, a.BrowserDownloadURL)
-			if err == nil {
-				checksum = strings.TrimSpace(cs)
+			if err != nil {
+				return nil, fmt.Errorf("fetch checksum asset: %w", err)
 			}
+			checksum = normalizeChecksum(cs)
 		}
 	}
 
@@ -135,6 +137,9 @@ func fetchText(ctx context.Context, client *http.Client, url string) (string, er
 		return "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("checksum endpoint returned HTTP %d", resp.StatusCode)
+	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 256))
 	if err != nil {
 		return "", err

@@ -50,6 +50,46 @@ func TestP2P_InvalidBlockDoesNotPoisonSeenCache(t *testing.T) {
 	}
 }
 
+func TestP2P_DeferredBlockCanBeRetried(t *testing.T) {
+	w, _ := oenexaCrypto.NewWallet()
+	n, err := NewNode(NewIdentity(w.PublicKey, w.PrivateKey, "127.0.0.1:0"), 0)
+	if err != nil {
+		t.Fatalf("NewNode: %v", err)
+	}
+	defer func() { _ = n.Close() }()
+
+	blk, err := core.NewBlock(1, oenexaCrypto.ZeroHash, oenexaCrypto.ZeroHash,
+		time.Now().UnixNano(), w.Address, nil, 0, core.InitialBaseFee, 0)
+	if err != nil {
+		t.Fatalf("NewBlock: %v", err)
+	}
+	if err := blk.SignHeader(w.PrivateKey); err != nil {
+		t.Fatalf("SignHeader: %v", err)
+	}
+
+	calls := 0
+	n.OnBlockReceived = func(_ peer.ID, _ *core.Block) error {
+		calls++
+		if calls == 1 {
+			return ErrBlockDeferred
+		}
+		return nil
+	}
+
+	if err := n.ProcessIncomingBlock(peer.ID("honest"), blk); err != nil {
+		t.Fatalf("deferred block should not be an error: %v", err)
+	}
+	if n.hasSeenBlock(blk.Hash) {
+		t.Fatal("deferred block was marked seen before validation")
+	}
+	if err := n.ProcessIncomingBlock(peer.ID("honest"), blk); err != nil {
+		t.Fatalf("retry of deferred block failed: %v", err)
+	}
+	if calls != 2 || !n.hasSeenBlock(blk.Hash) {
+		t.Fatalf("expected deferred block to be retried and then cached, calls=%d", calls)
+	}
+}
+
 func TestP2P_BannedPeerBlockedByConnectionGater(t *testing.T) {
 	w1, _ := oenexaCrypto.NewWallet()
 	w2, _ := oenexaCrypto.NewWallet()

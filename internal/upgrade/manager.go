@@ -10,8 +10,10 @@ import (
 )
 
 var (
-	computeFileHashFunc = ComputeFileHash
-	applyBinaryFunc     = Apply
+	fetchLatestReleaseFunc = FetchLatestRelease
+	downloadFunc           = Download
+	computeFileHashFunc    = ComputeFileHash
+	applyBinaryFunc        = Apply
 )
 
 // Config holds all settings for the upgrade manager.
@@ -35,10 +37,14 @@ type Config struct {
 	// binaries to carry a valid detached ML-DSA-65 signature (<DownloadURL>.sig)
 	// verifiable against one of these public keys before execution.
 	TrustedReleasePubKeys [][]byte
+
+	// Disabled explicitly turns off release polling (used by dev/test configs
+	// that set release_url = "" rather than falling back to the public endpoint).
+	Disabled bool
 }
 
 func (c *Config) defaults() {
-	if c.ReleaseURL == "" {
+	if !c.Disabled && c.ReleaseURL == "" {
 		c.ReleaseURL = DefaultReleaseURL
 	}
 	if c.CheckInterval <= 0 {
@@ -54,7 +60,8 @@ func (c *Config) defaults() {
 type Manager struct {
 	cfg       Config
 	scheduler *Scheduler
-	once      sync.Once // ensures we only apply once per session
+	applyMu   sync.Mutex
+	applied   bool // only set after a verified release was successfully applied
 }
 
 // NewManager creates an upgrade Manager.
@@ -66,6 +73,11 @@ func NewManager(cfg Config, scheduler *Scheduler) *Manager {
 
 // Run starts the periodic release-check loop; blocks until ctx is cancelled.
 func (m *Manager) Run(ctx context.Context) {
+	if m.cfg.Disabled {
+		log.Println("[upgrade] release polling disabled by configuration")
+		return
+	}
+
 	// Clean up any leftover .old binary from a previous upgrade.
 	cleanOldBinary()
 
@@ -91,7 +103,10 @@ func (m *Manager) Run(ctx context.Context) {
 
 // check fetches the latest release and, if appropriate, downloads and applies it.
 func (m *Manager) check(ctx context.Context) {
-	rel, err := FetchLatestRelease(ctx, m.cfg.ReleaseURL)
+	if m.cfg.Disabled {
+		return
+	}
+	rel, err := fetchLatestReleaseFunc(ctx, m.cfg.ReleaseURL)
 	if err != nil {
 		if errors.Is(err, ErrNoRelease) {
 			log.Printf("[upgrade] no published releases yet (running %s)", Current())
@@ -128,53 +143,89 @@ func (m *Manager) check(ctx context.Context) {
 	m.applyRelease(ctx, rel)
 }
 
-// applyRelease downloads, verifies, and applies a release.
-// Protected by sync.Once so only one upgrade runs per process lifetime.
+// applyRelease downloads, verifies, and applies a release. Only one attempt runs
+// at a time. A failed download/checksum/signature check does not consume the
+// attempt, so a later poll can retry after a transient failure.
 func (m *Manager) applyRelease(ctx context.Context, rel *Release) {
-	m.once.Do(func() {
-		log.Printf("[upgrade] downloading %s from %s", rel.Version, rel.DownloadURL)
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+	if m.applied {
+		return
+	}
 
-		tmpPath, err := Download(ctx, rel)
-		if err != nil {
-			log.Printf("[upgrade] download failed: %v", err)
-			return
-		}
+	log.Printf("[upgrade] downloading %s from %s", rel.Version, rel.DownloadURL)
 
-		// Re-verify on-disk checksum before replacing the binary (defence-in-depth).
-		onDisk, hashErr := computeFileHashFunc(tmpPath)
-		if hashErr != nil {
-			log.Printf("[upgrade] on-disk hash error: %v — aborting", hashErr)
+	tmpPath, err := downloadFunc(ctx, rel)
+	if err != nil {
+		log.Printf("[upgrade] download failed: %v", err)
+		return
+	}
+
+	// Re-verify on-disk checksum before replacing the binary (defence-in-depth).
+	onDisk, hashErr := computeFileHashFunc(tmpPath)
+	if hashErr != nil {
+		log.Printf("[upgrade] on-disk hash error: %v — aborting", hashErr)
+		_ = os.Remove(tmpPath)
+		return
+	}
+	want := normalizeChecksum(rel.Checksum)
+	if normalizeChecksum(onDisk) != want {
+		log.Printf("[upgrade] on-disk checksum mismatch (want=%s got=%s) — aborting",
+			want, onDisk)
+		_ = os.Remove(tmpPath)
+		return
+	}
+
+	// Verify detached ML-DSA-65 release signature if trusted maintainer keys are configured.
+	if len(m.cfg.TrustedReleasePubKeys) > 0 {
+		sigBytes, sigErr := fetchReleaseSignature(ctx, rel.DownloadURL+".sig")
+		if sigErr != nil {
+			log.Printf("[upgrade] release signature fetch failed (%v) — aborting", sigErr)
 			_ = os.Remove(tmpPath)
 			return
 		}
-		if onDisk != rel.Checksum {
-			log.Printf("[upgrade] on-disk checksum mismatch (want=%s got=%s) — aborting",
-				rel.Checksum, onDisk)
+		if verErr := VerifyReleaseSignature(tmpPath, sigBytes, m.cfg.TrustedReleasePubKeys); verErr != nil {
+			log.Printf("[upgrade] release signature invalid (%v) — aborting", verErr)
 			_ = os.Remove(tmpPath)
 			return
 		}
+	}
+	log.Printf("[upgrade] verified %s (SHA-3-256 ✓); applying…", rel.Version)
 
-		// Verify detached ML-DSA-65 release signature if trusted maintainer keys are configured.
-		if len(m.cfg.TrustedReleasePubKeys) > 0 {
-			sigBytes, sigErr := fetchReleaseSignature(ctx, rel.DownloadURL+".sig")
-			if sigErr != nil {
-				log.Printf("[upgrade] release signature fetch failed (%v) — aborting", sigErr)
-				_ = os.Remove(tmpPath)
-				return
-			}
-			if verErr := VerifyReleaseSignature(tmpPath, sigBytes, m.cfg.TrustedReleasePubKeys); verErr != nil {
-				log.Printf("[upgrade] release signature invalid (%v) — aborting", verErr)
-				_ = os.Remove(tmpPath)
-				return
-			}
-		}
-		log.Printf("[upgrade] verified %s (SHA-3-256 ✓); applying…", rel.Version)
+	// Apply does not return on success (POSIX exec / Windows exit).
+	if err := applyBinaryFunc(tmpPath); err != nil {
+		log.Printf("[upgrade] apply failed: %v", err)
+		return
+	}
+	m.applied = true
+}
 
-		// Apply does not return on success (POSIX exec / Windows exit).
-		if err := applyBinaryFunc(tmpPath); err != nil {
-			log.Printf("[upgrade] apply failed: %v", err)
-		}
-	})
+// OnUpgradeReady is the Scheduler ready callback for a governance upgrade that
+// reached its activation height. It only applies a release whose version matches
+// the scheduled proposal, so an unrelated newer release cannot bypass quorum.
+func (m *Manager) OnUpgradeReady(p *Proposal) {
+	if p == nil || m.cfg.Disabled {
+		return
+	}
+	log.Printf("[upgrade] scheduled upgrade %s reached activation height %d",
+		p.TargetVersion, p.TargetHeight)
+	if !m.cfg.AutoApply {
+		log.Printf("[upgrade] auto-apply disabled; manual upgrade required to %s", p.TargetVersion)
+		return
+	}
+
+	ctx := context.Background()
+	rel, err := fetchLatestReleaseFunc(ctx, m.cfg.ReleaseURL)
+	if err != nil {
+		log.Printf("[upgrade] scheduled upgrade release check failed: %v", err)
+		return
+	}
+	if !rel.Version.Equal(p.TargetVersion) {
+		log.Printf("[upgrade] scheduled version %s does not match published release %s — skipping",
+			p.TargetVersion, rel.Version)
+		return
+	}
+	m.applyRelease(ctx, rel)
 }
 
 // OnBlock forwards the block height to the Scheduler (if configured).

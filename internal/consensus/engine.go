@@ -52,11 +52,11 @@ type Engine struct {
 	execVM       *vm.VM
 	upgradeMgr   *upgrade.Manager
 
-	chainBase        uint64
-	chain            []*core.Block
-	commitCh         chan *core.Block
-	blockByHeightFn  func(uint64) (*core.Block, error)
-	blockByHashFn    func([crypto.HashSize]byte) (*core.Block, error)
+	chainBase       uint64
+	chain           []*core.Block
+	commitCh        chan *core.Block
+	blockByHeightFn func(uint64) (*core.Block, error)
+	blockByHashFn   func([crypto.HashSize]byte) (*core.Block, error)
 
 	// BFT round and locking state
 	step            BFTStep
@@ -1012,4 +1012,12 @@ func (e *Engine) Commit(blk *core.Block, snap *state.DB) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.commit(blk, snap)
+}
+
+// CommitWithResults finalizes a block together with the execution results returned
+// by BuildBlockWithResults, so persistence hooks can store accurate receipts.
+func (e *Engine) CommitWithResults(blk *core.Block, snap *state.DB, results []*state.TxResult) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.commitWithResultsLocked(blk, snap, results)
 }

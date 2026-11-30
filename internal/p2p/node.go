@@ -374,9 +374,13 @@ func readFramedJSON(r io.Reader, maxLen int, out interface{}) error {
 	if size == 0 || int(size) > maxLen {
 		return fmt.Errorf("p2p framed message length %d outside (0, %d]", size, maxLen)
 	}
-	buf := make([]byte, size)
-	if _, err := io.ReadFull(r, buf); err != nil {
+	// Read incrementally via LimitReader rather than preallocating up to 16 MiB on unverified headers.
+	buf, err := io.ReadAll(io.LimitReader(r, int64(size)))
+	if err != nil {
 		return err
+	}
+	if len(buf) != int(size) {
+		return io.ErrUnexpectedEOF
 	}
 	return json.Unmarshal(buf, out)
 }
@@ -678,6 +682,12 @@ func (n *Node) markSeenBlock(hash [oenexaCrypto.HashSize]byte) {
 	n.seenBlocks[hash] = time.Now()
 }
 
+// ErrBlockDeferred indicates that an incoming block is well-formed but cannot be
+// processed yet (for example, it arrived before local catch-up). The P2P layer
+// must neither reward nor penalize the peer, and must keep the block eligible for
+// a later retry instead of caching its hash as already handled.
+var ErrBlockDeferred = errors.New("block deferred")
+
 // ProcessIncomingBlock validates an incoming block before adding its hash to the
 // deduplication cache, preventing spoofed-signature censorship attacks.
 func (n *Node) ProcessIncomingBlock(pid peer.ID, block *core.Block) error {
@@ -700,6 +710,10 @@ func (n *Node) ProcessIncomingBlock(pid peer.ID, block *core.Block) error {
 
 	if n.OnBlockReceived != nil {
 		err := n.OnBlockReceived(pid, block)
+		if errors.Is(err, ErrBlockDeferred) {
+			// Not validated yet: do not penalize or reward, and do not mark seen.
+			return nil
+		}
 		if err != nil {
 			if n.rm != nil {
 				n.rm.Penalize(pid, PenaltyInvalidBlock, err.Error())

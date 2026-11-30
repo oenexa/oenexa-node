@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 
 	"github.com/oenexa/oenexa/internal/crypto"
@@ -14,6 +15,7 @@ var (
 	ErrTimelockViolation    = errors.New("governance timelock violation: activation height is within mandatory lock period")
 	ErrProposalVetoed       = errors.New("governance proposal has been vetoed by security council")
 	ErrUnauthorizedProposer = errors.New("proposer is not an active validator")
+	ErrConflictingHeight    = errors.New("validator already voted for a different activation height of this version")
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -28,6 +30,13 @@ type Proposal struct {
 	Proposer      [crypto.AddressSize]byte
 	PublicKey     []byte
 	Signature     []byte // ML-DSA-65 over payload()
+}
+
+// proposalKey identifies a proposal by both version and activation height.
+// Votes for different heights must never be pooled together: doing so lets
+// nodes schedule different activation heights depending on gossip arrival order.
+func proposalKey(p *Proposal) string {
+	return fmt.Sprintf("%s@%d", p.TargetVersion.String(), p.TargetHeight)
 }
 
 // payload returns the canonical bytes that are signed.
@@ -76,14 +85,15 @@ type ReadyFunc func(proposal *Proposal)
 // enforces minimum timelock delays, and processes emergency vetoes.
 type Scheduler struct {
 	mu                 sync.Mutex
-	proposals          map[string]*Proposal       // version string → proposal
-	votes              map[string]map[string]bool // version string → voterAddrHex → bool
-	scheduled          *Proposal                  // proposal that reached quorum
-	quorumHeights      map[string]uint64          // version string → height when quorum reached
-	vetoed             map[string]bool            // version string → true if vetoed
-	vetoReasons        map[string]string          // version string → audit rationale
+	proposals          map[string]*Proposal         // version@height → proposal
+	votes              map[string]map[string]bool   // version@height → voterAddrHex → bool
+	voterHeight        map[string]map[string]uint64 // version → voterAddrHex → chosen height
+	scheduled          *Proposal                    // proposal that reached quorum
+	quorumHeights      map[string]uint64            // version@height → height when quorum reached
+	vetoed             map[string]bool              // version string → true if vetoed
+	vetoReasons        map[string]string            // version string → audit rationale
 	currentHeight      uint64
-	minActivationDelay uint64                     // min blocks delay between quorum & target height (e.g. 86400 blocks)
+	minActivationDelay uint64 // min blocks delay between quorum & target height (e.g. 86400 blocks)
 	totalVoters        int
 	allowedProposer    func([crypto.AddressSize]byte) bool
 	onReady            ReadyFunc
@@ -95,6 +105,7 @@ func NewScheduler(totalVoters int, onReady ReadyFunc) *Scheduler {
 	return &Scheduler{
 		proposals:     make(map[string]*Proposal),
 		votes:         make(map[string]map[string]bool),
+		voterHeight:   make(map[string]map[string]uint64),
 		quorumHeights: make(map[string]uint64),
 		vetoed:        make(map[string]bool),
 		vetoReasons:   make(map[string]string),
@@ -129,6 +140,15 @@ func (s *Scheduler) Veto(versionKey string, reason string) error {
 	if s.scheduled != nil && s.scheduled.TargetVersion.String() == versionKey {
 		s.scheduled = nil
 	}
+	// Remove proposals and votes for every height of the vetoed version.
+	for key := range s.proposals {
+		if strings.HasPrefix(key, versionKey+"@") {
+			delete(s.proposals, key)
+			delete(s.votes, key)
+			delete(s.quorumHeights, key)
+		}
+	}
+	delete(s.voterHeight, versionKey)
 	return nil
 }
 
@@ -147,21 +167,39 @@ func (s *Scheduler) AddProposal(p *Proposal) (bool, error) {
 		return false, fmt.Errorf("%w: %s", ErrUnauthorizedProposer, crypto.AddressToHex(p.Proposer))
 	}
 
-	key := p.TargetVersion.String()
-	if s.vetoed[key] {
-		return false, fmt.Errorf("%w: %s", ErrProposalVetoed, s.vetoReasons[key])
+	version := p.TargetVersion.String()
+	if s.vetoed[version] {
+		return false, fmt.Errorf("%w: %s", ErrProposalVetoed, s.vetoReasons[version])
 	}
 
+	voterKey := crypto.ToHex(p.Proposer)
+	if prev, voted := s.voterHeight[version][voterKey]; voted && prev != p.TargetHeight {
+		return false, fmt.Errorf("%w: %s voted for %d and %d",
+			ErrConflictingHeight, voterKey, prev, p.TargetHeight)
+	}
+
+	key := proposalKey(p)
 	if _, exists := s.proposals[key]; !exists {
 		s.proposals[key] = p
 		s.votes[key] = make(map[string]bool)
 	}
-
-	voterKey := crypto.ToHex(p.Proposer)
+	if s.voterHeight[version] == nil {
+		s.voterHeight[version] = make(map[string]uint64)
+	}
+	s.voterHeight[version][voterKey] = p.TargetHeight
 	s.votes[key][voterKey] = true
 
 	quorum := s.hasQuorum(key)
-	if quorum && s.scheduled == nil {
+	if !quorum {
+		return false, nil
+	}
+
+	// Only one upgrade can be pending at a time. If several heights of the
+	// same version reach quorum, prefer the earliest activation height so the
+	// outcome does not depend on gossip arrival order.
+	shouldSchedule := s.scheduled == nil ||
+		(s.scheduled.TargetVersion.String() == version && p.TargetHeight < s.scheduled.TargetHeight)
+	if shouldSchedule {
 		if s.minActivationDelay > 0 && p.TargetHeight < s.currentHeight+s.minActivationDelay {
 			return false, fmt.Errorf("%w: target %d < required %d (current %d + delay %d)",
 				ErrTimelockViolation, p.TargetHeight, s.currentHeight+s.minActivationDelay, s.currentHeight, s.minActivationDelay)

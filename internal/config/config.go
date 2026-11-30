@@ -101,6 +101,11 @@ type UpgradeConfig struct {
 	// TrustedReleasePubKeys lists hex-encoded ML-DSA-65 maintainer public keys
 	// allowed to sign downloadable node releases (<DownloadURL>.sig).
 	TrustedReleasePubKeys []string `toml:"trusted_release_pubkeys"`
+	// MinActivationDelay is the minimum number of blocks between a governance
+	// quorum and the scheduled activation height (0 disables the timelock).
+	MinActivationDelay uint64 `toml:"min_activation_delay"`
+	// Disabled is derived from an explicitly empty release_url in the TOML file.
+	Disabled bool `toml:"-"`
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -137,6 +142,11 @@ func Load(path string) (*Config, error) {
 	defer f.Close()
 	if _, err := toml.NewDecoder(f).Decode(cfg); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	// An explicitly empty release_url disables polling instead of falling back
+	// to the public release endpoint.
+	if cfg.Upgrade.ReleaseURL == "" {
+		cfg.Upgrade.Disabled = true
 	}
 	return cfg, nil
 }
@@ -175,9 +185,10 @@ func Default() *Config {
 			ListenAddr: "0.0.0.0:9090",
 		},
 		Upgrade: UpgradeConfig{
-			ReleaseURL:    "https://api.github.com/repos/oenexa/oenexa-explore/releases/latest",
-			CheckInterval: duration{time.Hour},
-			AutoApply:     false,
+			ReleaseURL:         "https://api.github.com/repos/oenexa/oenexa-explore/releases/latest",
+			CheckInterval:      duration{time.Hour},
+			AutoApply:          false,
+			MinActivationDelay: 86_400, // ~48h at 2s/block
 		},
 	}
 }

@@ -27,12 +27,32 @@ func TestDefault_Fields(t *testing.T) {
 	if cfg.Upgrade.CheckInterval.Duration < time.Minute {
 		t.Error("Upgrade.CheckInterval should be >= 1 minute")
 	}
+	if cfg.Upgrade.MinActivationDelay < 86_400 {
+		t.Error("Upgrade.MinActivationDelay should enforce at least a 48h timelock by default")
+	}
 }
 
 func TestTestnetDefault_NetworkID(t *testing.T) {
 	cfg := config.TestnetDefault()
 	if cfg.Chain.NetworkID != 2 {
 		t.Errorf("testnet NetworkID: want 2, got %d", cfg.Chain.NetworkID)
+	}
+}
+
+func TestLoad_EmptyReleaseURLDisablesUpgradePolling(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.toml")
+	if err := os.WriteFile(path, []byte("[upgrade]\nrelease_url = \"\"\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Upgrade.Disabled {
+		t.Fatal("explicitly empty release_url should disable upgrade polling")
+	}
+	if config.Default().Upgrade.Disabled {
+		t.Fatal("default configuration must keep upgrade polling enabled")
 	}
 }
 

@@ -25,6 +25,20 @@ const (
 // ErrMissingChecksum is returned when a release omits its SHA-3-256 digest.
 var ErrMissingChecksum = errors.New("missing required SHA-3-256 checksum")
 
+// normalizeChecksum accepts the common hex digest spellings (upper/lower case,
+// optional 0x prefix, surrounding whitespace) used by release metadata.
+func normalizeChecksum(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "0x")
+	s = strings.TrimPrefix(s, "0X")
+	return strings.ToLower(s)
+}
+
+func validChecksum(s string) bool {
+	raw, err := hex.DecodeString(s)
+	return err == nil && len(raw) == 32 // SHA3-256 digest size
+}
+
 var (
 	maxDownloadBytes int64 = 256 << 20 // 256 MiB safety cap on release binaries
 	createTemp             = os.CreateTemp
@@ -39,9 +53,12 @@ func Download(ctx context.Context, rel *Release) (string, error) {
 	if rel == nil || strings.TrimSpace(rel.DownloadURL) == "" {
 		return "", errors.New("missing release download URL")
 	}
-	expectedChecksum := strings.ToLower(strings.TrimSpace(rel.Checksum))
+	expectedChecksum := normalizeChecksum(rel.Checksum)
 	if expectedChecksum == "" {
 		return "", ErrMissingChecksum
+	}
+	if !validChecksum(expectedChecksum) {
+		return "", fmt.Errorf("invalid SHA-3-256 checksum format: %q", rel.Checksum)
 	}
 
 	// Resolve destination directory (same as the running binary so that an

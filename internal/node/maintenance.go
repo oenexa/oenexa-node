@@ -178,7 +178,6 @@ func BuildReceipts(blk *core.Block, results []*state.TxResult) []*storage.TxRece
 			BlockHash:   blk.Hash,
 			BlockHeight: blk.Header.Height,
 			TxIndex:     uint32(i), // #nosec G115 -- block tx count bounded
-			Success:     true,
 		}
 		if i < len(results) && results[i] != nil {
 			r := results[i]
@@ -191,6 +190,9 @@ func BuildReceipts(blk *core.Block, results []*state.TxResult) []*storage.TxRece
 				rcpt.Error = r.Error.Error()
 			}
 			rcpt.ReturnData = r.ReturnData
+		} else {
+			// Never report success when the execution result is unavailable.
+			rcpt.Error = "execution result unavailable"
 		}
 		out[i] = rcpt
 	}

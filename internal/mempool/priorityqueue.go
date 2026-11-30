@@ -26,6 +26,14 @@ func higherPriority(a, b *core.Transaction) bool {
 	return bytes.Compare(a.Hash[:], b.Hash[:]) < 0
 }
 
+// canEvict requires a strictly higher fee. The timestamp/hash tie-breakers in
+// higherPriority are only for deterministic ordering; they must never allow an
+// equal-fee transaction to displace an already accepted transaction (which
+// would let a full pool be churned for free).
+func canEvict(incoming, victim *core.Transaction) bool {
+	return incoming.GasPrice > victim.GasPrice
+}
+
 // maxTxHeap orders entries from highest priority (index 0) to lowest.
 type maxTxHeap []*poolEntry
 

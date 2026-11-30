@@ -16,7 +16,7 @@ BOLD='\033[1m'
 NC='\033[0m' # No Color
 
 # Default parameters
-NODE_REPO="https://github.com/oenexa/oenexa-node.git"
+NODE_REPO="https://github.com/oenexa/oenexa-explore.git"
 EXPLORER_REPO="https://github.com/oenexa/oenexa-explorer.git"
 BRANCH="main"
 FRONTEND_PORT=3000
@@ -202,7 +202,7 @@ if [ -d "oenexa-node/.git" ]; then
 else
     echo "      Cloning oenexa-node ($NODE_REPO) branch $BRANCH..."
     if ! git clone -b "$BRANCH" --depth 1 "$NODE_REPO" oenexa-node 2>/dev/null; then
-        echo -e "      ${YELLOW}oenexa/oenexa-node not yet public; cloning from local workspace as fallback...${NC}"
+        echo -e "      ${YELLOW}oenexa/oenexa-explore not yet public; cloning from local workspace as fallback...${NC}"
         git clone -b "$BRANCH" --depth 1 ../ oenexa-node
     fi
 fi

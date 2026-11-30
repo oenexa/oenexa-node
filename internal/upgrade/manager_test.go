@@ -61,6 +61,45 @@ func TestManager_FetchFailure(t *testing.T) {
 	m.check(ctx)
 }
 
+func TestManager_OnUpgradeReady_AppliesMatchingVersionOnly(t *testing.T) {
+	origFetch := fetchLatestReleaseFunc
+	origDownload := downloadFunc
+	origHash := computeFileHashFunc
+	origApply := applyBinaryFunc
+	defer func() {
+		fetchLatestReleaseFunc = origFetch
+		downloadFunc = origDownload
+		computeFileHashFunc = origHash
+		applyBinaryFunc = origApply
+	}()
+
+	target := Version{Major: 9, Minor: 9, Patch: 9}
+	rel := &Release{
+		Version:     target,
+		DownloadURL: "http://example.invalid/bin",
+		Checksum:    "5c70c10245e6eb0fe36bd6bb8afc39f7b90ee356edae4409393fbcfdf65c1315",
+	}
+	fetchLatestReleaseFunc = func(context.Context, string) (*Release, error) { return rel, nil }
+	downloadFunc = func(context.Context, *Release) (string, error) { return "/tmp/verified-release", nil }
+	computeFileHashFunc = func(string) (string, error) { return rel.Checksum, nil }
+	applied := 0
+	applyBinaryFunc = func(string) error {
+		applied++
+		return nil
+	}
+
+	m := NewManager(Config{AutoApply: true}, nil)
+	m.OnUpgradeReady(&Proposal{TargetVersion: Version{Major: 8}, TargetHeight: 100})
+	if applied != 0 {
+		t.Fatalf("a mismatched published release must not be applied, applied=%d", applied)
+	}
+
+	m.OnUpgradeReady(&Proposal{TargetVersion: target, TargetHeight: 100})
+	if applied != 1 {
+		t.Fatalf("matching scheduled release should be applied once, applied=%d", applied)
+	}
+}
+
 func TestManager_Run(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -130,6 +169,48 @@ func TestManager_ApplyRelease_DownloadError(t *testing.T) {
 		Version:     Current(),
 		DownloadURL: "http://127.0.0.1:0", // Invalid URL
 	})
+}
+
+func TestManager_ApplyRelease_RetriesAfterTransientFailure(t *testing.T) {
+	origDownload := downloadFunc
+	origHash := computeFileHashFunc
+	origApply := applyBinaryFunc
+	defer func() {
+		downloadFunc = origDownload
+		computeFileHashFunc = origHash
+		applyBinaryFunc = origApply
+	}()
+
+	rel := &Release{
+		Version:     Version{Major: 9, Minor: 9, Patch: 9},
+		DownloadURL: "http://example.invalid/bin",
+		Checksum:    "5c70c10245e6eb0fe36bd6bb8afc39f7b90ee356edae4409393fbcfdf65c1315",
+	}
+
+	calls := 0
+	downloadFunc = func(context.Context, *Release) (string, error) {
+		calls++
+		if calls == 1 {
+			return "", errors.New("transient network failure")
+		}
+		return "/tmp/verified-release", nil
+	}
+	computeFileHashFunc = func(string) (string, error) { return normalizeChecksum(rel.Checksum), nil }
+	applied := false
+	applyBinaryFunc = func(string) error {
+		applied = true
+		return nil
+	}
+
+	m := NewManager(Config{AutoApply: true}, nil)
+	m.applyRelease(context.Background(), rel)
+	if applied || calls != 1 {
+		t.Fatalf("first attempt should fail without applying: applied=%v calls=%d", applied, calls)
+	}
+	m.applyRelease(context.Background(), rel)
+	if !applied || calls != 2 {
+		t.Fatalf("second attempt should retry and apply: applied=%v calls=%d", applied, calls)
+	}
 }
 
 func TestFetchLatestRelease_NotFoundReturnsErrNoRelease(t *testing.T) {

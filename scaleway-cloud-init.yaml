@@ -145,7 +145,7 @@ write_files:
       listen_addr = "0.0.0.0:9090"
 
       [upgrade]
-      release_url    = "https://api.github.com/repos/oenexa/oenexa-node/releases/latest"
+      release_url    = "https://api.github.com/repos/oenexa/oenexa-explore/releases/latest"
       check_interval = "1h"
       auto_apply     = false
 
@@ -223,7 +223,7 @@ write_files:
     content: |
       [Unit]
       Description=OENEXA (ONXC) Quantum-Shielded Layer-1 Blockchain Stack
-      Documentation=https://github.com/oenexa/oenexa-node
+      Documentation=https://github.com/oenexa/oenexa-explore
       After=docker.service network-online.target
       Requires=docker.service
       Wants=network-online.target
@@ -380,9 +380,9 @@ runcmd:
     # Clone oenexa-node
     if [ ! -d "/opt/oenexa/src/oenexa-node" ]; then
       if [ -n "$GH_TOKEN" ]; then
-        git clone "https://${GH_TOKEN}@github.com/oenexa/oenexa-node.git" /opt/oenexa/src/oenexa-node >> /var/log/oenexa-deploy.log 2>&1 || true
+        git clone "https://${GH_TOKEN}@github.com/oenexa/oenexa-explore.git" /opt/oenexa/src/oenexa-node >> /var/log/oenexa-deploy.log 2>&1 || true
       else
-        git clone "https://github.com/oenexa/oenexa-node.git" /opt/oenexa/src/oenexa-node >> /var/log/oenexa-deploy.log 2>&1 || true
+        git clone "https://github.com/oenexa/oenexa-explore.git" /opt/oenexa/src/oenexa-node >> /var/log/oenexa-deploy.log 2>&1 || true
       fi
     fi
 

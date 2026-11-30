@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     OENEXA (ONXC) — Unified Docker Deployment & Runner Script (PowerShell)
     Clones latest main branch of backend and frontend, builds, and runs via Docker.
@@ -36,7 +36,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$NodeRepo = "https://github.com/oenexa/oenexa-node.git"
+$NodeRepo = "https://github.com/oenexa/oenexa-explore.git"
 $ExplorerRepo = "https://github.com/oenexa/oenexa-explorer.git"
 
 if ($Stop) {

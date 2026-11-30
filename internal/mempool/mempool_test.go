@@ -174,6 +174,28 @@ func TestMempool_Full(t *testing.T) {
 	}
 }
 
+func TestMempool_EqualFeeCannotEvict(t *testing.T) {
+	mp := New(1)
+	existing := signedTx(t, walletA, walletB.Address, 0, core.MinGasPrice)
+	if err := mp.Add(existing); err != nil {
+		t.Fatalf("add existing tx: %v", err)
+	}
+
+	// An older timestamp would win the deterministic ordering tie-breaker, but
+	// an equal-fee transaction must never displace an accepted one.
+	challenger := signedTx(t, walletB, walletA.Address, 0, core.MinGasPrice)
+	challenger.Timestamp = existing.Timestamp - 1
+	if err := challenger.Sign(walletB.PrivateKey); err != nil {
+		t.Fatalf("re-sign challenger: %v", err)
+	}
+	if err := mp.Add(challenger); err == nil {
+		t.Fatal("expected equal-fee challenger to be rejected when pool is full")
+	}
+	if _, ok := mp.Get(existing.Hash); !ok {
+		t.Fatal("existing transaction was evicted by an equal-fee challenger")
+	}
+}
+
 func TestMempool_DynamicFeeEviction(t *testing.T) {
 	mp := New(2)
 	txLow := signedTx(t, walletA, walletB.Address, 0, core.MinGasPrice)

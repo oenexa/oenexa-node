@@ -1,6 +1,7 @@
 package upgrade
 
 import (
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -145,6 +146,76 @@ func TestScheduler_OnBlock_DoesNotFireTwice(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if atomic.LoadInt32(&fired) != 1 {
 		t.Fatalf("onReady should fire exactly once, got %d", atomic.LoadInt32(&fired))
+	}
+}
+
+func TestScheduler_QuorumRequiresSameVersionAndHeight(t *testing.T) {
+	s := NewScheduler(2, nil)
+	second, err := crypto.NewWallet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := crypto.NewWallet()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Two validators, but they voted for different activation heights.
+	p100 := makeProposal(schedWallet, "v5.0.0", 100)
+	if err := p100.Sign(schedWallet.PrivateKey); err != nil {
+		t.Fatal(err)
+	}
+	p200 := makeProposal(second, "v5.0.0", 200)
+	if err := p200.Sign(second.PrivateKey); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, p := range []*Proposal{p100, p200} {
+		quorum, err := s.AddProposal(p)
+		if err != nil {
+			t.Fatalf("AddProposal: %v", err)
+		}
+		if quorum {
+			t.Fatalf("votes for height %d must not form quorum with height 100/200", p.TargetHeight)
+		}
+	}
+	if s.Scheduled() != nil {
+		t.Fatal("no upgrade should be scheduled without a quorum for one height")
+	}
+
+	// A second validator voting for height 100 does reach quorum.
+	p100b := makeProposal(third, "v5.0.0", 100)
+	if err := p100b.Sign(third.PrivateKey); err != nil {
+		t.Fatal(err)
+	}
+	quorum, err := s.AddProposal(p100b)
+	if err != nil || !quorum {
+		t.Fatalf("expected quorum for matching height, got quorum=%v err=%v", quorum, err)
+	}
+	if got := s.Scheduled(); got == nil || got.TargetHeight != 100 {
+		t.Fatalf("expected scheduled proposal at height 100, got %v", got)
+	}
+}
+
+func TestScheduler_RejectsConflictingHeightFromSameValidator(t *testing.T) {
+	s := NewScheduler(1, nil)
+	p200 := makeProposal(schedWallet, "v5.1.0", 200)
+	if err := p200.Sign(schedWallet.PrivateKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddProposal(p200); err != nil {
+		t.Fatal(err)
+	}
+
+	p100 := makeProposal(schedWallet, "v5.1.0", 100)
+	if err := p100.Sign(schedWallet.PrivateKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddProposal(p100); !errors.Is(err, ErrConflictingHeight) {
+		t.Fatalf("expected ErrConflictingHeight, got %v", err)
+	}
+	if got := s.Scheduled(); got == nil || got.TargetHeight != 200 {
+		t.Fatalf("original activation height must remain scheduled, got %v", got)
 	}
 }
 
