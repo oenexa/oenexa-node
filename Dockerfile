@@ -1,7 +1,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # Stage 1 — Build (pinned toolchain, reproducible output)
 # ─────────────────────────────────────────────────────────────────────────────
-FROM golang:1.26.2-alpine3.21 AS builder
+FROM golang:1.26.11-alpine3.21 AS builder
 
 # Version and target architecture injected by Docker Buildx / Make.
 ARG VERSION=v1.0.0
