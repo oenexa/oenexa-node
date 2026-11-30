@@ -82,3 +82,17 @@ func TestNode_SyncReqCapAndVoteValidation(t *testing.T) {
 	w, _ := crypto.NewWallet()
 	_ = w
 }
+
+func TestNode_RemoteValidatorRequiresPublicKey(t *testing.T) {
+	remote, _ := crypto.NewWallet()
+	cfg := config.Default()
+	cfg.Node.DataDir = t.TempDir()
+	cfg.Chain.Validators = []string{crypto.AddressToHex(remote.Address)}
+	cfg.RPC.Enabled = false
+	cfg.Metrics.Enabled = false
+	cfg.P2P.ListenAddr = "127.0.0.1:0"
+
+	if _, err := New(cfg, ""); err == nil || !strings.Contains(err.Error(), "missing public key") {
+		t.Fatalf("expected missing remote validator public key rejection, got: %v", err)
+	}
+}

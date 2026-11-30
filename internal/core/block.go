@@ -120,6 +120,11 @@ func (b *Block) signingBytes() []byte {
 	return buf
 }
 
+// SigningPayload returns the canonical bytes covered by validator signatures and block hashes.
+func (b *Block) SigningPayload() []byte {
+	return b.signingBytes()
+}
+
 // ComputeHash returns SHA-3-256 of the canonical block signing payload.
 func (b *Block) ComputeHash() [crypto.HashSize]byte {
 	return crypto.Hash256(b.signingBytes())

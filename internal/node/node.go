@@ -18,6 +18,7 @@ package node
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -191,15 +192,39 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 		return nil, fmt.Errorf("load chain: %w", err)
 	}
 
+	pubKeyMap := make(map[string][]byte, len(cfg.Chain.ValidatorPublicKeys))
+	for addrStr, pkHex := range cfg.Chain.ValidatorPublicKeys {
+		addr, err := crypto.HexToAddress(addrStr)
+		if err != nil {
+			n.shutdown()
+			return nil, fmt.Errorf("invalid validator_public_keys address %q: %w", addrStr, err)
+		}
+		cleanHex := strings.TrimPrefix(strings.TrimPrefix(pkHex, "0x"), "0X")
+		pkBytes, err := hex.DecodeString(cleanHex)
+		if err != nil || len(pkBytes) != crypto.PublicKeySize {
+			n.shutdown()
+			return nil, fmt.Errorf("invalid ML-DSA-65 public key for validator %s", addrStr)
+		}
+		if crypto.DeriveAddress(pkBytes) != addr {
+			n.shutdown()
+			return nil, fmt.Errorf("validator_public_keys mismatch: key does not derive address %s", addrStr)
+		}
+		pubKeyMap[crypto.ToHex(addr)] = pkBytes
+	}
+
 	var validators []*consensus.Validator
 	for _, addr := range initialValidators {
 		val := &consensus.Validator{
 			Address:     addr,
 			VotingPower: 1,
 		}
-		// Attach public key for local validator
 		if addr == wallet.Address {
 			val.PublicKey = wallet.PublicKey
+		} else if pk, ok := pubKeyMap[crypto.ToHex(addr)]; ok {
+			val.PublicKey = pk
+		} else {
+			n.shutdown()
+			return nil, fmt.Errorf("validator %s missing public key in chain.validator_public_keys", crypto.ToHex(addr))
 		}
 		validators = append(validators, val)
 	}
@@ -216,11 +241,14 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 		AutoApply:     cfg.Upgrade.AutoApply,
 	}, scheduler)
 
-	n.engine = consensus.NewEngine(
-		wallet.Address,
-		wallet.PublicKey,
-		wallet.PrivateKey,
-		vs, n.st, n.pool, chain[0], n.execVM, n.upgradeMgr,
+	hwmPath := resolveDataPath(cfg.Node.DataDir, "validator_hwm.json")
+	signer, err := consensus.OpenPersistentLocalSigner(wallet.Address, wallet.PublicKey, wallet.PrivateKey, hwmPath)
+	if err != nil {
+		n.shutdown()
+		return nil, fmt.Errorf("open persistent validator signer: %w", err)
+	}
+	n.engine = consensus.NewEngineWithSigner(
+		signer, vs, n.st, n.pool, chain[0], n.execVM, n.upgradeMgr,
 	)
 	
 	// Re-inject stored blocks so BlockByHeight works correctly.
@@ -261,12 +289,7 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 		}
 		n.p2pNode.OnBlockReceived = func(pid peer.ID, blk *core.Block) error {
 			if n.engine != nil {
-				if err := n.engine.ProcessProposal(blk); err != nil {
-					return err
-				}
-			}
-			if n.syncer != nil {
-				n.syncer.ApplyBlocks([]*core.Block{blk})
+				return n.engine.ProcessProposal(blk)
 			}
 			return nil
 		}

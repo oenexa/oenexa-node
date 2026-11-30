@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/big"
 	"math/bits"
+	"sort"
 	"sync"
 
 	"github.com/oenexa/oenexa/internal/crypto"
@@ -346,8 +347,14 @@ func (dm *DelegationManager) DistributeBlockReward(valAddr [crypto.AddressSize]b
 	commission := mulDiv64(totalReward, bps, 10000)
 	delegatorsPool := totalReward - commission
 
-	// Distribute to all delegators proportionally to their stake using 128-bit math.
-	for _, userDels := range dm.delegations {
+	// Distribute to all delegators proportionally to their stake in deterministic order using 128-bit math.
+	delKeys := make([]string, 0, len(dm.delegations))
+	for k := range dm.delegations {
+		delKeys = append(delKeys, k)
+	}
+	sort.Strings(delKeys)
+	for _, delKey := range delKeys {
+		userDels := dm.delegations[delKey]
 		if d, ok := userDels[valHex]; ok && d.Amount > 0 {
 			share := mulDiv64(delegatorsPool, d.Amount, pool.TotalDelegated)
 			d.PendingRewards = addSaturating64(d.PendingRewards, share)
@@ -356,6 +363,33 @@ func (dm *DelegationManager) DistributeBlockReward(valAddr [crypto.AddressSize]b
 
 	pool.TotalRewardsPaid = addSaturating64(pool.TotalRewardsPaid, delegatorsPool)
 	return commission
+}
+
+// DistributeBlockRewardFromState splits a validator's funded block reward deterministically
+// by debiting the delegator share from valAddr's on-chain state balance so total supply cannot inflate.
+func (dm *DelegationManager) DistributeBlockRewardFromState(st *state.DB, valAddr [crypto.AddressSize]byte, totalReward uint64) (uint64, error) {
+	if st == nil {
+		return 0, errors.New("state DB is nil")
+	}
+	commission := dm.DistributeBlockReward(valAddr, totalReward)
+	delegatorShare := totalReward - commission
+	if delegatorShare > 0 {
+		valAcc := st.GetAccount(valAddr)
+		if valAcc.Balance < delegatorShare {
+			return 0, fmt.Errorf("validator %s balance %d below delegator share %d", crypto.ToHex(valAddr), valAcc.Balance, delegatorShare)
+		}
+		valAcc.Balance -= delegatorShare
+		st.SetAccount(valAddr, valAcc)
+		vaultAddr := state.BondAccountAddress(valAddr, valAddr)
+		vaultAcc := st.GetAccount(vaultAddr)
+		newBal, carry := bits.Add64(vaultAcc.Balance, delegatorShare, 0)
+		if carry != 0 {
+			return 0, errors.New("reward escrow balance overflow")
+		}
+		vaultAcc.Balance = newBal
+		st.SetAccount(vaultAddr, vaultAcc)
+	}
+	return commission, nil
 }
 
 // ClaimRewards transfers accumulated staking rewards into the delegator's account.
@@ -407,7 +441,13 @@ func (dm *DelegationManager) SlashValidatorDelegations(valAddr [crypto.AddressSi
 		penaltyPercent = 100
 	}
 	var totalSlashed uint64
-	for _, userDels := range dm.delegations {
+	delKeys := make([]string, 0, len(dm.delegations))
+	for k := range dm.delegations {
+		delKeys = append(delKeys, k)
+	}
+	sort.Strings(delKeys)
+	for _, delKey := range delKeys {
+		userDels := dm.delegations[delKey]
 		if d, ok := userDels[valHex]; ok && d.Amount > 0 {
 			penalty := mulDiv64(d.Amount, penaltyPercent, 100)
 			d.Amount -= penalty

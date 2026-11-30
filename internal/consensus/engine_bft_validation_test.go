@@ -195,7 +195,26 @@ func TestEngine_ProcessVote_EquivocationSlashing(t *testing.T) {
 		t.Fatalf("Expected error for equivocation, got nil")
 	}
 
-	// Verify slashing: voting power reduced and 10% balance slashed
+	// ProcessVote must queue evidence without mutating state asynchronously before commit.
+	if e1.validatorSet.Get(val2Wallet.Address).VotingPower != initialPower {
+		t.Fatalf("ProcessVote prematurely mutated voting power before commit")
+	}
+	if e1.state.GetAccount(val2Wallet.Address).Balance != initialBalance {
+		t.Fatalf("ProcessVote prematurely mutated account balance before commit")
+	}
+	if len(e1.PendingEvidence()) != 1 {
+		t.Fatalf("expected 1 queued equivocation evidence, got %d", len(e1.PendingEvidence()))
+	}
+
+	// Build and commit block containing equivocation evidence -> deterministic slashing on commit.
+	blk1, snap1, err := e1.BuildBlock(1)
+	if err != nil {
+		t.Fatalf("BuildBlock: %v", err)
+	}
+	if err := e1.Commit(blk1, snap1); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
 	newPower := e1.validatorSet.Get(val2Wallet.Address).VotingPower
 	if newPower >= initialPower {
 		t.Fatalf("Expected voting power to be slashed from %d, got %d", initialPower, newPower)

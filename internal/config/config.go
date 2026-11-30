@@ -28,6 +28,8 @@ type ChainConfig struct {
 	Name string `toml:"name"`
 	// Validators is a list of initial PBFT validator addresses (hex strings)
 	Validators []string `toml:"validators"`
+	// ValidatorPublicKeys maps validator hex addresses (or 0x-prefixed) to ML-DSA-65 public keys (hex strings).
+	ValidatorPublicKeys map[string]string `toml:"validator_public_keys"`
 }
 
 // NodeConfig holds validator and key-management settings.
@@ -170,7 +172,7 @@ func Default() *Config {
 			ListenAddr: "0.0.0.0:9090",
 		},
 		Upgrade: UpgradeConfig{
-			ReleaseURL:    "https://api.github.com/repos/oenexa/oenexa-node/releases/latest",
+			ReleaseURL:    "https://api.github.com/repos/oenexa/oenexa-explore/releases/latest",
 			CheckInterval: duration{time.Hour},
 			AutoApply:     false,
 		},

@@ -637,13 +637,25 @@ func TestRealScenario_MultiValidatorQuorumAndSlashing(t *testing.T) {
 	}
 	_ = v3VoteB.Sign(validators[3].PrivateKey)
 
-	// Processing the conflicting vote MUST detect equivocation and slash Validator 3!
+	// Processing the conflicting vote MUST detect equivocation without mutating state prior to commit.
 	slashErr := engine.ProcessVote(v3VoteB)
 	if slashErr == nil {
-		t.Error("expected equivocation error and slashing, got nil")
+		t.Error("expected equivocation error, got nil")
 	}
 
-	// Check that Validator 3 was slashed:
+	// Build and commit a block that includes the queued equivocation evidence -> deterministic slashing.
+	if err := engine.Commit(blk1, snap1); err != nil {
+		t.Fatalf("commit blk1: %v", err)
+	}
+	blk2, snap2, err := engine.BuildBlock(2)
+	if err != nil {
+		t.Fatalf("build block 2 with evidence: %v", err)
+	}
+	if err := engine.Commit(blk2, snap2); err != nil {
+		t.Fatalf("commit blk2: %v", err)
+	}
+
+	// Check that Validator 3 was slashed deterministically:
 	// Initial balance was 10,000 ONXC -> 10% penalty slashed (9,000 ONXC remaining)
 	val3Acc := st.GetAccount(validators[3].Address)
 	expectedVal3Bal := 9_000 * core.OneONXC
@@ -656,5 +668,4 @@ func TestRealScenario_MultiValidatorQuorumAndSlashing(t *testing.T) {
 	if v3Entry.VotingPower >= 10 {
 		t.Errorf("val3 voting power not slashed: %d", v3Entry.VotingPower)
 	}
-	_ = snap1
 }
