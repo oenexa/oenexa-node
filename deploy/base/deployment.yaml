@@ -15,21 +15,37 @@ spec:
       labels:
         app: oenexa-node
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: oenexa-node
-          image: oenexa/
+          image: ghcr.io/oenexa/oenexa-node:latest
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           ports:
-            - containerPort: 8080
+            - containerPort: 8545
+              name: rpc
+            - containerPort: 8765
+              name: p2p
+            - containerPort: 9090
+              name: metrics
           readinessProbe:
             httpGet:
-              path: /api/health/ready
-              port: 8080
+              path: /readyz
+              port: 8545
             initialDelaySeconds: 5
             periodSeconds: 10
           livenessProbe:
             httpGet:
-              path: /api/health/live
-              port: 8080
+              path: /livez
+              port: 8545
             initialDelaySeconds: 15
             periodSeconds: 20
           resources:

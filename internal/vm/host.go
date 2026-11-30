@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/oenexa/oenexa/internal/crypto"
 	"github.com/tetratelabs/wazero/api"
 )
 
@@ -28,6 +29,19 @@ const (
 	gasCostTransfer    uint64 = 1000
 	gasCostBalance     uint64 = 100
 )
+
+// hostGas implements env.__onxc_gas(amount i64) -> () for deterministic WASM step metering.
+func hostGas() api.GoModuleFunc {
+	return func(ctx context.Context, _ api.Module, stack []uint64) {
+		ec := GetExecCtx(ctx)
+		if ec == nil {
+			return
+		}
+		if err := ec.UseStepGas(stack[0]); err != nil {
+			panic(ErrOutOfGas)
+		}
+	}
+}
 
 // hostGet implements env.onxc_get(slot i32) -> i64
 func hostGet() api.GoModuleFunc {
@@ -78,23 +92,23 @@ func hostTransfer() api.GoModuleFunc {
 		if err := ec.UseGas(gasCostTransfer); err != nil {
 			panic(ErrOutOfGas)
 		}
-		
+
 		mem := mod.Memory()
 		if mem == nil {
 			panic("no memory")
 		}
-		
+
 		toPtr := asUint32(stack[0])
 		amount := stack[1]
-		
-		b, ok := mem.Read(toPtr, 32)
-		if !ok || len(b) != 32 {
+
+		b, ok := mem.Read(toPtr, crypto.AddressSize)
+		if !ok || len(b) != crypto.AddressSize {
 			panic("invalid address pointer")
 		}
-		
-		var toAddr [32]byte
+
+		var toAddr [crypto.AddressSize]byte
 		copy(toAddr[:], b)
-		
+
 		if err := ec.State.Transfer(ec.ContractAddr, toAddr, amount); err != nil {
 			stack[0] = 0 // fail
 		} else {
@@ -114,21 +128,21 @@ func hostBalance() api.GoModuleFunc {
 		if err := ec.UseGas(gasCostBalance); err != nil {
 			panic(ErrOutOfGas)
 		}
-		
+
 		mem := mod.Memory()
 		if mem == nil {
 			panic("no memory")
 		}
-		
+
 		addrPtr := asUint32(stack[0])
-		b, ok := mem.Read(addrPtr, 32)
-		if !ok || len(b) != 32 {
+		b, ok := mem.Read(addrPtr, crypto.AddressSize)
+		if !ok || len(b) != crypto.AddressSize {
 			panic("invalid address pointer")
 		}
-		
-		var addr [32]byte
+
+		var addr [crypto.AddressSize]byte
 		copy(addr[:], b)
-		
+
 		stack[0] = ec.State.GetBalance(addr)
 	}
 }
@@ -158,7 +172,8 @@ func hostLog() api.GoModuleFunc {
 	}
 }
 
-// hostCaller implements env.onxc_caller() -> i64
+// hostCaller implements legacy env.onxc_caller() -> i64 (first 8 bytes of CallerAddr).
+// New contracts must use env.onxc_caller_bytes(ptr i32) for the full 32-byte address.
 func hostCaller() api.GoModuleFunc {
 	return func(ctx context.Context, mod api.Module, stack []uint64) {
 		ec := GetExecCtx(ctx)
@@ -174,6 +189,48 @@ func hostCaller() api.GoModuleFunc {
 			v = (v << 8) | uint64(ec.CallerAddr[i])
 		}
 		stack[0] = v
+	}
+}
+
+// hostCallerBytes implements env.onxc_caller_bytes(out_ptr i32) writing all 32 caller address bytes.
+func hostCallerBytes() api.GoModuleFunc {
+	return func(ctx context.Context, mod api.Module, stack []uint64) {
+		ec := GetExecCtx(ctx)
+		if ec == nil {
+			return
+		}
+		if err := ec.UseGas(gasCostCaller); err != nil {
+			panic(ErrOutOfGas)
+		}
+		mem := mod.Memory()
+		if mem == nil {
+			panic("no memory")
+		}
+		outPtr := asUint32(stack[0])
+		if !mem.Write(outPtr, ec.CallerAddr[:]) {
+			panic("invalid caller output pointer")
+		}
+	}
+}
+
+// hostSelfBytes implements env.onxc_self_bytes(out_ptr i32) writing all 32 contract address bytes.
+func hostSelfBytes() api.GoModuleFunc {
+	return func(ctx context.Context, mod api.Module, stack []uint64) {
+		ec := GetExecCtx(ctx)
+		if ec == nil {
+			return
+		}
+		if err := ec.UseGas(gasCostCaller); err != nil {
+			panic(ErrOutOfGas)
+		}
+		mem := mod.Memory()
+		if mem == nil {
+			panic("no memory")
+		}
+		outPtr := asUint32(stack[0])
+		if !mem.Write(outPtr, ec.ContractAddr[:]) {
+			panic("invalid self output pointer")
+		}
 	}
 }
 

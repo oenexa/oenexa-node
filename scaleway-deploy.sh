@@ -138,7 +138,7 @@ enabled     = true
 listen_addr = "0.0.0.0:9090"
 
 [upgrade]
-release_url    = "https://api.github.com/repos/oenexa/oenexa-node/releases/latest"
+release_url    = "https://api.github.com/repos/oenexa/oenexa-explore/releases/latest"
 check_interval = "1h"
 auto_apply     = false
 EOF
@@ -253,9 +253,9 @@ GH_TOKEN=$(grep '^GITHUB_TOKEN=' "$ENV_FILE" | cut -d '=' -f2-)
 
 if [ ! -d "$ROOT_DIR/src/oenexa-node" ]; then
   if [ -n "$GH_TOKEN" ]; then
-    git clone "https://${GH_TOKEN}@github.com/oenexa/oenexa-node.git" "$ROOT_DIR/src/oenexa-node" || true
+    git clone "https://${GH_TOKEN}@github.com/oenexa/oenexa-explore.git" "$ROOT_DIR/src/oenexa-node" || true
   else
-    git clone "https://github.com/oenexa/oenexa-node.git" "$ROOT_DIR/src/oenexa-node" || true
+    git clone "https://github.com/oenexa/oenexa-explore.git" "$ROOT_DIR/src/oenexa-node" || true
   fi
 fi
 

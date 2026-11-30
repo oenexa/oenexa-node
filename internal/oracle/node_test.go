@@ -1,6 +1,8 @@
 package oracle
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/oenexa/oenexa/internal/crypto"
@@ -113,7 +115,13 @@ func TestFetchESGScore_ReturnsError(t *testing.T) {
 }
 
 func TestSubmitTransaction(t *testing.T) {
-	n := NewNode("oracle-3", 200, "http://rpc")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"ok"}`))
+	}))
+	defer srv.Close()
+
+	w, _ := crypto.NewWallet()
+	n := NewSignedNode("oracle-3", 200, srv.URL, w)
 	if err := n.SubmitTransaction("0xcontract", 42); err != nil {
 		t.Fatalf("SubmitTransaction should not return error, got: %v", err)
 	}

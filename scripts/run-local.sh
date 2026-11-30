@@ -104,9 +104,9 @@ if [ "$NEED_BUILD" = true ]; then
 
     mkdir -p "$BIN_DIR"
     echo "      Compiling oenexa-node..."
-    CGO_ENABLED=0 go build -trimpath -o "$NODE_BIN" ./cmd/node
+    GOWORK=off CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w -buildid=" -o "$NODE_BIN" ./cmd/node
     echo "      Compiling oenexa-cli..."
-    CGO_ENABLED=0 go build -trimpath -o "$CLI_BIN" ./cmd/oenexa-cli
+    GOWORK=off CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w -buildid=" -o "$CLI_BIN" ./cmd/oenexa-cli
     echo "      ✓ Binaries compiled successfully into bin/"
 else
     echo -e "\n[2/3] Binaries verified in bin/ (use --rebuild to recompile)."

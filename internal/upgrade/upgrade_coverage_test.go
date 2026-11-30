@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -138,15 +139,13 @@ func TestDownloader_Download_Scenarios(t *testing.T) {
 	}
 	defer os.Remove(path)
 
-	// 2. Success with empty checksum
+	// 2. Empty checksum must be rejected (fail-closed)
 	relEmpty := &Release{
 		DownloadURL: ts.URL + "/binary",
 	}
-	path2, err := Download(ctx, relEmpty)
-	if err != nil {
-		t.Fatalf("Download without checksum failed: %v", err)
+	if _, err := Download(ctx, relEmpty); !errors.Is(err, ErrMissingChecksum) {
+		t.Fatalf("expected ErrMissingChecksum without checksum, got: %v", err)
 	}
-	defer os.Remove(path2)
 
 	// 3. Checksum mismatch
 	relMismatch := &Release{
@@ -161,6 +160,7 @@ func TestDownloader_Download_Scenarios(t *testing.T) {
 	// 4. HTTP error
 	relErr := &Release{
 		DownloadURL: ts.URL + "/error",
+		Checksum:    checksumHex,
 	}
 	_, err = Download(ctx, relErr)
 	if err == nil {
@@ -170,6 +170,7 @@ func TestDownloader_Download_Scenarios(t *testing.T) {
 	// 5. Bad request URL
 	relBad := &Release{
 		DownloadURL: "http://invalid-url-that-does-not-exist:12345/fail",
+		Checksum:    checksumHex,
 	}
 	_, err = Download(ctx, relBad)
 	if err == nil {
@@ -213,7 +214,7 @@ func TestDownloader_Download_Scenarios(t *testing.T) {
 	chmod = origChmod
 
 	// 9. bad request URL
-	_, err = Download(ctx, &Release{DownloadURL: "://invalid-url"})
+	_, err = Download(ctx, &Release{DownloadURL: "://invalid-url", Checksum: checksumHex})
 	if err == nil {
 		t.Fatal("expected error on bad URL in Download")
 	}
@@ -243,7 +244,7 @@ func TestDownloader_Download_Scenarios(t *testing.T) {
 	}))
 	defer tsAbort.Close()
 
-	_, err = Download(ctx, &Release{DownloadURL: tsAbort.URL})
+	_, err = Download(ctx, &Release{DownloadURL: tsAbort.URL, Checksum: checksumHex})
 	if err == nil {
 		t.Fatal("expected io.Copy error on aborted download")
 	}
@@ -470,15 +471,38 @@ func TestApplier_ApplyAndClean_Hooks(t *testing.T) {
 		t.Fatalf("expected success on Apply, got err: %v, exitCalled: %v", err, exitCalled)
 	}
 
-	// 8. Test reExec directly
+	// 8. Test reExec failure on non-existent binary.
 	err = reExec("non_existent_binary_xyz_12345", []string{"cmd"})
 	if err == nil {
 		t.Fatal("expected error from reExec with non-existent binary")
 	}
+}
 
-	// 9. Test reExec success with current executable
+// TestReExec_ProcessReplacement verifies reExec inside an isolated child test
+// process so POSIX syscall.Exec does not replace the outer go test runner and
+// Windows child processes target a real test rather than emitting no-test warnings.
+func TestReExec_ProcessReplacement(t *testing.T) {
 	exe, err := os.Executable()
-	if err == nil {
-		_ = reExec(exe, []string{exe, "-test.run=^$"})
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	if os.Getenv("OENEXA_REEXEC_OUTER") == "1" {
+		if err := reExec(exe, []string{exe, "-test.run=^TestReExecHelperTarget$"}); err != nil {
+			t.Fatalf("reExec failed: %v", err)
+		}
+		return
+	}
+	cmd := exec.Command(exe, "-test.run=^TestReExec_ProcessReplacement$")
+	cmd.Env = append(os.Environ(), "OENEXA_REEXEC_OUTER=1", "OENEXA_REEXEC_INNER=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("reExec child failed: %v\noutput:\n%s", err, string(out))
+	}
+}
+
+// TestReExecHelperTarget is the target invoked by TestReExec_ProcessReplacement.
+func TestReExecHelperTarget(t *testing.T) {
+	if os.Getenv("OENEXA_REEXEC_INNER") != "1" {
+		return
 	}
 }

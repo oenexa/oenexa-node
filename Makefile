@@ -2,33 +2,46 @@
 # OENEXA (ONXC) — Makefile
 # ─────────────────────────────────────────────────────────────────────────────
 
-MODULE  := github.com/oenexa/oenexa
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "v1.0.0")
-LDFLAGS := -s -w -X $(MODULE)/internal/upgrade.version=$(VERSION)
-BINARY  := bin/oenexa-node
-GOOS    ?= $(shell go env GOOS)
-GOARCH  ?= $(shell go env GOARCH)
+export GOWORK ?= off
 
-.PHONY: all build test lint clean docker docker-push \
-        testnet-up testnet-down run-node help
+MODULE   := github.com/oenexa/oenexa
+VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "v1.0.0")
+LDFLAGS  := -s -w -buildid= -X $(MODULE)/internal/upgrade.version=$(VERSION)
+GOFLAGS  ?= -mod=readonly
+BINARY   := bin/oenexa-node
+GOOS     ?= $(shell go env GOOS)
+GOARCH   ?= $(shell go env GOARCH)
+BIN_EXT  := $(if $(filter windows,$(GOOS)),.exe,)
+
+.PHONY: all build build-cli build-healthcheck build-all build-linux build-darwin build-windows \
+        test test-v test-race test-cover test-submodules bench lint vet gosec govulncheck verify \
+        fmt tidy deadcode docker docker-push run-local run-node testnet-up testnet-down testnet-logs \
+        wallet-new wallet-show release clean help
 
 ## ── Primary targets ──────────────────────────────────────────────────────────
 
-all: test build   ## Run tests then build (default)
+all: test build build-cli build-healthcheck ## Run tests then build all binaries (default)
 
 build:            ## Build the oenexa-node binary for the current platform
 	@echo "▶ Building $(BINARY) ($(GOOS)/$(GOARCH))…"
 	@mkdir -p bin
 	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) \
-	  go build -ldflags="$(LDFLAGS)" -trimpath -o $(BINARY) ./cmd/node
+	  go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -trimpath -o $(BINARY) ./cmd/node
 	@echo "  ✓ $(BINARY)"
 
 build-cli:        ## Build the oenexa-cli binary for the current platform
-	@echo "▶ Building bin/oenexa-cli ($(GOOS)/$(GOARCH))…"
+	@echo "▶ Building bin/oenexa-cli$(BIN_EXT) ($(GOOS)/$(GOARCH))…"
 	@mkdir -p bin
 	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) \
-	  go build -ldflags="$(LDFLAGS)" -trimpath -o bin/oenexa-cli ./cmd/oenexa-cli
-	@echo "  ✓ bin/oenexa-cli"
+	  go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -trimpath -o bin/oenexa-cli$(BIN_EXT) ./cmd/oenexa-cli
+	@echo "  ✓ bin/oenexa-cli$(BIN_EXT)"
+
+build-healthcheck: ## Build the healthcheck binary for the current platform
+	@echo "▶ Building bin/healthcheck$(BIN_EXT) ($(GOOS)/$(GOARCH))…"
+	@mkdir -p bin
+	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) \
+	  go build $(GOFLAGS) -ldflags="-s -w -buildid=" -trimpath -o bin/healthcheck$(BIN_EXT) ./cmd/healthcheck
+	@echo "  ✓ bin/healthcheck$(BIN_EXT)"
 
 build-linux:      ## Cross-compile for linux/amd64
 	GOOS=linux GOARCH=amd64 $(MAKE) build BINARY=bin/oenexa-node-linux-amd64
@@ -45,32 +58,50 @@ build-all: build-linux build-darwin build-windows  ## Build for all platforms
 
 test:             ## Run all unit tests
 	@echo "▶ Running tests…"
-	go test -count=1 -timeout=120s ./...
+	go test $(GOFLAGS) -count=1 -timeout=180s ./...
+
+test-submodules:  ## Run standalone extraction module tests
+	@echo "▶ Running oenexa-identity submodule tests…"
+	cd deploy/extractions/oenexa-identity && go test $(GOFLAGS) -count=1 -timeout=60s ./...
 
 test-v:           ## Run tests with verbose output
-	go test -v -count=1 -timeout=120s ./...
+	go test $(GOFLAGS) -v -count=1 -timeout=180s ./...
 
-test-race:        ## Run tests with race detector
-	go test -race -count=1 -timeout=180s ./...
+test-race:        ## Run tests with race detector (requires CGO / gcc)
+	go test $(GOFLAGS) -race -count=1 -timeout=300s ./...
 
 test-cover:       ## Run tests with HTML coverage report
 	@mkdir -p coverage
-	go test -coverprofile=coverage/coverage.out -timeout=120s ./...
+	go test $(GOFLAGS) -coverprofile=coverage/coverage.out -timeout=180s ./...
 	go tool cover -html=coverage/coverage.out -o coverage/coverage.html
 	@echo "  ✓ Coverage report: coverage/coverage.html"
 
 bench:            ## Run benchmarks
-	go test -bench=. -benchmem -timeout=60s ./...
+	go test $(GOFLAGS) -bench=. -benchmem -timeout=60s ./...
 
-## ── Code quality ─────────────────────────────────────────────────────────────
+## ── Code quality & Security ──────────────────────────────────────────────────
 
 lint:             ## Run golangci-lint (must be installed)
-	@which golangci-lint > /dev/null 2>&1 || \
+	@command -v golangci-lint > /dev/null 2>&1 || \
 	  (echo "golangci-lint not found — install from https://golangci-lint.run/usage/install/" && exit 1)
 	golangci-lint run ./...
 
 vet:              ## Run go vet
-	go vet ./...
+	go vet $(GOFLAGS) ./...
+
+gosec:            ## Run gosec security scanner (must be installed)
+	@command -v gosec > /dev/null 2>&1 || \
+	  (echo "gosec not found — install from https://github.com/securego/gosec" && exit 1)
+	gosec -exclude-dir=deploy/extractions ./...
+	cd deploy/extractions/oenexa-identity && gosec ./...
+
+govulncheck:      ## Run govulncheck vulnerability scanner (must be installed)
+	@command -v govulncheck > /dev/null 2>&1 || \
+	  (echo "govulncheck not found — install with: go install golang.org/x/vuln/cmd/govulncheck@latest" && exit 1)
+	govulncheck ./...
+
+verify: vet test test-submodules ## Run module verification, vet, and all test suites
+	go mod verify
 
 fmt:              ## Format all Go source files
 	gofmt -w .
@@ -80,7 +111,7 @@ tidy:             ## Tidy go.mod / go.sum
 	go mod tidy
 
 deadcode:         ## Report unreachable functions (requires golang.org/x/tools/cmd/deadcode)
-	@which deadcode > /dev/null 2>&1 || go install golang.org/x/tools/cmd/deadcode@latest
+	@command -v deadcode > /dev/null 2>&1 || go install golang.org/x/tools/cmd/deadcode@latest
 	deadcode -test ./...
 
 ## ── Docker ───────────────────────────────────────────────────────────────────
@@ -137,7 +168,7 @@ wallet-show: build ## Show the address in the default keystore
 
 ## ── Release ──────────────────────────────────────────────────────────────────
 
-release: test build-all ## Full release: test + cross-compile all platforms
+release: verify build-all ## Full release: verify + test + cross-compile all platforms
 	@echo "▶ Release $(VERSION) artifacts:"
 	@ls -lh bin/
 

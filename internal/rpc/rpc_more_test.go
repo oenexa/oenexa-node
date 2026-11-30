@@ -302,7 +302,7 @@ func TestRPC_BlockByHeight_BadParams(t *testing.T) {
 
 func TestRPC_SendRawTransaction_Success(t *testing.T) {
 	ts, w := buildTestHandler(t)
-	tx := core.NewTransfer(w.Address, w.Address, w.PublicKey, 1, 100, core.MinGasPrice)
+	tx := core.NewTransfer(w.Address, w.Address, w.PublicKey, 1, 100, core.InitialBaseFee)
 	if err := tx.Sign(w.PrivateKey); err != nil {
 		t.Fatal(err)
 	}

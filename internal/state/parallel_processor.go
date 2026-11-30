@@ -31,7 +31,6 @@ func ApplyBlockParallel(
 
 	snap := st.Snapshot()
 	baseFee := blk.Header.BaseFee
-	var gasMu sync.Mutex
 	remainingGas := core.BlockGasLimit
 
 	result := &BlockResult{
@@ -66,6 +65,16 @@ func ApplyBlockParallel(
 		if l, ok := lastLayerByAddr[tx.To]; ok && l+1 > target {
 			target = l + 1
 		}
+		if tx.Type == core.TxStake || tx.Type == core.TxUnstake {
+			bondAddr := BondAccountAddress(tx.From, tx.To)
+			if l, ok := lastLayerByAddr[bondAddr]; ok && l+1 > target {
+				target = l + 1
+			}
+			for len(layers) <= target {
+				layers = append(layers, nil)
+			}
+			lastLayerByAddr[bondAddr] = target
+		}
 		for len(layers) <= target {
 			layers = append(layers, nil)
 		}
@@ -74,12 +83,31 @@ func ApplyBlockParallel(
 		lastLayerByAddr[tx.To] = target
 	}
 
-	// ── Phase 2: Parallel Execution (Bounded Worker Pool) ───────────────────
+	// ── Phase 2: Deterministic Parallel Execution (Bounded Worker Pool) ─────
 	var gasUsed, feeCollected, burnedFees, validatorTip uint64
-	var globalErr atomic.Value
 	maxWorkers := runtime.GOMAXPROCS(0)
 	if maxWorkers < 1 {
 		maxWorkers = 1
+	}
+
+	execSequentialLayer := func(indices []int) error {
+		for _, idx := range indices {
+			tx := blk.Txs[idx]
+			if tx.GasLimit > remainingGas {
+				return fmt.Errorf("block gas limit exceeded")
+			}
+			txRes, err := ApplyTransaction(snap, tx, remainingGas, execVM, baseFee)
+			if err != nil {
+				return fmt.Errorf("tx %s failed: %w", crypto.ToHex(tx.Hash), err)
+			}
+			remainingGas -= txRes.GasUsed
+			gasUsed += txRes.GasUsed
+			feeCollected += txRes.FeeCollected
+			burnedFees += txRes.BurnedFee
+			validatorTip += txRes.ValidatorTip
+			result.TxResults[idx] = txRes
+		}
+		return nil
 	}
 
 	for _, layer := range layers {
@@ -87,20 +115,28 @@ func ApplyBlockParallel(
 			continue
 		}
 		if len(layer) == 1 {
-			tx := blk.Txs[layer[0]]
-			if tx.GasLimit > remainingGas {
-				return nil, fmt.Errorf("block gas limit exceeded")
+			if err := execSequentialLayer(layer); err != nil {
+				return nil, err
 			}
-			txRes, err := ApplyTransaction(snap, tx, tx.GasLimit, execVM, baseFee)
-			if err != nil {
-				return nil, fmt.Errorf("tx %s failed: %w", crypto.ToHex(tx.Hash), err)
+			continue
+		}
+
+		// Verify worst-case layer gas budget deterministically before fanning out.
+		var worstCaseGas uint64
+		budgetFits := true
+		for _, idx := range layer {
+			var carry uint64
+			worstCaseGas, carry = bits.Add64(worstCaseGas, blk.Txs[idx].GasLimit, 0)
+			if carry != 0 || worstCaseGas > remainingGas {
+				budgetFits = false
+				break
 			}
-			remainingGas -= txRes.GasUsed
-			gasUsed += txRes.GasUsed
-			feeCollected += txRes.FeeCollected
-			burnedFees += txRes.BurnedFee
-			validatorTip += txRes.ValidatorTip
-			result.TxResults[layer[0]] = txRes
+		}
+		if !budgetFits {
+			// Fall back to deterministic sequential index order when near block gas ceiling.
+			if err := execSequentialLayer(layer); err != nil {
+				return nil, err
+			}
 			continue
 		}
 
@@ -109,6 +145,8 @@ func ApplyBlockParallel(
 			workers = len(layer)
 		}
 		var cursor atomic.Int64
+		var errOnce sync.Once
+		var firstErr error
 		var wg sync.WaitGroup
 
 		for w := 0; w < workers; w++ {
@@ -117,47 +155,36 @@ func ApplyBlockParallel(
 				defer wg.Done()
 				for {
 					pos := int(cursor.Add(1) - 1)
-					if pos >= len(layer) || globalErr.Load() != nil {
+					if pos >= len(layer) {
 						return
 					}
 					idx := layer[pos]
 					tx := blk.Txs[idx]
-
-					gasMu.Lock()
-					if tx.GasLimit > remainingGas {
-						gasMu.Unlock()
-						globalErr.Store(fmt.Errorf("block gas limit exceeded"))
-						return
-					}
-					remainingGas -= tx.GasLimit
-					gasMu.Unlock()
-
 					txRes, err := ApplyTransaction(snap, tx, tx.GasLimit, execVM, baseFee)
 					if err != nil {
-						globalErr.Store(fmt.Errorf("tx %s failed: %w", crypto.ToHex(tx.Hash), err))
+						errOnce.Do(func() {
+							firstErr = fmt.Errorf("tx %s failed: %w", crypto.ToHex(tx.Hash), err)
+						})
 						return
 					}
-
-					if txRes.GasUsed < tx.GasLimit {
-						gasMu.Lock()
-						remainingGas += tx.GasLimit - txRes.GasUsed
-						gasMu.Unlock()
-					}
-
-					atomic.AddUint64(&gasUsed, txRes.GasUsed)
-					atomic.AddUint64(&feeCollected, txRes.FeeCollected)
-					atomic.AddUint64(&burnedFees, txRes.BurnedFee)
-					atomic.AddUint64(&validatorTip, txRes.ValidatorTip)
-
 					result.TxResults[idx] = txRes
 				}
 			}()
 		}
 
 		wg.Wait()
+		if firstErr != nil {
+			return nil, firstErr
+		}
 
-		if errVal := globalErr.Load(); errVal != nil {
-			return nil, errVal.(error)
+		// Accumulate gas & fee totals deterministically in block tx order.
+		for _, idx := range layer {
+			txRes := result.TxResults[idx]
+			remainingGas -= txRes.GasUsed
+			gasUsed += txRes.GasUsed
+			feeCollected += txRes.FeeCollected
+			burnedFees += txRes.BurnedFee
+			validatorTip += txRes.ValidatorTip
 		}
 	}
 

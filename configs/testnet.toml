@@ -38,6 +38,7 @@ enabled     = true   # expose metrics on testnet for dashboards
 listen_addr = "0.0.0.0:19090"
 
 [upgrade]
-release_url    = "https://api.github.com/repos/oenexa/oenexa-node/releases/latest"
-check_interval = "30m"
-auto_apply     = false
+release_url    = "https://api.github.com/repos/oenexa/oenexa-explore/releases/latest"
+check_interval       = "30m"
+auto_apply           = false
+min_activation_delay = 86400  # ~48h at 2s/block

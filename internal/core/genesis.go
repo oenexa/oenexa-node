@@ -2,20 +2,28 @@ package core
 
 import (
 	"bytes"
-	"encoding/binary"
 	"fmt"
 	"math/bits"
 	"sort"
 	"time"
 
 	"github.com/oenexa/oenexa/internal/crypto"
+	"github.com/oenexa/oenexa/internal/mpt"
 )
+
+// GenesisValidator describes an initial consensus validator committed at genesis.
+type GenesisValidator struct {
+	Address     [crypto.AddressSize]byte
+	PublicKey   []byte
+	VotingPower uint64
+}
 
 // GenesisConfig holds the parameters used to build the genesis block.
 type GenesisConfig struct {
 	ChainID       int
 	Timestamp     int64
 	ValidatorAddr [crypto.AddressSize]byte
+	Validators    []GenesisValidator
 	Allocations   map[[crypto.AddressSize]byte]uint64
 }
 
@@ -104,23 +112,21 @@ func (cfg *GenesisConfig) Build() *Block {
 	return blk
 }
 
-// genesisStateRoot produces a deterministic hash from the allocation map.
+// genesisStateRoot produces the deterministic Sparse Merkle Trie root matching StateDB.CommitRoot.
 func genesisStateRoot(allocs map[[crypto.AddressSize]byte]uint64) [crypto.HashSize]byte {
 	keys := make([][crypto.AddressSize]byte, 0, len(allocs))
 	for k := range allocs {
 		keys = append(keys, k)
 	}
-	// sort.Slice with bytes.Compare for deterministic ordering.
+	// sort.Slice with bytes.Compare for deterministic insertion order.
 	sort.Slice(keys, func(i, j int) bool {
 		return bytes.Compare(keys[i][:], keys[j][:]) < 0
 	})
 
-	h := make([]byte, 0, len(allocs)*(crypto.AddressSize+8))
-	b8 := make([]byte, 8)
+	tr := mpt.New(nil)
 	for _, k := range keys {
-		h = append(h, k[:]...)
-		binary.BigEndian.PutUint64(b8, allocs[k])
-		h = append(h, b8...)
+		valHash := mpt.EncodeAccountHash(0, allocs[k], crypto.ZeroHash, crypto.ZeroHash)
+		_ = tr.Update(k, valHash)
 	}
-	return crypto.Hash256(h)
+	return tr.Root()
 }

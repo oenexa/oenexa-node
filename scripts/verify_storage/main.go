@@ -51,14 +51,17 @@ func main() {
 		fmt.Printf("[verify] Chain identity confirmed: %s (%s)\n", m.CoinName, m.NativeSymbol)
 	}
 
-	// 2. Iterate all account records and check structural integrity
-	iter := db.NewIterator(util.BytesPrefix([]byte("acc:")), nil)
+	// 2. Iterate all flat account records ("a:") and check structural integrity (34-byte key, 80-byte value)
+	iter := db.NewIterator(util.BytesPrefix([]byte("a:")), nil)
 	totalAccounts := 0
 	for iter.Next() {
 		totalAccounts++
 		key := iter.Key()
-		if len(key) < 4+20 {
+		if len(key) != 2+32 {
 			log.Fatalf("FAIL: Corrupt account key length: %d", len(key)) // #nosec G706 -- integer length only
+		}
+		if len(iter.Value()) != 80 {
+			log.Fatalf("FAIL: Corrupt account record length: %d", len(iter.Value())) // #nosec G706 -- integer length only
 		}
 	}
 	iter.Release()

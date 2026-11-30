@@ -2,8 +2,16 @@ package crypto
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
+	"golang.org/x/crypto/hkdf"
+	"golang.org/x/crypto/sha3"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -39,10 +47,11 @@ import (
 // ─────────────────────────────────────────────────────────────────────────────
 
 const (
-	PublicKeySize  = 1952 // ML-DSA-65 public key size in bytes
-	PrivateKeySize = 4032 // ML-DSA-65 private key size in bytes
-	SignatureSize  = 3309 // ML-DSA-65 signature size in bytes
-	AddressSize    = 32   // FIPS 202 SHA-3-256 digest of public key in bytes
+	PublicKeySize  = 1952             // ML-DSA-65 public key size in bytes
+	PrivateKeySize = 4032             // ML-DSA-65 private key size in bytes
+	SignatureSize  = 3309             // ML-DSA-65 signature size in bytes
+	AddressSize    = 32               // FIPS 202 SHA-3-256 digest of public key in bytes
+	SeedSize       = mldsa65.SeedSize // 32-byte CSPRNG/HKDF seed for ML-DSA-65 NewKeyFromSeed
 )
 
 // Wallet holds an ML-DSA-65 keypair and its derived sovereign account address.
@@ -62,14 +71,113 @@ func NewWallet() (*Wallet, error) {
 }
 
 func walletFromKeys(pub *mldsa65.PublicKey, priv *mldsa65.PrivateKey) (*Wallet, error) {
-	pubBytes, _ := pub.MarshalBinary()
-	privBytes, _ := priv.MarshalBinary()
+	if pub == nil || priv == nil {
+		return nil, errors.New("nil ML-DSA-65 key")
+	}
+	pubBytes, err := pub.MarshalBinary()
+	if err != nil {
+		return nil, fmt.Errorf("marshal public key: %w", err)
+	}
+	privBytes, err := priv.MarshalBinary()
+	if err != nil {
+		return nil, fmt.Errorf("marshal private key: %w", err)
+	}
 	addr := DeriveAddress(pubBytes)
 	return &Wallet{
 		PublicKey:  pubBytes,
 		PrivateKey: privBytes,
 		Address:    addr,
 	}, nil
+}
+
+// WalletFromSeed deterministically derives an ML-DSA-65 Wallet from a 32-byte seed.
+func WalletFromSeed(seed []byte) (*Wallet, error) {
+	if len(seed) != SeedSize {
+		return nil, fmt.Errorf("invalid seed length: got %d, want %d", len(seed), SeedSize)
+	}
+	var arr [SeedSize]byte
+	copy(arr[:], seed)
+	defer clear(arr[:])
+	pub, priv := mldsa65.NewKeyFromSeed(&arr)
+	return walletFromKeys(pub, priv)
+}
+
+func backupChecksum(entropy []byte) [4]byte {
+	h := HashMany([]byte("OENEXA_BACKUP_CHK_V1:"), entropy)
+	var chk [4]byte
+	copy(chk[:], h[:4])
+	return chk
+}
+
+func deriveBackupKeySeed(entropy []byte, passphrase string) ([SeedSize]byte, error) {
+	var seed [SeedSize]byte
+	r := hkdf.New(sha3.New256, entropy, []byte("OENEXA_WALLET_HKDF_V1"), []byte(passphrase))
+	if _, err := io.ReadFull(r, seed[:]); err != nil {
+		return seed, fmt.Errorf("hkdf expand wallet seed: %w", err)
+	}
+	return seed, nil
+}
+
+// GenerateRecoverableWallet creates a CSPRNG 256-bit backup phrase (checksummed hex)
+// and derives an ML-DSA-65 wallet bound to passphrase via HKDF-SHA3-256.
+func GenerateRecoverableWallet(passphrase string) (string, *Wallet, error) {
+	var entropy [SeedSize]byte
+	if _, err := io.ReadFull(rand.Reader, entropy[:]); err != nil {
+		return "", nil, fmt.Errorf("generate backup entropy: %w", err)
+	}
+	defer clear(entropy[:])
+
+	chk := backupChecksum(entropy[:])
+	var raw [SeedSize + 4]byte
+	copy(raw[:SeedSize], entropy[:])
+	copy(raw[SeedSize:], chk[:])
+	defer clear(raw[:])
+
+	seed, err := deriveBackupKeySeed(entropy[:], passphrase)
+	if err != nil {
+		return "", nil, err
+	}
+	defer clear(seed[:])
+
+	w, err := WalletFromSeed(seed[:])
+	if err != nil {
+		return "", nil, err
+	}
+	encoded := hex.EncodeToString(raw[:])
+	var groups []string
+	for i := 0; i < len(encoded); i += 8 {
+		end := i + 8
+		if end > len(encoded) {
+			end = len(encoded)
+		}
+		groups = append(groups, encoded[i:end])
+	}
+	return strings.Join(groups, "-"), w, nil
+}
+
+// RecoverWalletFromBackup validates the checksummed backup string and passphrase
+// to deterministically recover the corresponding ML-DSA-65 wallet.
+func RecoverWalletFromBackup(backup, passphrase string) (*Wallet, error) {
+	cleaned := strings.NewReplacer("-", "", " ", "", "\n", "", "\t", "").Replace(strings.TrimSpace(backup))
+	raw, err := hex.DecodeString(cleaned)
+	if err != nil {
+		return nil, fmt.Errorf("invalid backup format: %w", err)
+	}
+	defer clear(raw)
+	if len(raw) != SeedSize+4 {
+		return nil, fmt.Errorf("invalid backup byte length: got %d, want %d", len(raw), SeedSize+4)
+	}
+	entropy := raw[:SeedSize]
+	chk := backupChecksum(entropy)
+	if subtle.ConstantTimeCompare(raw[SeedSize:], chk[:]) != 1 {
+		return nil, errors.New("backup checksum mismatch")
+	}
+	seed, err := deriveBackupKeySeed(entropy, passphrase)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(seed[:])
+	return WalletFromSeed(seed[:])
 }
 
 // DeriveAddress computes the sovereign account address: Address = SHA-3-256(pubKeyBytes).
@@ -83,9 +191,10 @@ func DeriveAddress(pubKeyBytes []byte) [AddressSize]byte {
 
 // Zeroize securely overwrites sensitive private key memory buffers with zeros.
 func (w *Wallet) Zeroize() {
-	for i := range w.PrivateKey {
-		w.PrivateKey[i] = 0
+	if w == nil {
+		return
 	}
+	clear(w.PrivateKey)
 }
 
 // WalletFromPrivateKey recovers a Wallet from raw ML-DSA-65 private key bytes.
@@ -94,6 +203,9 @@ func WalletFromPrivateKey(privKeyBytes []byte) (*Wallet, error) {
 	if err := priv.UnmarshalBinary(privKeyBytes); err != nil {
 		return nil, err
 	}
-	pub := priv.Public().(*mldsa65.PublicKey)
+	pub, ok := priv.Public().(*mldsa65.PublicKey)
+	if !ok {
+		return nil, errors.New("unexpected ML-DSA-65 public key type")
+	}
 	return walletFromKeys(pub, priv)
 }

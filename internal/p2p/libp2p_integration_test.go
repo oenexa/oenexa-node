@@ -61,11 +61,14 @@ func TestLibp2pNode_TxGossip(t *testing.T) {
 	// 5. Broadcast a Transaction
 	tx := &core.Transaction{
 		Version:   1,
+		ChainID:   core.ChainID,
 		Type:      core.TxTransfer,
 		Nonce:     1,
 		From:      w1.Address,
 		To:        w2.Address,
 		Amount:    100,
+		GasLimit:  core.GasTransfer,
+		GasPrice:  core.MinGasPrice,
 		Timestamp: time.Now().Unix(),
 		PublicKey: w1.PublicKey,
 	}

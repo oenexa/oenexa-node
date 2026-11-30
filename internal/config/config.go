@@ -28,6 +28,8 @@ type ChainConfig struct {
 	Name string `toml:"name"`
 	// Validators is a list of initial PBFT validator addresses (hex strings)
 	Validators []string `toml:"validators"`
+	// ValidatorPublicKeys maps validator hex addresses (or 0x-prefixed) to ML-DSA-65 public keys (hex strings).
+	ValidatorPublicKeys map[string]string `toml:"validator_public_keys"`
 }
 
 // NodeConfig holds validator and key-management settings.
@@ -62,7 +64,9 @@ type RPCConfig struct {
 	Enabled bool `toml:"enabled"`
 	// ListenAddr is the HTTP bind address, e.g. "127.0.0.1:8545".
 	ListenAddr string `toml:"listen_addr"`
-	// CORSOrigins is a list of allowed CORS origins (empty = all).
+	// AuthToken enables optional HTTP Bearer token authentication for RPC/Rosetta routes.
+	AuthToken string `toml:"auth_token"`
+	// CORSOrigins is a list of allowed CORS origins.
 	CORSOrigins []string `toml:"cors_origins"`
 	// ReadTimeout is the per-request read deadline.
 	ReadTimeout duration `toml:"read_timeout"`
@@ -94,6 +98,14 @@ type UpgradeConfig struct {
 	CheckInterval duration `toml:"check_interval"`
 	// AutoApply: if true the node downloads and restarts automatically.
 	AutoApply bool `toml:"auto_apply"`
+	// TrustedReleasePubKeys lists hex-encoded ML-DSA-65 maintainer public keys
+	// allowed to sign downloadable node releases (<DownloadURL>.sig).
+	TrustedReleasePubKeys []string `toml:"trusted_release_pubkeys"`
+	// MinActivationDelay is the minimum number of blocks between a governance
+	// quorum and the scheduled activation height (0 disables the timelock).
+	MinActivationDelay uint64 `toml:"min_activation_delay"`
+	// Disabled is derived from an explicitly empty release_url in the TOML file.
+	Disabled bool `toml:"-"`
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -131,6 +143,11 @@ func Load(path string) (*Config, error) {
 	if _, err := toml.NewDecoder(f).Decode(cfg); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
 	}
+	// An explicitly empty release_url disables polling instead of falling back
+	// to the public release endpoint.
+	if cfg.Upgrade.ReleaseURL == "" {
+		cfg.Upgrade.Disabled = true
+	}
 	return cfg, nil
 }
 
@@ -148,16 +165,14 @@ func Default() *Config {
 			LogLevel:     "info",
 		},
 		P2P: P2PConfig{
-			ListenAddr: "0.0.0.0:8765",
-			MaxPeers:   25,
-			BootstrapPeers: []string{
-				"oenexa-seed1.oenexa.io:8765",
-				"oenexa-seed2.oenexa.io:8765",
-			},
+			ListenAddr:     "0.0.0.0:8765",
+			MaxPeers:       25,
+			BootstrapPeers: nil, // Populate with explicit libp2p multiaddrs (/ip4/.../tcp/8765/p2p/<PeerID>)
 		},
 		RPC: RPCConfig{
 			Enabled:      true,
 			ListenAddr:   "127.0.0.1:8545",
+			CORSOrigins:  []string{"http://localhost:3000", "http://127.0.0.1:3000"},
 			ReadTimeout:  duration{30 * time.Second},
 			WriteTimeout: duration{30 * time.Second},
 		},
@@ -170,9 +185,10 @@ func Default() *Config {
 			ListenAddr: "0.0.0.0:9090",
 		},
 		Upgrade: UpgradeConfig{
-			ReleaseURL:    "https://api.github.com/repos/oenexa/oenexa-node/releases/latest",
-			CheckInterval: duration{time.Hour},
-			AutoApply:     false,
+			ReleaseURL:         "https://api.github.com/repos/oenexa/oenexa-explore/releases/latest",
+			CheckInterval:      duration{time.Hour},
+			AutoApply:          false,
+			MinActivationDelay: 86_400, // ~48h at 2s/block
 		},
 	}
 }
@@ -182,10 +198,7 @@ func TestnetDefault() *Config {
 	cfg := Default()
 	cfg.Chain.NetworkID = 2
 	cfg.Chain.Name = "OENEXA Testnet"
-	cfg.P2P.BootstrapPeers = []string{
-		"oenexa-testnet-seed1.oenexa.io:8765",
-		"oenexa-testnet-seed2.oenexa.io:8765",
-	}
+	cfg.P2P.BootstrapPeers = nil
 	cfg.Node.DataDir = "~/.onxc-testnet"
 	return cfg
 }

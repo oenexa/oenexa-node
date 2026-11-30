@@ -48,8 +48,14 @@ func (v *Vote) Sign(privKeyBytes []byte) error {
 	return nil
 }
 
-// Verify checks the vote's ML-DSA-65 signature.
+// Verify checks the vote's ML-DSA-65 signature and type validity.
 func (v *Vote) Verify() error {
+	if v == nil {
+		return errors.New("nil vote")
+	}
+	if v.Type != VotePrevote && v.Type != VotePrecommit {
+		return errors.New("invalid vote type")
+	}
 	if len(v.PublicKey) != crypto.PublicKeySize {
 		return errors.New("invalid public key size in a vote")
 	}
@@ -60,7 +66,10 @@ func (v *Vote) Verify() error {
 	if derivedAddr != v.Voter {
 		return errors.New("vote public key does not match voter address")
 	}
-	ok, _ := crypto.Verify(v.PublicKey, v.payload(), v.Signature)
+	ok, err := crypto.Verify(v.PublicKey, v.payload(), v.Signature)
+	if err != nil {
+		return err
+	}
 	if !ok {
 		return errors.New("invalid vote signature")
 	}

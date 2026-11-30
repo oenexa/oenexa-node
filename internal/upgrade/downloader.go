@@ -2,28 +2,65 @@ package upgrade
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
+	"github.com/oenexa/oenexa/internal/crypto"
 	"golang.org/x/crypto/sha3"
 )
 
+const (
+	defaultDownloadTimeout = 10 * time.Minute
+	releaseSigDomain       = "OENEXA-RELEASE-V1:"
+)
+
+// ErrMissingChecksum is returned when a release omits its SHA-3-256 digest.
+var ErrMissingChecksum = errors.New("missing required SHA-3-256 checksum")
+
+// normalizeChecksum accepts the common hex digest spellings (upper/lower case,
+// optional 0x prefix, surrounding whitespace) used by release metadata.
+func normalizeChecksum(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "0x")
+	s = strings.TrimPrefix(s, "0X")
+	return strings.ToLower(s)
+}
+
+func validChecksum(s string) bool {
+	raw, err := hex.DecodeString(s)
+	return err == nil && len(raw) == 32 // SHA3-256 digest size
+}
+
 var (
-	createTemp = os.CreateTemp
-	chmod      = os.Chmod
-	closeFile  = func(f *os.File) error { return f.Close() }
+	maxDownloadBytes int64 = 256 << 20 // 256 MiB safety cap on release binaries
+	createTemp             = os.CreateTemp
+	chmod                  = os.Chmod
+	closeFile              = func(f *os.File) error { return f.Close() }
 )
 
 // Download fetches a release binary, streams it to a temp file in the same
 // directory as the running executable, and verifies its SHA-3-256 checksum.
 // Returns the path of the verified temp file.
-//
-// If expectedChecksum is empty, the checksum step is skipped (dev / test use).
 func Download(ctx context.Context, rel *Release) (string, error) {
+	if rel == nil || strings.TrimSpace(rel.DownloadURL) == "" {
+		return "", errors.New("missing release download URL")
+	}
+	expectedChecksum := normalizeChecksum(rel.Checksum)
+	if expectedChecksum == "" {
+		return "", ErrMissingChecksum
+	}
+	if !validChecksum(expectedChecksum) {
+		return "", fmt.Errorf("invalid SHA-3-256 checksum format: %q", rel.Checksum)
+	}
+
 	// Resolve destination directory (same as the running binary so that an
 	// atomic rename later stays on the same filesystem / partition).
 	exePath, err := osExecutable()
@@ -47,49 +84,109 @@ func Download(ctx context.Context, rel *Release) (string, error) {
 		}
 	}()
 
-	// Stream the binary.
-	client := &http.Client{Timeout: 0} // streaming, no timeout
+	// Stream the binary with an upper bound on both duration and payload size.
+	client := &http.Client{Timeout: defaultDownloadTimeout}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rel.DownloadURL, nil)
 	if err != nil {
 		return "", fmt.Errorf("build download request: %w", err)
 	}
 	req.Header.Set("User-Agent", "OENEXA-node/"+Current().String())
 
-	resp, err := client.Do(req)
+	resp, err := client.Do(req) // #nosec G704 -- URL originates from operator/release metadata configuration
 	if err != nil {
 		return "", fmt.Errorf("download binary: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("download returned HTTP %d", resp.StatusCode)
 	}
 
-	// Write + hash simultaneously.
+	// Write + hash simultaneously, enforcing maxDownloadBytes.
 	h := sha3.New256()
 	w := io.MultiWriter(tmp, h)
-	if _, err := io.Copy(w, resp.Body); err != nil {
+	written, err := io.Copy(w, io.LimitReader(resp.Body, maxDownloadBytes+1))
+	if err != nil {
 		return "", fmt.Errorf("write binary: %w", err)
+	}
+	if written > maxDownloadBytes {
+		return "", fmt.Errorf("release binary exceeds maximum allowed size (%d bytes)", maxDownloadBytes)
 	}
 	if err := closeFile(tmp); err != nil {
 		return "", fmt.Errorf("flush temp file: %w", err)
 	}
 
-	// Verify checksum if provided.
-	if rel.Checksum != "" {
-		got := hex.EncodeToString(h.Sum(nil))
-		if got != rel.Checksum {
-			return "", fmt.Errorf("checksum mismatch: want %s got %s", rel.Checksum, got)
-		}
+	got := hex.EncodeToString(h.Sum(nil))
+	if len(got) != len(expectedChecksum) || subtle.ConstantTimeCompare([]byte(got), []byte(expectedChecksum)) != 1 {
+		return "", fmt.Errorf("checksum mismatch: want %s got %s", expectedChecksum, got)
 	}
 
-	// Make the temp file executable.
-	if err := chmod(tmpPath, 0o755); err != nil {
+	// Make the temp file executable (owner rwx, group rx, no world permissions).
+	if err := chmod(tmpPath, 0o750); err != nil { // #nosec G302 -- upgraded binary requires execute bit
 		return "", fmt.Errorf("chmod: %w", err)
 	}
 
 	success = true
 	return tmpPath, nil
+}
+
+// SignReleaseFile produces an ML-DSA-65 detached signature over the binary's SHA-3-256 digest.
+func SignReleaseFile(path string, privKey []byte) ([]byte, error) {
+	digestHex, err := ComputeFileHash(path)
+	if err != nil {
+		return nil, fmt.Errorf("hash release binary: %w", err)
+	}
+	return crypto.Sign(privKey, []byte(releaseSigDomain+digestHex))
+}
+
+// VerifyReleaseSignature checks an ML-DSA-65 signature over the binary's SHA-3-256
+// digest against one of trustedPubKeys.
+func VerifyReleaseSignature(path string, sigBytes []byte, trustedPubKeys [][]byte) error {
+	if len(trustedPubKeys) == 0 {
+		return errors.New("no trusted release public keys configured")
+	}
+	if len(sigBytes) != crypto.SignatureSize {
+		return fmt.Errorf("invalid release signature length: got %d want %d", len(sigBytes), crypto.SignatureSize)
+	}
+	digestHex, err := ComputeFileHash(path)
+	if err != nil {
+		return fmt.Errorf("hash release binary: %w", err)
+	}
+	msg := []byte(releaseSigDomain + digestHex)
+	for _, pk := range trustedPubKeys {
+		if len(pk) != crypto.PublicKeySize {
+			continue
+		}
+		ok, err := crypto.Verify(pk, msg, sigBytes)
+		if err == nil && ok {
+			return nil
+		}
+	}
+	return errors.New("release signature did not match any trusted maintainer public key")
+}
+
+// fetchReleaseSignature downloads a detached ML-DSA-65 signature from sigURL.
+func fetchReleaseSignature(ctx context.Context, sigURL string) ([]byte, error) {
+	client := &http.Client{Timeout: 30 * time.Second}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sigURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build signature request: %w", err)
+	}
+	req.Header.Set("User-Agent", "OENEXA-node/"+Current().String())
+
+	resp, err := client.Do(req) // #nosec G704 -- URL derived from operator/release metadata configuration
+	if err != nil {
+		return nil, fmt.Errorf("fetch signature: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("signature endpoint returned HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(crypto.SignatureSize)+64))
+	if err != nil {
+		return nil, fmt.Errorf("read signature: %w", err)
+	}
+	return data, nil
 }
 
 // ComputeFileHash returns the SHA-3-256 hex digest of a file on disk.

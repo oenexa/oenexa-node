@@ -1,46 +1,60 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# Stage 1 — Build
+# Stage 1 — Build (pinned toolchain, reproducible output)
 # ─────────────────────────────────────────────────────────────────────────────
-FROM golang:1.26-alpine AS builder
+FROM golang:1.26.2-alpine3.21 AS builder
 
-# Version injected via --build-arg VERSION=vX.Y.Z (or Makefile sets it).
+# Version and target architecture injected by Docker Buildx / Make.
 ARG VERSION=v1.0.0
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
 
-# Install build dependencies (C compiler not needed — pure Go).
+ENV GOWORK=off \
+    CGO_ENABLED=0 \
+    GOOS=${TARGETOS} \
+    GOARCH=${TARGETARCH}
+
 RUN apk add --no-cache git ca-certificates
 
 WORKDIR /src
 
-# Cache dependency downloads.
+# Download and cryptographically verify pinned dependencies.
 COPY go.mod go.sum ./
-RUN go mod download
+RUN go mod download && go mod verify
 
-# Copy source and build.
+# Copy source and build reproducible static binaries.
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-    go build \
-      -ldflags="-s -w -X github.com/oenexa/oenexa/internal/upgrade.version=${VERSION}" \
+RUN go build \
+      -mod=readonly \
       -trimpath \
+      -ldflags="-s -w -buildid= -X github.com/oenexa/oenexa/internal/upgrade.version=${VERSION}" \
       -o /out/oenexa-node \
       ./cmd/node
 
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-    go build \
-      -ldflags="-s -w" \
+RUN go build \
+      -mod=readonly \
       -trimpath \
+      -ldflags="-s -w -buildid= -X github.com/oenexa/oenexa/internal/upgrade.version=${VERSION}" \
+      -o /out/oenexa-cli \
+      ./cmd/oenexa-cli
+
+RUN go build \
+      -mod=readonly \
+      -trimpath \
+      -ldflags="-s -w -buildid=" \
       -o /out/healthcheck \
       ./cmd/healthcheck
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Stage 2 — Runtime (scratch + CA certs for TLS to GitHub Releases API)
+# Stage 2 — Runtime (scratch + CA certs for TLS)
 # ─────────────────────────────────────────────────────────────────────────────
 FROM scratch
 
 # Bring in CA certificates for HTTPS.
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 
-# Bring in the node binary and healthcheck utility.
+# Bring in the node, CLI, and healthcheck binaries.
 COPY --from=builder /out/oenexa-node /oenexa-node
+COPY --from=builder /out/oenexa-cli /oenexa-cli
 COPY --from=builder /out/healthcheck /healthcheck
 
 # Default config directory.

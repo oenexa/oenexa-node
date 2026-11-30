@@ -15,8 +15,10 @@ import (
 	"github.com/oenexa/oenexa/internal/core"
 	"github.com/oenexa/oenexa/internal/crypto"
 	"github.com/oenexa/oenexa/internal/mempool"
+	"github.com/oenexa/oenexa/internal/node"
 	"github.com/oenexa/oenexa/internal/rpc"
 	"github.com/oenexa/oenexa/internal/state"
+	"github.com/oenexa/oenexa/internal/storage"
 )
 
 // TestRealScenario_FullBlockchainLifecycle tests a complete real-world scenario:
@@ -49,6 +51,7 @@ func TestRealScenario_FullBlockchainLifecycle(t *testing.T) {
 
 	// ── 2. Genesis State Setup ─────────────────────────────────────────────
 	st := state.NewStateDB()
+	st.SetShieldedVerifier(func(_ *state.DB, _ *core.Transaction) error { return nil })
 	initialAliceBal := 5_000 * core.OneONXC
 	st.SetAccount(aliceWallet.Address, &state.Account{
 		Balance: initialAliceBal,
@@ -75,6 +78,19 @@ func TestRealScenario_FullBlockchainLifecycle(t *testing.T) {
 		t.Fatalf("failed to create genesis block: %v", err)
 	}
 
+	db, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("failed to open block store: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	bs := storage.NewBlockStore(db)
+	if err := bs.PutBlock(genesisBlk); err != nil {
+		t.Fatalf("failed to persist genesis block: %v", err)
+	}
+	if err := bs.UpdateTip(0, genesisBlk.Hash); err != nil {
+		t.Fatalf("failed to initialize chain tip: %v", err)
+	}
+
 	// ── 3. Validator Set & Consensus Engine ────────────────────────────────
 	vs, err := consensus.NewValidatorSet([]*consensus.Validator{
 		{
@@ -99,9 +115,16 @@ func TestRealScenario_FullBlockchainLifecycle(t *testing.T) {
 		nil,
 		nil,
 	)
+	engine.OnBlockCommitted = func(blk *core.Block, results []*state.TxResult) error {
+		if err := bs.PutBlockWithReceipts(blk, node.BuildReceipts(blk, results)); err != nil {
+			return err
+		}
+		return bs.UpdateTip(blk.Header.Height, blk.Hash)
+	}
 
 	// ── 4. Setup RPC Server ────────────────────────────────────────────────
 	api := rpc.NewAPI(engine, st, pool, nil, func() int { return 3 }, "1.0.0")
+	api.SetBlockStore(bs)
 	server := rpc.NewServer("127.0.0.1:0", api, 5*time.Second, 5*time.Second)
 	ts := httptest.NewServer(server)
 	defer ts.Close()
@@ -183,16 +206,19 @@ func TestRealScenario_FullBlockchainLifecycle(t *testing.T) {
 	defer cancel()
 
 	// Propose block
-	proposalBlk, pState, err := engine.BuildBlock(1)
+	proposalBlk, pState, results, err := engine.BuildBlockWithResults(1)
 	if err != nil {
 		t.Fatalf("failed to build block 1: %v", err)
 	}
 	if len(proposalBlk.Txs) != 1 {
 		t.Fatalf("expected 1 tx in block 1, got %d", len(proposalBlk.Txs))
 	}
+	if len(results) != 1 {
+		t.Fatalf("expected 1 execution result in block 1, got %d", len(results))
+	}
 
 	// Commit block 1
-	if err := engine.Commit(proposalBlk, pState); err != nil {
+	if err := engine.CommitWithResults(proposalBlk, pState, results); err != nil {
 		t.Fatalf("failed to commit block 1: %v", err)
 	}
 
@@ -381,6 +407,7 @@ func reencodeJSON(in, out interface{}) {
 	b, _ := json.Marshal(in)
 	_ = json.Unmarshal(b, out)
 }
+
 // TestRealScenario_UnshieldAndDoubleSpendPrevention tests:
 // 1. Unshielding funds from the shielded pool back to a transparent address.
 // 2. Rejecting duplicate unshield attempts with the same nullifier (anti-double-spend).
@@ -397,6 +424,7 @@ func TestRealScenario_UnshieldAndDoubleSpendPrevention(t *testing.T) {
 	}
 
 	st := state.NewStateDB()
+	st.SetShieldedVerifier(func(_ *state.DB, _ *core.Transaction) error { return nil })
 	st.SetAccount(userWallet.Address, &state.Account{
 		Balance: 1_000 * core.OneONXC,
 		Nonce:   0,
@@ -635,13 +663,25 @@ func TestRealScenario_MultiValidatorQuorumAndSlashing(t *testing.T) {
 	}
 	_ = v3VoteB.Sign(validators[3].PrivateKey)
 
-	// Processing the conflicting vote MUST detect equivocation and slash Validator 3!
+	// Processing the conflicting vote MUST detect equivocation without mutating state prior to commit.
 	slashErr := engine.ProcessVote(v3VoteB)
 	if slashErr == nil {
-		t.Error("expected equivocation error and slashing, got nil")
+		t.Error("expected equivocation error, got nil")
 	}
 
-	// Check that Validator 3 was slashed:
+	// Build and commit a block that includes the queued equivocation evidence -> deterministic slashing.
+	if err := engine.Commit(blk1, snap1); err != nil {
+		t.Fatalf("commit blk1: %v", err)
+	}
+	blk2, snap2, err := engine.BuildBlock(2)
+	if err != nil {
+		t.Fatalf("build block 2 with evidence: %v", err)
+	}
+	if err := engine.Commit(blk2, snap2); err != nil {
+		t.Fatalf("commit blk2: %v", err)
+	}
+
+	// Check that Validator 3 was slashed deterministically:
 	// Initial balance was 10,000 ONXC -> 10% penalty slashed (9,000 ONXC remaining)
 	val3Acc := st.GetAccount(validators[3].Address)
 	expectedVal3Bal := 9_000 * core.OneONXC
@@ -654,5 +694,4 @@ func TestRealScenario_MultiValidatorQuorumAndSlashing(t *testing.T) {
 	if v3Entry.VotingPower >= 10 {
 		t.Errorf("val3 voting power not slashed: %d", v3Entry.VotingPower)
 	}
-	_ = snap1
 }

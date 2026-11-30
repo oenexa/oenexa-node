@@ -72,6 +72,15 @@ func (t *NoteCommitmentTree) LeafCount() uint32 {
 	return uint32(n) // #nosec G115 -- guarded by [0, MaxUint32]
 }
 
+// Leaves returns a copy of all commitments in append order for persistence.
+func (t *NoteCommitmentTree) Leaves() [][32]byte {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	out := make([][32]byte, len(t.leaves))
+	copy(out, t.leaves)
+	return out
+}
+
 // Clone returns an independent deep copy of the commitment tree.
 func (t *NoteCommitmentTree) Clone() *NoteCommitmentTree {
 	t.mu.RLock()

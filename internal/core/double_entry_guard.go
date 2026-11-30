@@ -11,7 +11,7 @@ type DoubleEntryPosting struct {
 	AccountCode string   // e.g. "1103" (Hot Vault), "2101" (Client Spot), "4101" (Fee)
 	Asset       string   // e.g. "ONXC"
 	Direction   string   // "DEBIT" or "CREDIT"
-	Amount      *big.Int // Fixed-point atomic units (18 decimals for ONXC)
+	Amount      *big.Int // Fixed-point atomic units (9 decimals / nano-ONXC, matching core.Decimals)
 }
 
 // DoubleEntryJournal represents an atomic batch of postings that must sum to zero.

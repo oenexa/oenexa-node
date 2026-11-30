@@ -12,10 +12,35 @@ import (
 	"math"
 
 	"github.com/cloudflare/circl/kem/mlkem/mlkem768"
+	"golang.org/x/crypto/hkdf"
 	"golang.org/x/crypto/sha3"
 )
 
 var kemScheme = mlkem768.Scheme()
+
+// DeriveKEMKeypair deterministically derives an ML-KEM-768 encryption/decryption
+// keypair from the wallet's ML-DSA-65 private key via HKDF-SHA3-256.
+func DeriveKEMKeypair(mlDsaPrivKey []byte) (pubBytes, privBytes []byte, err error) {
+	if len(mlDsaPrivKey) == 0 {
+		return nil, nil, errors.New("shielded: empty private key for KEM derivation")
+	}
+	seed := make([]byte, kemScheme.SeedSize())
+	defer clear(seed)
+	r := hkdf.New(sha3.New256, mlDsaPrivKey, []byte("OENEXA_MLKEM768_SHIELD_V1"), nil)
+	if _, err := io.ReadFull(r, seed); err != nil {
+		return nil, nil, fmt.Errorf("shielded: derive KEM seed: %w", err)
+	}
+	pub, priv := kemScheme.DeriveKeyPair(seed)
+	pubB, err := pub.MarshalBinary()
+	if err != nil {
+		return nil, nil, err
+	}
+	privB, err := priv.MarshalBinary()
+	if err != nil {
+		return nil, nil, err
+	}
+	return pubB, privB, nil
+}
 
 // Note represents an unspent confidential value record in the OENEXA shielded pool.
 type Note struct {

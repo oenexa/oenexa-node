@@ -18,16 +18,20 @@ package node
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
-
-	"github.com/libp2p/go-libp2p/core/peer"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/oenexa/oenexa/internal/config"
 	"github.com/oenexa/oenexa/internal/consensus"
@@ -47,20 +51,51 @@ import (
 
 // Node is a fully wired OENEXA full node.
 type Node struct {
-	cfg        *config.Config
-	wallet     *crypto.Wallet
-	st         *state.DB
-	pool       *mempool.Mempool
-	blockStore *storage.BlockStore
-	stateStore *storage.StateStore
-	blockDB    *storage.DB
-	stateDB    *storage.DB
-	p2pNode    *p2p.Node
-	engine     *consensus.Engine
-	execVM     *vm.VM
-	syncer     *chainsync.Syncer
-	rpcServer  *rpc.Server
-	upgradeMgr *upgrade.Manager
+	cfg          *config.Config
+	wallet       *crypto.Wallet
+	st           *state.DB
+	pool         *mempool.Mempool
+	blockStore   *storage.BlockStore
+	stateStore   *storage.StateStore
+	blockDB      *storage.DB
+	stateDB      *storage.DB
+	p2pNode      *p2p.Node
+	engine       *consensus.Engine
+	execVM       *vm.VM
+	syncer       *chainsync.Syncer
+	rpcServer    *rpc.Server
+	upgradeMgr   *upgrade.Manager
+	wg           sync.WaitGroup
+	shutdownOnce sync.Once
+}
+
+// ConfigureLogging initializes Go's structured JSON logger (slog) at level
+// ("debug", "info", "warn", or "error") writing to os.Stderr.
+func ConfigureLogging(level string) error {
+	return ConfigureLoggingWithWriter(level, os.Stderr)
+}
+
+// ConfigureLoggingWithWriter initializes slog JSON logging to w at the given level.
+func ConfigureLoggingWithWriter(level string, w io.Writer) error {
+	if w == nil {
+		w = os.Stderr
+	}
+	var lvl slog.Level
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "", "info":
+		lvl = slog.LevelInfo
+	case "debug":
+		lvl = slog.LevelDebug
+	case "warn", "warning":
+		lvl = slog.LevelWarn
+	case "error":
+		lvl = slog.LevelError
+	default:
+		return fmt.Errorf("unknown log level %q (want debug, info, warn, or error)", level)
+	}
+	logger := slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: lvl}))
+	slog.SetDefault(logger)
+	return nil
 }
 
 // New constructs a full node from the given config and keystore password.
@@ -106,6 +141,11 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 	n.blockStore = storage.NewBlockStore(bdb)
 	n.stateStore = storage.NewStateStore(sdb)
 
+	if err := n.blockStore.Migrate(); err != nil {
+		n.shutdown()
+		return nil, fmt.Errorf("migrate block store: %w", err)
+	}
+
 	// ── 3. Genesis / chain bootstrap ──────────────────────────────────────
 	var initialValidators [][crypto.AddressSize]byte
 	if len(cfg.Chain.Validators) > 0 {
@@ -124,31 +164,35 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 	genesisCfg := core.DefaultGenesisConfig(initialValidators)
 	genesisBlock := genesisCfg.Build()
 
-	storedTip, _, tipErr := n.blockStore.GetTip()
+	hasTip, hasTipErr := n.blockStore.HasTip()
+	if hasTipErr != nil {
+		n.shutdown()
+		return nil, fmt.Errorf("check persisted chain tip: %w", hasTipErr)
+	}
+	storedTip, storedTipHash, tipErr := n.blockStore.GetTip()
 	if tipErr != nil {
 		n.shutdown()
 		return nil, fmt.Errorf("read persisted chain tip: %w", tipErr)
 	}
-	if storedTip == 0 {
-		// Fresh database — persist genesis and bootstrap state.
+	if !hasTip {
+		// Fresh database — persist genesis, initial state, then commit tip pointer.
 		log.Println("[node] initializing from the genesis block …")
-		if err := n.blockStore.PutBlock(genesisBlock); err != nil {
-			n.shutdown()
-			return nil, fmt.Errorf("persist genesis block: %w", err)
-		}
-		if err := n.blockStore.UpdateTip(0, genesisBlock.Hash); err != nil {
-			n.shutdown()
-			return nil, fmt.Errorf("persist genesis tip: %w", err)
-		}
 		st := state.NewStateDB()
 		for addr, bal := range genesisCfg.Allocations {
 			st.SetAccount(addr, &state.Account{Balance: bal})
+		}
+		if err := n.blockStore.PutBlock(genesisBlock); err != nil {
+			n.shutdown()
+			return nil, fmt.Errorf("persist genesis block: %w", err)
 		}
 		if err := n.stateStore.SaveState(st); err != nil {
 			n.shutdown()
 			return nil, fmt.Errorf("persist genesis state: %w", err)
 		}
-		// Reload with the persistent SMT attached so fresh boots and restarts compute identical state roots.
+		if err := n.blockStore.UpdateTip(0, genesisBlock.Hash); err != nil {
+			n.shutdown()
+			return nil, fmt.Errorf("persist genesis tip: %w", err)
+		}
 		loadedSt, err := n.stateStore.LoadState()
 		if err != nil {
 			n.shutdown()
@@ -157,12 +201,20 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 		n.st = loadedSt
 		log.Printf("[node] genesis block hash: %s", crypto.ToHex(genesisBlock.Hash))
 	} else {
-		// Resume from persisted state.
-		log.Printf("[node] loading state (tip height=%d)…", storedTip)
+		// Resume from persisted state + recover incomplete tip updates cleanly.
+		log.Printf("[node] loading state (tip height=%d hash=%s)…", storedTip, crypto.ToHex(storedTipHash)[:12]+"…")
 		st, err := n.stateStore.LoadState()
 		if err != nil {
 			n.shutdown()
 			return nil, fmt.Errorf("load state: %w", err)
+		}
+		if nextBlk, err := n.blockStore.GetBlockByHeight(storedTip + 1); err == nil && nextBlk != nil {
+			if nextBlk.Header.PrevHash == storedTipHash && nextBlk.Header.StateRoot == st.PreviewRoot() {
+				if err := n.blockStore.UpdateTip(nextBlk.Header.Height, nextBlk.Hash); err == nil {
+					storedTip = nextBlk.Header.Height
+					log.Printf("[node] recovered uncommitted tip pointer to height %d", storedTip)
+				}
+			}
 		}
 		n.st = st
 		log.Printf("[node] state loaded: %d accounts", st.Len())
@@ -184,11 +236,36 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 	n.execVM = execVM
 
 	// ── 6. Consensus engine ───────────────────────────────────────────────
-	// Rebuild the in-memory chain from the block store.
-	chain, err := n.loadChain(genesisBlock, storedTip)
+	persistedGenesis := genesisBlock
+	if hasTip {
+		if diskGen, err := n.blockStore.GetBlockByHeight(0); err == nil && diskGen != nil {
+			persistedGenesis = diskGen
+		}
+	}
+	chain, err := n.loadChain(persistedGenesis, storedTip)
 	if err != nil {
 		n.shutdown()
 		return nil, fmt.Errorf("load chain: %w", err)
+	}
+
+	pubKeyMap := make(map[string][]byte, len(cfg.Chain.ValidatorPublicKeys))
+	for addrStr, pkHex := range cfg.Chain.ValidatorPublicKeys {
+		addr, err := crypto.HexToAddress(addrStr)
+		if err != nil {
+			n.shutdown()
+			return nil, fmt.Errorf("invalid validator_public_keys address %q: %w", addrStr, err)
+		}
+		cleanHex := strings.TrimPrefix(strings.TrimPrefix(pkHex, "0x"), "0X")
+		pkBytes, err := hex.DecodeString(cleanHex)
+		if err != nil || len(pkBytes) != crypto.PublicKeySize {
+			n.shutdown()
+			return nil, fmt.Errorf("invalid ML-DSA-65 public key for validator %s", addrStr)
+		}
+		if crypto.DeriveAddress(pkBytes) != addr {
+			n.shutdown()
+			return nil, fmt.Errorf("validator_public_keys mismatch: key does not derive address %s", addrStr)
+		}
+		pubKeyMap[crypto.ToHex(addr)] = pkBytes
 	}
 
 	var validators []*consensus.Validator
@@ -197,9 +274,13 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 			Address:     addr,
 			VotingPower: 1,
 		}
-		// Attach public key for local validator
 		if addr == wallet.Address {
 			val.PublicKey = wallet.PublicKey
+		} else if pk, ok := pubKeyMap[crypto.ToHex(addr)]; ok {
+			val.PublicKey = pk
+		} else {
+			n.shutdown()
+			return nil, fmt.Errorf("validator %s missing public key in chain.validator_public_keys", crypto.ToHex(addr))
 		}
 		validators = append(validators, val)
 	}
@@ -209,23 +290,71 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 		return nil, fmt.Errorf("init validator set: %w", err)
 	}
 
-	scheduler := upgrade.NewScheduler(1, nil)
+	valAllowed := make(map[[crypto.AddressSize]byte]bool, len(validators))
+	for _, v := range validators {
+		valAllowed[v.Address] = true
+	}
+	var trustedRelKeys [][]byte
+	for _, pkHex := range cfg.Upgrade.TrustedReleasePubKeys {
+		clean := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(pkHex), "0x"), "0X")
+		pk, err := hex.DecodeString(clean)
+		if err != nil || len(pk) != crypto.PublicKeySize {
+			n.shutdown()
+			return nil, fmt.Errorf("invalid upgrade.trusted_release_pubkeys entry")
+		}
+		trustedRelKeys = append(trustedRelKeys, pk)
+	}
+
+	scheduler := upgrade.NewScheduler(len(validators), func(p *upgrade.Proposal) {
+		n.upgradeMgr.OnUpgradeReady(p)
+	})
+	scheduler.SetMinActivationDelay(cfg.Upgrade.MinActivationDelay)
+	scheduler.SetValidatorChecker(func(addr [crypto.AddressSize]byte) bool {
+		return valAllowed[addr]
+	})
 	n.upgradeMgr = upgrade.NewManager(upgrade.Config{
-		ReleaseURL:    cfg.Upgrade.ReleaseURL,
-		CheckInterval: cfg.Upgrade.CheckInterval.Duration,
-		AutoApply:     cfg.Upgrade.AutoApply,
+		ReleaseURL:            cfg.Upgrade.ReleaseURL,
+		CheckInterval:         cfg.Upgrade.CheckInterval.Duration,
+		AutoApply:             cfg.Upgrade.AutoApply,
+		TrustedReleasePubKeys: trustedRelKeys,
+		Disabled:              cfg.Upgrade.Disabled,
 	}, scheduler)
 
-	n.engine = consensus.NewEngine(
-		wallet.Address,
-		wallet.PublicKey,
-		wallet.PrivateKey,
-		vs, n.st, n.pool, chain[0], n.execVM, n.upgradeMgr,
+	hwmPath := resolveDataPath(cfg.Node.DataDir, "validator_hwm.json")
+	signer, err := consensus.OpenPersistentLocalSigner(wallet.Address, wallet.PublicKey, wallet.PrivateKey, hwmPath)
+	if err != nil {
+		n.shutdown()
+		return nil, fmt.Errorf("open persistent validator signer: %w", err)
+	}
+	n.engine = consensus.NewEngineWithSigner(
+		signer, vs, n.st, n.pool, chain[0], n.execVM, n.upgradeMgr,
 	)
-	
-	// Re-inject stored blocks so BlockByHeight works correctly.
+	n.engine.SetBlockLoaders(n.blockStore.GetBlockByHeight, n.blockStore.GetBlock)
+	n.engine.OnBlockCommitted = func(blk *core.Block, results []*state.TxResult) error {
+		receipts := BuildReceipts(blk, results)
+		if n.blockStore != nil {
+			if err := n.blockStore.PutBlockWithReceipts(blk, receipts); err != nil {
+				return fmt.Errorf("persist committed block %d: %w", blk.Header.Height, err)
+			}
+		}
+		if n.stateStore != nil {
+			if err := n.stateStore.SaveState(n.st); err != nil {
+				return fmt.Errorf("persist committed state %d: %w", blk.Header.Height, err)
+			}
+		}
+		if n.blockStore != nil {
+			if err := n.blockStore.UpdateTip(blk.Header.Height, blk.Hash); err != nil {
+				return fmt.Errorf("persist tip %d: %w", blk.Header.Height, err)
+			}
+		}
+		return nil
+	}
+
+	// Re-inject persisted blocks into the consensus engine sliding window.
 	for i := 1; i < len(chain); i++ {
-		n.engine.InjectBlock(chain[i])
+		if chain[i] != nil {
+			n.engine.InjectBlock(chain[i])
+		}
 	}
 
 	// ── 7. P2P ────────────────────────────────────────────────────────────
@@ -239,7 +368,7 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 			listenPort = p
 		}
 	}
-	
+
 	identity := p2p.NewIdentity(wallet.PublicKey, wallet.PrivateKey, listenAddr)
 	p2pNode, p2pErr := p2p.NewNode(identity, listenPort)
 	if p2pErr != nil {
@@ -257,31 +386,52 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 			}
 		}
 		n.p2pNode.OnTxReceived = func(pid peer.ID, tx *core.Transaction) error {
-			return n.pool.Add(tx)
-		}
-		n.p2pNode.OnBlockReceived = func(pid peer.ID, blk *core.Block) error {
-			if n.engine != nil {
-				if err := n.engine.ProcessProposal(blk); err != nil {
+			if n.st != nil && n.engine != nil {
+				var baseFee uint64
+				if h := n.engine.Height(); h > 0 {
+					if tip := n.engine.BlockByHeight(h - 1); tip != nil {
+						baseFee = tip.Header.BaseFee
+					}
+				}
+				if err := mempool.ValidateTxState(tx, n.st, baseFee); err != nil {
 					return err
 				}
 			}
-			if n.syncer != nil {
-				n.syncer.ApplyBlocks([]*core.Block{blk})
+			return n.pool.Add(tx)
+		}
+		n.p2pNode.OnBlockReceived = func(pid peer.ID, blk *core.Block) error {
+			if n.syncer != nil && blk != nil {
+				n.syncer.ObservePeerHeight(pid.String(), blk.Header.Height+1)
+			}
+			if n.engine != nil && blk != nil {
+				curH := n.engine.Height()
+				if blk.Header.Height < curH {
+					if existing := n.engine.BlockByHeight(blk.Header.Height); existing != nil && existing.Hash == blk.Hash {
+						return nil
+					}
+				} else if blk.Header.Height > curH {
+					// Keep the block eligible for a retry after catch-up: treating it
+					// as accepted here would mark it seen and permanently drop it.
+					return p2p.ErrBlockDeferred
+				}
+				return n.engine.ProcessProposal(blk)
 			}
 			return nil
 		}
-		n.p2pNode.OnVoteValidated = func(_ peer.ID, data []byte) error {
+		n.p2pNode.OnVoteValidated = func(pid peer.ID, data []byte) error {
 			if n.engine != nil {
 				var v consensus.Vote
 				if err := json.Unmarshal(data, &v); err != nil {
 					return err
 				}
+				if n.syncer != nil && v.Height > n.engine.Height() {
+					n.syncer.ObservePeerHeight(pid.String(), v.Height)
+				}
 				return n.engine.ProcessVote(&v)
 			}
 			return nil
 		}
-		n.p2pNode.OnSyncReq = func(req p2p.SyncReq) {
-			// Cap per-response block count to prevent OOM / giant payload amplification.
+		syncResponder := func(req p2p.SyncReq) p2p.SyncRes {
 			const maxSyncRespBlocks = 128
 			count := req.MaxCount
 			if count == 0 || count > maxSyncRespBlocks {
@@ -295,8 +445,13 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 				}
 				blocks = append(blocks, blk)
 			}
-			if len(blocks) > 0 {
-				_ = n.p2pNode.BroadcastSyncRes(context.Background(), p2p.SyncRes{Blocks: blocks})
+			return p2p.SyncRes{Blocks: blocks}
+		}
+		n.p2pNode.SetSyncResponder(syncResponder)
+		n.p2pNode.OnSyncReq = func(req p2p.SyncReq) {
+			res := syncResponder(req)
+			if len(res.Blocks) > 0 {
+				_ = n.p2pNode.BroadcastSyncRes(context.Background(), res)
 			}
 		}
 		n.p2pNode.OnSyncRes = func(res p2p.SyncRes) {
@@ -309,6 +464,9 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 	// ── 8. Syncer ─────────────────────────────────────────────────────────
 	if n.p2pNode != nil {
 		n.syncer = chainsync.New(n.engine, n.st, n.blockStore, n.p2pNode, n.execVM, wallet.PublicKey)
+		n.syncer.SetValidatorSet(vs)
+		n.syncer.SetMempool(n.pool)
+		n.syncer.SetStateStore(n.stateStore)
 	}
 
 	// ── 9. RPC ────────────────────────────────────────────────────────────
@@ -318,6 +476,12 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 			peersFn = n.p2pNode.PeerCount
 		}
 		api := rpc.NewAPI(n.engine, n.st, n.pool, n.execVM, peersFn, upgrade.Current().String())
+		api.SetBlockStore(n.blockStore)
+		netName := "mainnet"
+		if cfg.Chain.NetworkID == 2 {
+			netName = "testnet"
+		}
+		api.SetNetworkName(netName)
 		if n.p2pNode != nil {
 			api.SetBroadcastTx(func(tx *core.Transaction) {
 				_ = n.p2pNode.BroadcastTx(context.Background(), tx)
@@ -328,7 +492,18 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 			cfg.RPC.ReadTimeout.Duration,
 			cfg.RPC.WriteTimeout.Duration,
 		)
-		n.rpcServer.SetCORSAllowedOrigins(cfg.RPC.CORSOrigins)
+		n.rpcServer.SetNetworkName(netName)
+		if cfg.RPC.AuthToken != "" {
+			n.rpcServer.SetAuthToken(cfg.RPC.AuthToken)
+		}
+		n.rpcServer.SetReadinessFn(func() bool {
+			return n.engine != nil && n.engine.Height() > 0 && n.blockDB != nil && n.stateDB != nil
+		})
+		corsOrigins := cfg.RPC.CORSOrigins
+		if len(corsOrigins) == 0 {
+			corsOrigins = []string{"http://localhost:3000", "http://127.0.0.1:3000"}
+		}
+		n.rpcServer.SetCORSAllowedOrigins(corsOrigins)
 	}
 
 	return n, nil
@@ -338,8 +513,16 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 func (n *Node) Start(ctx context.Context) {
 	log.Printf("[node] OENEXA %s starting…", upgrade.Current())
 
+	spawn := func(fn func()) {
+		n.wg.Add(1)
+		go func() {
+			defer n.wg.Done()
+			fn()
+		}()
+	}
+
 	// Upgrade manager.
-	go n.upgradeMgr.Run(ctx)
+	spawn(func() { n.upgradeMgr.Run(ctx) })
 
 	// P2P.
 	if n.p2pNode != nil {
@@ -347,27 +530,28 @@ func (n *Node) Start(ctx context.Context) {
 			log.Printf("[p2p] start failed: %v", err)
 		} else {
 			for _, addr := range n.cfg.P2P.BootstrapPeers {
-				go func(a string) {
-					if err := n.p2pNode.Connect(ctx, a); err != nil {
-						log.Printf("[p2p] bootstrap %s failed: %v", a, err)
+				target := addr
+				spawn(func() {
+					if err := n.p2pNode.Connect(ctx, target); err != nil {
+						log.Printf("[p2p] bootstrap %s failed: %v", target, err)
 					}
-				}(addr)
+				})
 			}
 		}
 	}
 
 	// Syncer.
 	if n.syncer != nil {
-		go n.syncer.Run(ctx)
+		spawn(func() { n.syncer.Run(ctx) })
 	}
 
 	// Consensus engine (block production).
 	if n.cfg.Node.MinerEnabled {
-		go n.engine.Run(ctx)
+		spawn(func() { n.engine.Run(ctx) })
 	}
 
 	// Block committed → persist + broadcast + update metrics.
-	go n.blockLoop(ctx)
+	spawn(func() { n.blockLoop(ctx) })
 
 	// RPC.
 	if n.rpcServer != nil {
@@ -376,7 +560,8 @@ func (n *Node) Start(ctx context.Context) {
 
 	// Metrics.
 	if n.cfg.Metrics.Enabled {
-		go metrics.Serve(ctx, n.cfg.Metrics.ListenAddr)
+		addr := n.cfg.Metrics.ListenAddr
+		spawn(func() { metrics.Serve(ctx, addr) })
 	}
 
 	log.Printf("[node] all subsystems running (miner=%v, rpc=%v, metrics=%v)",
@@ -409,13 +594,17 @@ func (n *Node) blockLoop(ctx context.Context) {
 				supply/core.OneONXC,
 			)
 
-			// Persist.
-			if n.blockStore != nil {
-				_ = n.blockStore.PutBlock(blk)
-				_ = n.blockStore.UpdateTip(h, blk.Hash)
-			}
-			if n.stateStore != nil {
-				_ = n.stateStore.SaveState(n.st)
+			// Persist fallback (OnBlockCommitted normally persists synchronously with receipts & tip order).
+			if n.engine.OnBlockCommitted == nil {
+				if n.blockStore != nil {
+					_ = n.blockStore.PutBlock(blk)
+				}
+				if n.stateStore != nil {
+					_ = n.stateStore.SaveState(n.st)
+				}
+				if n.blockStore != nil {
+					_ = n.blockStore.UpdateTip(h, blk.Hash)
+				}
 			}
 
 			// Broadcast.
@@ -431,6 +620,8 @@ func (n *Node) blockLoop(ctx context.Context) {
 			metrics.TxProcessed.Add(float64(len(blk.Txs)))
 			metrics.FeeBurned.Add(float64(blk.Header.BurnedFees))
 			metrics.BaseFee.Set(float64(blk.Header.BaseFee))
+			metrics.ConsensusRound.Set(float64(n.engine.Round()))
+			metrics.LatestBlockTimestamp.Set(float64(blk.Header.Timestamp) / 1e9)
 			if n.p2pNode != nil {
 				metrics.PeerCount.Set(float64(n.p2pNode.PeerCount()))
 			}
@@ -439,21 +630,42 @@ func (n *Node) blockLoop(ctx context.Context) {
 	}
 }
 
-// shutdown releases all resources.
+// shutdown releases all resources after stopping HTTP servers and waiting for
+// background subsystems to finish cleanly. Safe to call multiple times.
 func (n *Node) shutdown() {
-	if n.p2pNode != nil {
-		_ = n.p2pNode.Close()
-	}
-	if n.execVM != nil {
-		n.execVM.Close(context.Background())
-	}
-	if n.blockDB != nil {
-		_ = n.blockDB.Close()
-	}
-	if n.stateDB != nil {
-		_ = n.stateDB.Close()
-	}
-	log.Println("[node] shutdown complete")
+	n.shutdownOnce.Do(func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		if n.rpcServer != nil {
+			_ = n.rpcServer.Shutdown(shutCtx)
+		}
+		if n.p2pNode != nil {
+			_ = n.p2pNode.Close()
+		}
+
+		wgDone := make(chan struct{})
+		go func() {
+			n.wg.Wait()
+			close(wgDone)
+		}()
+		select {
+		case <-wgDone:
+		case <-shutCtx.Done():
+			log.Println("[node] timed out waiting for background subsystems before closing databases")
+		}
+
+		if n.execVM != nil {
+			n.execVM.Close(context.Background())
+		}
+		if n.blockDB != nil {
+			_ = n.blockDB.Close()
+		}
+		if n.stateDB != nil {
+			_ = n.stateDB.Close()
+		}
+		log.Println("[node] shutdown complete")
+	})
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

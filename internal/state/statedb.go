@@ -37,12 +37,19 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"sort"
 	"sync"
 
+	"github.com/oenexa/oenexa/internal/core"
 	"github.com/oenexa/oenexa/internal/crypto"
 	"github.com/oenexa/oenexa/internal/mpt"
 	"github.com/oenexa/oenexa/internal/shielded"
 )
+
+// ShieldedProofVerifier validates zero-knowledge / spend proofs for shielded pool transactions.
+// When nil (production default until an audited ZK prover/verifier is activated), shielded
+// pool deposits and withdrawals fail closed.
+type ShieldedProofVerifier func(st *DB, tx *core.Transaction) error
 
 // ─────────────────────────────────────────────────────────────────────────────
 // DB
@@ -66,6 +73,11 @@ type DB struct {
 	// ContractAddr -> Slot -> Value
 	dirtyStorage map[[crypto.AddressSize]byte]map[uint32]uint64
 
+	// codes caches deployed WASM bytecode in memory (codeHash -> raw bytes),
+	// and dirtyCodes tracks uncommitted bytecode blobs for persistence.
+	codes      map[[crypto.HashSize]byte][]byte
+	dirtyCodes map[[crypto.HashSize]byte][]byte
+
 	// shieldedPool is the total nano-ONXC value locked in the shielded pool.
 	shieldedPool uint64
 
@@ -74,6 +86,23 @@ type DB struct {
 
 	// commitmentTree accumulates shielded note commitments.
 	commitmentTree *shielded.NoteCommitmentTree
+
+	// shieldedVerifier gates TxShield/TxUnshield/TxShieldedTransfer (nil => disabled / fail-closed).
+	shieldedVerifier ShieldedProofVerifier
+}
+
+// SetShieldedVerifier attaches or clears the shielded proof verification hook.
+func (s *DB) SetShieldedVerifier(v ShieldedProofVerifier) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.shieldedVerifier = v
+}
+
+// ShieldedVerifier returns the active shielded proof verification hook (nil if disabled).
+func (s *DB) ShieldedVerifier() ShieldedProofVerifier {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.shieldedVerifier
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -87,6 +116,8 @@ func NewStateDB() *DB {
 		trie:           mpt.New(nil), // nil backend → pure in-memory map
 		dirty:          make(map[[crypto.AddressSize]byte]*Account),
 		dirtyStorage:   make(map[[crypto.AddressSize]byte]map[uint32]uint64),
+		codes:          make(map[[crypto.HashSize]byte][]byte),
+		dirtyCodes:     make(map[[crypto.HashSize]byte][]byte),
 		nullifiers:     make(map[[32]byte]bool),
 		commitmentTree: shielded.NewNoteCommitmentTree(),
 	}
@@ -104,6 +135,8 @@ func NewStateDBWithTrie(t *mpt.Trie) *DB {
 		trie:           t,
 		dirty:          make(map[[crypto.AddressSize]byte]*Account),
 		dirtyStorage:   make(map[[crypto.AddressSize]byte]map[uint32]uint64),
+		codes:          make(map[[crypto.HashSize]byte][]byte),
+		dirtyCodes:     make(map[[crypto.HashSize]byte][]byte),
 		nullifiers:     make(map[[32]byte]bool),
 		commitmentTree: shielded.NewNoteCommitmentTree(),
 	}
@@ -156,6 +189,89 @@ func (s *DB) SetAccount(addr [crypto.AddressSize]byte, acc *Account) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.dirty[addr] = acc.Clone()
+}
+
+// SetCode records contract WASM bytecode under its content hash for execution & persistence.
+func (s *DB) SetCode(codeHash [crypto.HashSize]byte, code []byte) {
+	if s == nil || len(code) == 0 {
+		return
+	}
+	cp := make([]byte, len(code))
+	copy(cp, code)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.codes == nil {
+		s.codes = make(map[[crypto.HashSize]byte][]byte)
+	}
+	if s.dirtyCodes == nil {
+		s.dirtyCodes = make(map[[crypto.HashSize]byte][]byte)
+	}
+	s.codes[codeHash] = cp
+	s.dirtyCodes[codeHash] = cp
+}
+
+// GetCode retrieves contract WASM bytecode by codeHash from cache or persistent backend.
+func (s *DB) GetCode(codeHash [crypto.HashSize]byte) []byte {
+	if s == nil || codeHash == crypto.ZeroHash {
+		return nil
+	}
+	s.mu.RLock()
+	if code, ok := s.codes[codeHash]; ok {
+		cp := make([]byte, len(code))
+		copy(cp, code)
+		s.mu.RUnlock()
+		return cp
+	}
+	backend := s.trie.BackendRef()
+	s.mu.RUnlock()
+
+	if backend != nil {
+		codeKey := make([]byte, 5+crypto.HashSize)
+		copy(codeKey, "code:")
+		copy(codeKey[5:], codeHash[:])
+		if data, err := backend.Get(codeKey); err == nil && len(data) > 0 {
+			cp := make([]byte, len(data))
+			copy(cp, data)
+			return cp
+		}
+	}
+	return nil
+}
+
+// ForEachDirtyCode invokes fn for every newly deployed WASM bytecode blob.
+func (s *DB) ForEachDirtyCode(fn func(codeHash [crypto.HashSize]byte, code []byte)) {
+	if s == nil {
+		return
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for h, code := range s.dirtyCodes {
+		cp := make([]byte, len(code))
+		copy(cp, code)
+		fn(h, cp)
+	}
+}
+
+// ComputeStorageRoot deterministically folds dirty storage slot updates onto prevRoot.
+func ComputeStorageRoot(prevRoot [crypto.HashSize]byte, slots map[uint32]uint64) [crypto.HashSize]byte {
+	if len(slots) == 0 {
+		return prevRoot
+	}
+	keys := make([]uint32, 0, len(slots))
+	for k := range slots {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+
+	parts := make([][]byte, 0, 2+len(keys))
+	parts = append(parts, []byte("OENEXA_STORAGE_ROOT_V1:"), prevRoot[:])
+	for _, slot := range keys {
+		var rec [12]byte
+		binary.BigEndian.PutUint32(rec[0:4], slot)
+		binary.BigEndian.PutUint64(rec[4:12], slots[slot])
+		parts = append(parts, rec[:])
+	}
+	return crypto.HashMany(parts...)
 }
 
 // GetBalance returns the ONXC balance of an address (in nano-ONXC).
@@ -223,37 +339,65 @@ func (s *DB) CommitRoot() [crypto.HashSize]byte {
 		batch = backend.NewBatch()
 	}
 
-	// ── Step 1: flush dirty accounts and storage into the trie ───────────────
+	// ── Step 1: update contract StorageRoot, then flush dirty accounts & storage ──
+	for addr, slots := range s.dirtyStorage {
+		if len(slots) == 0 {
+			continue
+		}
+		acc := s.loadAccountLocked(addr)
+		acc.StorageRoot = ComputeStorageRoot(acc.StorageRoot, slots)
+		s.dirty[addr] = acc
+	}
+
 	for addr, acc := range s.dirty {
 		valHash := mpt.EncodeAccountHash(acc.Nonce, acc.Balance, acc.CodeHash, acc.StorageRoot)
 		_ = s.trie.Update(addr, valHash)
 
-		// Persist the full Account data flat-keyed by valHash
+		// Persist the full Account data flat-keyed by valHash AND address so flat/trie stores never skew.
 		if batch != nil {
-			accPrefix := []byte("acct:")
-			flatKey := append(accPrefix, valHash[:]...)
-			batch.Put(flatKey, acc.Serialize())
+			serialized := acc.Serialize()
+			flatKey := make([]byte, 5+crypto.HashSize)
+			copy(flatKey, "acct:")
+			copy(flatKey[5:], valHash[:])
+			batch.Put(flatKey, serialized)
+
+			addrKey := make([]byte, 2+crypto.AddressSize)
+			copy(addrKey, "a:")
+			copy(addrKey[2:], addr[:])
+			batch.Put(addrKey, serialized)
 		}
 	}
-	
+
+	if batch != nil {
+		for codeHash, code := range s.dirtyCodes {
+			codeKey := make([]byte, 5+crypto.HashSize)
+			copy(codeKey, "code:")
+			copy(codeKey[5:], codeHash[:])
+			batch.Put(codeKey, code)
+		}
+	}
+
 	for addr, slots := range s.dirtyStorage {
 		for slot, val := range slots {
 			// Compute flat storage key: Hash256(addr || slot)
 			slotBytes := make([]byte, 4)
 			binary.BigEndian.PutUint32(slotBytes, slot)
 			storageKey := crypto.HashMany(addr[:], slotBytes)
-			
+
 			// Value is encoded as an 8-byte big-endian hash
 			var valHash [32]byte
 			binary.BigEndian.PutUint64(valHash[24:], val)
 			_ = s.trie.Update(storageKey, valHash)
 		}
 	}
-	
-	// Reset the dirty account buffers now that they are safely persisted to disk!
-	// (If backend is nil in tests, we skip resetting so tests don't break)
+
+	// Reset the dirty buffers now that they are safely persisted to disk!
+	// (If backend is nil in tests, preserve dirty accounts except dirtyStorage so repeated CommitRoot is idempotent on StorageRoot.)
 	if backend != nil {
 		s.dirty = make(map[[crypto.AddressSize]byte]*Account)
+		s.dirtyStorage = make(map[[crypto.AddressSize]byte]map[uint32]uint64)
+		s.dirtyCodes = make(map[[crypto.HashSize]byte][]byte)
+	} else if len(s.dirtyStorage) > 0 {
 		s.dirtyStorage = make(map[[crypto.AddressSize]byte]map[uint32]uint64)
 	}
 
@@ -276,6 +420,132 @@ func (s *DB) CommitRoot() [crypto.HashSize]byte {
 		return crypto.Hash256(buf[:])
 	}
 
+	return transparentRoot
+}
+
+// readOnlyOverlayBackend wraps a persistent mpt.Backend so reads fall through
+// while all Put and Batch.Write operations stay strictly in memory.
+type readOnlyOverlayBackend struct {
+	mu   sync.RWMutex
+	base mpt.Backend
+	mem  map[string][]byte
+}
+
+func newReadOnlyOverlayBackend(base mpt.Backend) *readOnlyOverlayBackend {
+	return &readOnlyOverlayBackend{
+		base: base,
+		mem:  make(map[string][]byte),
+	}
+}
+
+func (o *readOnlyOverlayBackend) Put(key, value []byte) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	cp := make([]byte, len(value))
+	copy(cp, value)
+	o.mem[string(key)] = cp
+	return nil
+}
+
+func (o *readOnlyOverlayBackend) Get(key []byte) ([]byte, error) {
+	o.mu.RLock()
+	if v, ok := o.mem[string(key)]; ok {
+		cp := make([]byte, len(v))
+		copy(cp, v)
+		o.mu.RUnlock()
+		return cp, nil
+	}
+	base := o.base
+	o.mu.RUnlock()
+	if base != nil {
+		return base.Get(key)
+	}
+	return nil, nil
+}
+
+func (o *readOnlyOverlayBackend) NewBatch() mpt.Batch {
+	return &overlayBatch{overlay: o, puts: make(map[string][]byte)}
+}
+
+type overlayBatch struct {
+	overlay *readOnlyOverlayBackend
+	puts    map[string][]byte
+	deletes []string
+}
+
+func (b *overlayBatch) Put(key, value []byte) {
+	cp := make([]byte, len(value))
+	copy(cp, value)
+	b.puts[string(key)] = cp
+}
+
+func (b *overlayBatch) Delete(key []byte) {
+	b.deletes = append(b.deletes, string(key))
+}
+
+func (b *overlayBatch) Write() error {
+	b.overlay.mu.Lock()
+	defer b.overlay.mu.Unlock()
+	for k, v := range b.puts {
+		b.overlay.mem[k] = v
+	}
+	for _, k := range b.deletes {
+		delete(b.overlay.mem, k)
+	}
+	return nil
+}
+
+// PreviewRoot computes the cryptographic state root deterministically using a
+// read-only in-memory overlay without writing to the underlying disk backend
+// or clearing dirty write buffers. Safe for speculative block/proposal validation.
+func (s *DB) PreviewRoot() [crypto.HashSize]byte {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	overlay := newReadOnlyOverlayBackend(s.trie.BackendRef())
+	ephemeral := mpt.NewWithRoot(overlay, s.trie.Root())
+
+	effective := make(map[[crypto.AddressSize]byte]*Account, len(s.dirty)+len(s.dirtyStorage))
+	for addr, acc := range s.dirty {
+		effective[addr] = acc.Clone()
+	}
+	for addr, slots := range s.dirtyStorage {
+		if len(slots) == 0 {
+			continue
+		}
+		acc, ok := effective[addr]
+		if !ok {
+			acc = s.loadAccountLocked(addr)
+			effective[addr] = acc
+		}
+		acc.StorageRoot = ComputeStorageRoot(acc.StorageRoot, slots)
+	}
+
+	for addr, acc := range effective {
+		valHash := mpt.EncodeAccountHash(acc.Nonce, acc.Balance, acc.CodeHash, acc.StorageRoot)
+		_ = ephemeral.Update(addr, valHash)
+	}
+	for addr, slots := range s.dirtyStorage {
+		for slot, val := range slots {
+			slotBytes := make([]byte, 4)
+			binary.BigEndian.PutUint32(slotBytes, slot)
+			storageKey := crypto.HashMany(addr[:], slotBytes)
+			var valHash [32]byte
+			binary.BigEndian.PutUint64(valHash[24:], val)
+			_ = ephemeral.Update(storageKey, valHash)
+		}
+	}
+	_ = ephemeral.Commit()
+
+	transparentRoot := ephemeral.Root()
+	if s.shieldedPool > 0 || s.commitmentTree.LeafCount() > 0 {
+		var buf [crypto.HashSize + 8 + crypto.HashSize]byte
+		copy(buf[:], transparentRoot[:])
+		binary.BigEndian.PutUint64(buf[crypto.HashSize:], s.shieldedPool)
+		shieldedRoot := s.commitmentTree.Root()
+		copy(buf[crypto.HashSize+8:], shieldedRoot[:])
+		return crypto.Hash256(buf[:])
+	}
 	return transparentRoot
 }
 
@@ -369,6 +639,79 @@ func (s *DB) CommitmentTree() *shielded.NoteCommitmentTree {
 	return s.commitmentTree
 }
 
+// ExportShieldedState returns an atomic snapshot of the shielded pool balance,
+// spent nullifier keys, and ordered note commitments for persistence.
+func (s *DB) ExportShieldedState() (pool uint64, nullifiers [][32]byte, commitments [][32]byte) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	pool = s.shieldedPool
+	if len(s.nullifiers) > 0 {
+		nullifiers = make([][32]byte, 0, len(s.nullifiers))
+		for nf := range s.nullifiers {
+			nullifiers = append(nullifiers, nf)
+		}
+	}
+	commitments = s.commitmentTree.Leaves()
+	return pool, nullifiers, commitments
+}
+
+// LoadShieldedState hydrates shielded pool balance, spent nullifiers, and note commitments.
+func (s *DB) LoadShieldedState(pool uint64, nullifiers [][32]byte, commitments [][32]byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.shieldedPool = pool
+	s.nullifiers = make(map[[32]byte]bool, len(nullifiers))
+	for _, nf := range nullifiers {
+		s.nullifiers[nf] = true
+	}
+	tree := shielded.NewNoteCommitmentTree()
+	for _, cm := range commitments {
+		if _, err := tree.Append(cm); err != nil {
+			return err
+		}
+	}
+	s.commitmentTree = tree
+	return nil
+}
+
+// HasPersistentBackend reports whether this StateDB is wired to a disk/persistent trie backend.
+func (s *DB) HasPersistentBackend() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.trie.BackendRef() != nil
+}
+
+// MarkCommitted advances the underlying trie root reference to newRoot after
+// StateStore has atomically persisted dirty buffers and resets dirty maps.
+func (s *DB) MarkCommitted(newRoot [crypto.HashSize]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.trie = mpt.NewWithRoot(s.trie.BackendRef(), newRoot)
+	s.dirty = make(map[[crypto.AddressSize]byte]*Account)
+	s.dirtyStorage = make(map[[crypto.AddressSize]byte]map[uint32]uint64)
+	s.dirtyCodes = make(map[[crypto.HashSize]byte][]byte)
+}
+
+// ClearDirty resets dirty buffers after StateStore has atomically persisted them.
+func (s *DB) ClearDirty() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dirty = make(map[[crypto.AddressSize]byte]*Account)
+	s.dirtyStorage = make(map[[crypto.AddressSize]byte]map[uint32]uint64)
+	s.dirtyCodes = make(map[[crypto.HashSize]byte][]byte)
+}
+
+// ForEachDirtyStorage invokes fn for each dirty storage slot in state.
+func (s *DB) ForEachDirtyStorage(fn func(addr [crypto.AddressSize]byte, slot uint32, val uint64)) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for addr, slots := range s.dirtyStorage {
+		for slot, val := range slots {
+			fn(addr, slot, val)
+		}
+	}
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Supply inspection
 // ─────────────────────────────────────────────────────────────────────────────
@@ -418,12 +761,25 @@ func (s *DB) Snapshot() *DB {
 	defer s.mu.RUnlock()
 
 	snap := &DB{
-		trie:           mpt.NewWithRoot(s.trie.BackendRef(), s.trie.Root()),
-		dirty:          make(map[[crypto.AddressSize]byte]*Account, len(s.dirty)),
-		dirtyStorage:   make(map[[crypto.AddressSize]byte]map[uint32]uint64, len(s.dirtyStorage)),
-		shieldedPool:   s.shieldedPool,
-		nullifiers:     make(map[[32]byte]bool, len(s.nullifiers)),
-		commitmentTree: s.commitmentTree.Clone(),
+		trie:             mpt.NewWithRoot(s.trie.BackendRef(), s.trie.Root()),
+		dirty:            make(map[[crypto.AddressSize]byte]*Account, len(s.dirty)),
+		dirtyStorage:     make(map[[crypto.AddressSize]byte]map[uint32]uint64, len(s.dirtyStorage)),
+		codes:            make(map[[crypto.HashSize]byte][]byte, len(s.codes)),
+		dirtyCodes:       make(map[[crypto.HashSize]byte][]byte, len(s.dirtyCodes)),
+		shieldedPool:     s.shieldedPool,
+		nullifiers:       make(map[[32]byte]bool, len(s.nullifiers)),
+		commitmentTree:   s.commitmentTree.Clone(),
+		shieldedVerifier: s.shieldedVerifier,
+	}
+	for k, v := range s.codes {
+		cp := make([]byte, len(v))
+		copy(cp, v)
+		snap.codes[k] = cp
+	}
+	for k, v := range s.dirtyCodes {
+		cp := make([]byte, len(v))
+		copy(cp, v)
+		snap.dirtyCodes[k] = cp
 	}
 	for k, v := range s.dirty {
 		snap.dirty[k] = v.Clone()
@@ -471,6 +827,19 @@ func (s *DB) Apply(snap *DB) {
 		s.dirtyStorage[k] = newMap
 	}
 
+	s.codes = make(map[[crypto.HashSize]byte][]byte, len(snap.codes))
+	for k, v := range snap.codes {
+		cp := make([]byte, len(v))
+		copy(cp, v)
+		s.codes[k] = cp
+	}
+	s.dirtyCodes = make(map[[crypto.HashSize]byte][]byte, len(snap.dirtyCodes))
+	for k, v := range snap.dirtyCodes {
+		cp := make([]byte, len(v))
+		copy(cp, v)
+		s.dirtyCodes[k] = cp
+	}
+
 	// Copy shielded state.
 	s.shieldedPool = snap.shieldedPool
 	s.nullifiers = make(map[[32]byte]bool, len(snap.nullifiers))
@@ -478,6 +847,9 @@ func (s *DB) Apply(snap *DB) {
 		s.nullifiers[k] = true
 	}
 	s.commitmentTree = snap.commitmentTree.Clone()
+	if snap.shieldedVerifier != nil {
+		s.shieldedVerifier = snap.shieldedVerifier
+	}
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

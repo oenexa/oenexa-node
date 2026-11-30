@@ -46,7 +46,7 @@ flowchart TD
 5. **Dual-Remote Git Push:**
    - Committed changes following Conventional Commits (`feat(node): ...`).
    - Synchronized simultaneously to:
-     - GitHub Remote: `git@github.com:oenexa/oenexa-node.git`
+     - GitHub Remote: `git@github.com:oenexa/oenexa-explore.git`
      - VPS Bare Repository: `ubuntu@62.210.92.60:/opt/oenexa/repos/oenexa-node.git`
 
 6. **Production Server Sync & Zero-Downtime Hot-Swap:**

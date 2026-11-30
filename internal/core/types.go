@@ -14,6 +14,11 @@ const (
 	TxShieldedTransfer TxType = 0x08 // Shielded -> Shielded Pool
 )
 
+// IsValidTxType reports whether t is a recognized protocol transaction type.
+func IsValidTxType(t TxType) bool {
+	return t >= TxTransfer && t <= TxShieldedTransfer
+}
+
 // Currency units — 9 decimal places (1 ONXC = 1_000_000_000 nano-ONXC).
 // ONXC stands for "Open Network for the Next Generation Coin".
 const (
@@ -23,17 +28,20 @@ const (
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Gas constants — ultra-low to make ONXC the world's cheapest-fee chain.
+// Gas & size constants — ultra-low to make ONXC a low-fee Layer-1 chain.
 // ─────────────────────────────────────────────────────────────────────────────
 const (
 	GasTransfer         uint64 = 21          // standard transfer
 	GasDeploy           uint64 = 5_000       // WASM contract deployment
 	GasCall             uint64 = 500         // WASM contract call
+	GasStake            uint64 = 100         // validator delegation stake
+	GasUnstake          uint64 = 100         // validator delegation unstake
 	GasShield           uint64 = 50          // transparent to shielded deposit
 	GasUnshield         uint64 = 100         // shielded to transparent withdraw
 	GasShieldedTransfer uint64 = 150         // shielded-to-shielded transfer
 	BlockGasLimit       uint64 = 500_000_000 // high block gas limit
 	MinGasPrice         uint64 = 1           // 1 nano-ONXC/gas absolute floor
+	MaxTxDataSize       int    = 1024 * 1024 // 1 MiB max transaction payload
 )
 
 // Chain metadata.

@@ -15,6 +15,7 @@ import (
 	"github.com/oenexa/oenexa/internal/crypto"
 	"github.com/oenexa/oenexa/internal/mempool"
 	"github.com/oenexa/oenexa/internal/state"
+	"github.com/oenexa/oenexa/internal/storage"
 	"github.com/oenexa/oenexa/internal/vm"
 )
 
@@ -24,15 +25,27 @@ type API struct {
 	st            *state.DB
 	pool          *mempool.Mempool
 	execVM        *vm.VM
+	blockStore    *storage.BlockStore
 	delegationMgr *consensus.DelegationManager
 	peersFn       func() int // returns current peer count
 	broadcastTxFn func(*core.Transaction)
 	version       string
+	networkName   string
 }
 
 // SetDelegationManager sets the optional staking delegation manager for the API.
 func (a *API) SetDelegationManager(dm *consensus.DelegationManager) {
 	a.delegationMgr = dm
+}
+
+// SetBlockStore attaches an indexed persistent BlockStore for O(1) lookups and real receipts.
+func (a *API) SetBlockStore(bs *storage.BlockStore) {
+	a.blockStore = bs
+}
+
+// SetNetworkName sets the configured chain network label (e.g. "mainnet", "testnet").
+func (a *API) SetNetworkName(name string) {
+	a.networkName = name
 }
 
 // NewAPI constructs an API handler.
@@ -146,6 +159,11 @@ func (a *API) chainInfo(req *Request) *Response {
 		baseFee = blk.Header.BaseFee
 		gasLimit = blk.Header.GasLimit
 	}
+	validators := a.engine.ValidatorCount()
+	if validators == 0 {
+		validators = 1
+	}
+	round := int(a.engine.Round())
 	return okResponse(req.ID, &ChainInfo{
 		ChainID:             core.ChainID,
 		ChainIdCamel:        fmt.Sprintf("%d", core.ChainID),
@@ -156,9 +174,9 @@ func (a *API) chainInfo(req *Request) *Response {
 		PeerCount:           a.peersFn(),
 		MempoolLen:          a.pool.Len(),
 		MempoolSize:         a.pool.Len(),
-		Validators:          1,
+		Validators:          validators,
 		ValidatorAddr:       crypto.AddressToHex(a.engine.ValidatorAddr()),
-		Round:               int(height % 4),
+		Round:               round,
 		BaseFee:             baseFee,
 		BaseFeeCamel:        baseFee,
 		GasLimit:            gasLimit,
@@ -239,6 +257,11 @@ func (a *API) blockByHeight(req *Request) *Response {
 		}
 	}
 	blk := a.engine.BlockByHeight(height)
+	if blk == nil && a.blockStore != nil {
+		if stored, err := a.blockStore.GetBlockByHeight(height); err == nil {
+			blk = stored
+		}
+	}
 	if blk == nil {
 		return errResponse(req.ID, CodeInternalError, "block not found")
 	}
@@ -254,14 +277,15 @@ func (a *API) blockByHash(req *Request) *Response {
 	if err != nil {
 		return errResponse(req.ID, CodeInvalidParams, "invalid hash: "+err.Error())
 	}
-	// Linear scan from height 0 up to current tip.
+	if a.blockStore != nil {
+		if blk, err := a.blockStore.GetBlock(hash); err == nil && blk != nil {
+			return okResponse(req.ID, blockToInfo(blk))
+		}
+	}
 	height := a.engine.Height()
 	for h := uint64(0); h < height; h++ {
 		blk := a.engine.BlockByHeight(h)
-		if blk == nil {
-			continue
-		}
-		if blk.Hash == hash {
+		if blk != nil && blk.Hash == hash {
 			return okResponse(req.ID, blockToInfo(blk))
 		}
 	}
@@ -337,6 +361,17 @@ func (a *API) sendRawTransaction(req *Request) *Response {
 	tx, err := gobDecodeTx(raw)
 	if err != nil {
 		return errResponse(req.ID, CodeInvalidParams, "decode tx: "+err.Error())
+	}
+	if a.st != nil && a.engine != nil {
+		var tipBaseFee uint64
+		if h := a.engine.Height(); h > 0 {
+			if tip := a.engine.BlockByHeight(h - 1); tip != nil {
+				tipBaseFee = tip.Header.BaseFee
+			}
+		}
+		if err := mempool.ValidateTxState(tx, a.st, tipBaseFee); err != nil {
+			return errResponse(req.ID, CodeInvalidParams, "tx state validation: "+err.Error())
+		}
 	}
 	if err := a.pool.Add(tx); err != nil {
 		return errResponse(req.ID, CodeInternalError, "mempool: "+err.Error())
@@ -536,31 +571,40 @@ func (a *API) getTransactionReceipt(req *Request) *Response {
 	if err != nil {
 		return errResponse(req.ID, CodeInvalidParams, "invalid hash: "+err.Error())
 	}
-	
-	// Linear scan (for testing)
-	height := a.engine.Height()
-	for h := uint64(0); h < height; h++ {
-		blk := a.engine.BlockByHeight(h)
-		if blk == nil {
-			continue
-		}
-		for i, tx := range blk.Txs {
-			if tx.Hash == hash {
-				return okResponse(req.ID, &TxReceipt{
-					TransactionHash:   "0x" + crypto.ToHex(tx.Hash),
-					TransactionIndex:  fmt.Sprintf("0x%x", i),
-					BlockHash:         "0x" + crypto.ToHex(blk.Hash),
-					BlockNumber:       fmt.Sprintf("0x%x", blk.Header.Height),
-					From:              "0x" + crypto.AddressToHex(tx.From),
-					To:                "0x" + crypto.AddressToHex(tx.To),
-					GasUsed:           fmt.Sprintf("0x%x", tx.GasLimit), // Approx
-					EffectiveGasPrice: fmt.Sprintf("0x%x", blk.Header.BaseFee),
-					Status:            "0x1", // 1 = success
-				})
+
+	if a.blockStore != nil {
+		if rx, err := a.blockStore.GetReceipt(hash); err == nil && rx != nil {
+			var fromHex, toHex string
+			var effPrice uint64
+			if tx, blkH, err := a.blockStore.GetTransaction(hash); err == nil && tx != nil {
+				fromHex = "0x" + crypto.AddressToHex(tx.From)
+				toHex = "0x" + crypto.AddressToHex(tx.To)
+				if blk, bErr := a.blockStore.GetBlockByHeight(blkH); bErr == nil && blk != nil {
+					effPrice = blk.Header.BaseFee
+				}
 			}
+			if rx.GasUsed > 0 && rx.FeeCollected > 0 {
+				effPrice = rx.FeeCollected / rx.GasUsed
+			}
+			statusHex := "0x0"
+			if rx.Success {
+				statusHex = "0x1"
+			}
+			return okResponse(req.ID, &TxReceipt{
+				TransactionHash:   "0x" + crypto.ToHex(rx.TxHash),
+				TransactionIndex:  fmt.Sprintf("0x%x", rx.TxIndex),
+				BlockHash:         "0x" + crypto.ToHex(rx.BlockHash),
+				BlockNumber:       fmt.Sprintf("0x%x", rx.BlockHeight),
+				From:              fromHex,
+				To:                toHex,
+				GasUsed:           fmt.Sprintf("0x%x", rx.GasUsed),
+				EffectiveGasPrice: fmt.Sprintf("0x%x", effPrice),
+				Status:            statusHex,
+				Error:             rx.Error,
+			})
 		}
 	}
-	
+
 	return okResponse(req.ID, nil) // not found
 }
 
@@ -577,7 +621,29 @@ func (a *API) getTransactionByHash(req *Request) *Response {
 	if err != nil {
 		return errResponse(req.ID, CodeInvalidParams, "invalid hash: "+err.Error())
 	}
-	
+
+	if a.blockStore != nil {
+		if tx, blkH, err := a.blockStore.GetTransaction(hash); err == nil && tx != nil {
+			var ts int64
+			if blk, bErr := a.blockStore.GetBlockByHeight(blkH); bErr == nil && blk != nil {
+				ts = blk.Header.Timestamp
+			}
+			return okResponse(req.ID, &TxInfo{
+				Hash:      "0x" + crypto.ToHex(tx.Hash),
+				Type:      uint8(tx.Type),
+				Version:   tx.Version,
+				Nonce:     tx.Nonce,
+				From:      "0x" + crypto.AddressToHex(tx.From),
+				To:        "0x" + crypto.AddressToHex(tx.To),
+				Amount:    tx.Amount,
+				GasLimit:  tx.GasLimit,
+				GasPrice:  tx.GasPrice,
+				Timestamp: ts,
+				DataHex:   "0x" + hex.EncodeToString(tx.Data),
+			})
+		}
+	}
+
 	height := a.engine.Height()
 	for h := uint64(0); h < height; h++ {
 		blk := a.engine.BlockByHeight(h)
@@ -602,7 +668,7 @@ func (a *API) getTransactionByHash(req *Request) *Response {
 			}
 		}
 	}
-	
+
 	return okResponse(req.ID, nil)
 }
 
@@ -663,13 +729,17 @@ func (a *API) getTokenomics(req *Request) *Response {
 
 func (a *API) getStakingInfo(req *Request) *Response {
 	h := a.engine.Height()
+	validators := a.engine.ValidatorCount()
+	if validators == 0 {
+		validators = 1
+	}
 	return okResponse(req.ID, map[string]interface{}{
 		"height":                  h,
 		"target_bonded_ratio":     0.67,
 		"estimated_apy_at_50pct":  core.StakingYieldEstimate(h, 0.50),
 		"estimated_apy_at_67pct":  core.StakingYieldEstimate(h, 0.67),
 		"estimated_apy_at_80pct":  core.StakingYieldEstimate(h, 0.80),
-		"active_validators":       1,
+		"active_validators":       validators,
 		"unbonding_period_blocks": 43200, // ~24h at 2s/block
 	})
 }

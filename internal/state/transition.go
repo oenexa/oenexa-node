@@ -65,7 +65,8 @@ func ApplyTransaction(
 		return nil, errors.New("integer overflow in max gas cost")
 	}
 	requiredBalance := maxCost
-	if tx.Type == core.TxTransfer || tx.Type == core.TxDeploy || tx.Type == core.TxCall || tx.Type == core.TxShield {
+	if tx.Type == core.TxTransfer || tx.Type == core.TxDeploy || tx.Type == core.TxCall ||
+		tx.Type == core.TxShield || tx.Type == core.TxStake {
 		var carry uint64
 		requiredBalance, carry = bits.Add64(requiredBalance, tx.Amount, 0)
 		if carry != 0 {
@@ -107,6 +108,12 @@ func ApplyTransaction(
 
 	case core.TxCall:
 		gasUsed, returnData, execErr = applyCall(st, tx, execVM, tx.GasLimit-intrinsic, intrinsic)
+
+	case core.TxStake:
+		gasUsed, execErr = applyStake(st, tx)
+
+	case core.TxUnstake:
+		gasUsed, execErr = applyUnstake(st, tx)
 
 	case core.TxShield:
 		gasUsed, execErr = applyShield(st, tx)
@@ -235,7 +242,9 @@ func applyDeploy(
 		contract.Balance = newBal
 	}
 	st.SetAccount(contractAddr, contract)
+	st.SetCode(codeHash, tx.Data)
 
+	gasUsed := core.GasDeploy
 	if execVM != nil {
 		ctx := context.Background()
 		if err := execVM.Deploy(ctx, contractAddr, tx.Data); err != nil {
@@ -249,11 +258,15 @@ func applyDeploy(
 			BlockHeight:  0,
 			GasLimit:     tx.GasLimit - core.GasDeploy,
 		}
-		_, _ = execVM.Call(context.WithValue(ctx, vm.ExecCtxKey{}, ec),
+		_, initErr := execVM.Call(context.WithValue(ctx, vm.ExecCtxKey{}, ec),
 			ec, codeHash, "_init")
+		gasUsed += ec.TotalGasUsed()
+		if initErr != nil && !errors.Is(initErr, vm.ErrFunctionNotFound) {
+			return gasUsed, nil, fmt.Errorf("deploy _init reverted: %w", initErr)
+		}
 	}
 
-	return core.GasDeploy, contractAddr[:], nil
+	return gasUsed, contractAddr[:], nil
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -294,6 +307,16 @@ func applyCall(
 		return intrinsic, nil, nil
 	}
 
+	// Lazily load and compile persisted contract WASM bytecode after node restarts.
+	ctx := context.Background()
+	if !execVM.HasModule(contractAcct.CodeHash) {
+		if code := st.GetCode(contractAcct.CodeHash); len(code) > 0 {
+			if err := execVM.Deploy(ctx, tx.To, code); err != nil {
+				return intrinsic, nil, fmt.Errorf("reload contract bytecode: %w", err)
+			}
+		}
+	}
+
 	funcName := "call"
 	var params []uint64
 	if len(tx.Data) >= 1 {
@@ -315,9 +338,9 @@ func applyCall(
 		GasLimit:     gasAvail,
 	}
 
-	ctx := context.WithValue(context.Background(), vm.ExecCtxKey{}, ec)
-	result, err := execVM.Call(ctx, ec, contractAcct.CodeHash, funcName, params...)
-	gasUsed := intrinsic + ec.GasUsed
+	callCtx := context.WithValue(ctx, vm.ExecCtxKey{}, ec)
+	result, err := execVM.Call(callCtx, ec, contractAcct.CodeHash, funcName, params...)
+	gasUsed := intrinsic + ec.TotalGasUsed()
 	if err != nil {
 		return gasUsed, nil, fmt.Errorf("call reverted: %w", err)
 	}
@@ -332,11 +355,88 @@ func applyCall(
 	return gasUsed, returnData, nil
 }
 
+// ErrShieldedPoolDisabled is returned when shielded operations are invoked
+// without a registered, audited zero-knowledge proof verifier.
+var ErrShieldedPoolDisabled = errors.New("shielded pool disabled: no audited ZK proof verifier registered")
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Staking (TxStake / TxUnstake)
+// ─────────────────────────────────────────────────────────────────────────────
+
+// BondAccountAddress returns the deterministic state address holding a staker's
+// bonded ONXC balance delegated to validatorAddr, preserving supply conservation.
+func BondAccountAddress(staker, validatorAddr [crypto.AddressSize]byte) [crypto.AddressSize]byte {
+	return crypto.HashMany([]byte("OENEXA_BOND_V1:"), staker[:], validatorAddr[:])
+}
+
+// GetBondedStake returns the bonded ONXC balance delegated from staker to validatorAddr.
+func GetBondedStake(st *DB, staker, validatorAddr [crypto.AddressSize]byte) uint64 {
+	if st == nil {
+		return 0
+	}
+	return st.GetAccount(BondAccountAddress(staker, validatorAddr)).Balance
+}
+
+func applyStake(st *DB, tx *core.Transaction) (uint64, error) {
+	if tx.Amount == 0 {
+		return core.GasStake, errors.New("stake amount must be positive")
+	}
+	if tx.To == [crypto.AddressSize]byte{} {
+		return core.GasStake, errors.New("stake validator target must not be zero")
+	}
+	sender := st.GetAccount(tx.From)
+	if sender.Balance < tx.Amount {
+		return core.GasStake, errors.New("insufficient balance for stake")
+	}
+	bondAddr := BondAccountAddress(tx.From, tx.To)
+	bondAcc := st.GetAccount(bondAddr)
+	newBondBal, carry := bits.Add64(bondAcc.Balance, tx.Amount, 0)
+	if carry != 0 {
+		return core.GasStake, errors.New("integer overflow in bonded stake balance")
+	}
+	sender.Balance -= tx.Amount
+	st.SetAccount(tx.From, sender)
+	bondAcc.Balance = newBondBal
+	st.SetAccount(bondAddr, bondAcc)
+	return core.GasStake, nil
+}
+
+func applyUnstake(st *DB, tx *core.Transaction) (uint64, error) {
+	if tx.Amount == 0 {
+		return core.GasUnstake, errors.New("unstake amount must be positive")
+	}
+	if tx.To == [crypto.AddressSize]byte{} {
+		return core.GasUnstake, errors.New("unstake validator target must not be zero")
+	}
+	bondAddr := BondAccountAddress(tx.From, tx.To)
+	bondAcc := st.GetAccount(bondAddr)
+	if bondAcc.Balance < tx.Amount {
+		return core.GasUnstake, errors.New("insufficient bonded stake to unstake")
+	}
+	sender := st.GetAccount(tx.From)
+	newBal, carry := bits.Add64(sender.Balance, tx.Amount, 0)
+	if carry != 0 {
+		return core.GasUnstake, errors.New("integer overflow in unstake recipient balance")
+	}
+	bondAcc.Balance -= tx.Amount
+	st.SetAccount(bondAddr, bondAcc)
+	sender.Balance = newBal
+	st.SetAccount(tx.From, sender)
+	return core.GasUnstake, nil
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Shield (t-addr -> z-addr)
 // ─────────────────────────────────────────────────────────────────────────────
 
 func applyShield(st *DB, tx *core.Transaction) (uint64, error) {
+	verifier := st.ShieldedVerifier()
+	if verifier == nil {
+		return core.GasShield, ErrShieldedPoolDisabled
+	}
+	if err := verifier(st, tx); err != nil {
+		return core.GasShield, fmt.Errorf("shield proof verification failed: %w", err)
+	}
 	if tx.Amount == 0 {
 		return core.GasShield, errors.New("shield amount must be positive")
 	}
@@ -368,11 +468,18 @@ func applyShield(st *DB, tx *core.Transaction) (uint64, error) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 func applyUnshield(st *DB, tx *core.Transaction) (uint64, error) {
+	verifier := st.ShieldedVerifier()
+	if verifier == nil {
+		return core.GasUnshield, ErrShieldedPoolDisabled
+	}
 	if tx.Amount == 0 {
 		return core.GasUnshield, errors.New("unshield amount must be positive")
 	}
 	if len(tx.Data) < 32 {
 		return core.GasUnshield, errors.New("invalid nullifier length")
+	}
+	if err := verifier(st, tx); err != nil {
+		return core.GasUnshield, fmt.Errorf("unshield proof verification failed: %w", err)
 	}
 	recipient := st.GetAccount(tx.To)
 	newBal, carry := bits.Add64(recipient.Balance, tx.Amount, 0)
@@ -401,8 +508,15 @@ func applyUnshield(st *DB, tx *core.Transaction) (uint64, error) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 func applyShieldedTransfer(st *DB, tx *core.Transaction) (uint64, error) {
+	verifier := st.ShieldedVerifier()
+	if verifier == nil {
+		return core.GasShieldedTransfer, ErrShieldedPoolDisabled
+	}
 	if len(tx.Data) < 64 {
 		return core.GasShieldedTransfer, errors.New("invalid shielded transfer payload")
+	}
+	if err := verifier(st, tx); err != nil {
+		return core.GasShieldedTransfer, fmt.Errorf("shielded transfer proof verification failed: %w", err)
 	}
 	var nf, cm [32]byte
 	copy(nf[:], tx.Data[:32])
@@ -431,6 +545,10 @@ func IntrinsicGas(tx *core.Transaction) uint64 {
 		return core.GasDeploy + uint64(len(tx.Data))*68
 	case core.TxCall:
 		return core.GasCall + uint64(len(tx.Data))*16
+	case core.TxStake:
+		return core.GasStake
+	case core.TxUnstake:
+		return core.GasUnstake
 	case core.TxShield:
 		return core.GasShield
 	case core.TxUnshield:

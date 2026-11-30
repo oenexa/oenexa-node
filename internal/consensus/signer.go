@@ -1,8 +1,11 @@
 package consensus
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/oenexa/oenexa/internal/core"
@@ -46,9 +49,21 @@ type LocalSigner struct {
 	lastBlockHeight uint64
 	lastBlockHash   [crypto.HashSize]byte
 	hasProposed     bool
+
+	hwmPath string
 }
 
-// NewLocalSigner creates a new validator signer with post-quantum keys and anti-slashing protection.
+type persistentHWMState struct {
+	Address         [crypto.AddressSize]byte          `json:"address"`
+	LastVoteHeight  uint64                            `json:"last_vote_height"`
+	VotesAtHeight   map[string][crypto.HashSize]byte  `json:"votes_at_height"`
+	HasVoted        bool                              `json:"has_voted"`
+	LastBlockHeight uint64                            `json:"last_block_height"`
+	LastBlockHash   [crypto.HashSize]byte             `json:"last_block_hash"`
+	HasProposed     bool                              `json:"has_proposed"`
+}
+
+// NewLocalSigner creates an in-memory validator signer with post-quantum keys and anti-slashing protection.
 func NewLocalSigner(addr [crypto.AddressSize]byte, pubKey, privKey []byte) *LocalSigner {
 	return &LocalSigner{
 		address:       addr,
@@ -56,6 +71,87 @@ func NewLocalSigner(addr [crypto.AddressSize]byte, pubKey, privKey []byte) *Loca
 		privKey:       privKey,
 		votesAtHeight: make(map[voteKey][crypto.HashSize]byte),
 	}
+}
+
+// OpenPersistentLocalSigner loads or creates a disk-backed anti-slashing signer whose
+// high-water marks are fsynced atomically before any vote or proposal signature is returned.
+func OpenPersistentLocalSigner(addr [crypto.AddressSize]byte, pubKey, privKey []byte, hwmPath string) (*LocalSigner, error) {
+	if hwmPath == "" {
+		return nil, errors.New("persistent signer path cannot be empty")
+	}
+	s := NewLocalSigner(addr, pubKey, privKey)
+	s.hwmPath = hwmPath
+	data, err := os.ReadFile(hwmPath) // #nosec G304 -- trusted configured validator HWM path
+	if err == nil && len(data) > 0 {
+		var st persistentHWMState
+		if err := json.Unmarshal(data, &st); err != nil {
+			return nil, fmt.Errorf("corrupt signer HWM file %s: %w", hwmPath, err)
+		}
+		if st.Address != ([crypto.AddressSize]byte{}) && st.Address != addr {
+			return nil, fmt.Errorf("signer HWM file belongs to a different validator address")
+		}
+		s.lastVoteHeight = st.LastVoteHeight
+		s.hasVoted = st.HasVoted
+		s.lastBlockHeight = st.LastBlockHeight
+		s.lastBlockHash = st.LastBlockHash
+		s.hasProposed = st.HasProposed
+		for kStr, h := range st.VotesAtHeight {
+			var round uint32
+			var vType uint8
+			if _, err := fmt.Sscanf(kStr, "%d:%d", &round, &vType); err == nil {
+				s.votesAtHeight[voteKey{round: round, voteType: vType}] = h
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) && err != nil {
+		return nil, fmt.Errorf("read signer HWM file: %w", err)
+	}
+	return s, nil
+}
+
+func (s *LocalSigner) persistHWMLocked() error {
+	if s.hwmPath == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(s.hwmPath), 0o700); err != nil {
+		return fmt.Errorf("create signer HWM directory: %w", err)
+	}
+	votesOut := make(map[string][crypto.HashSize]byte, len(s.votesAtHeight))
+	for k, h := range s.votesAtHeight {
+		votesOut[fmt.Sprintf("%d:%d", k.round, k.voteType)] = h
+	}
+	st := persistentHWMState{
+		Address:         s.address,
+		LastVoteHeight:  s.lastVoteHeight,
+		VotesAtHeight:   votesOut,
+		HasVoted:        s.hasVoted,
+		LastBlockHeight: s.lastBlockHeight,
+		LastBlockHash:   s.lastBlockHash,
+		HasProposed:     s.hasProposed,
+	}
+	payload, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmpPath := s.hwmPath + ".tmp"
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // #nosec G304 -- atomic temp file alongside configured HWM path
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(payload); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return os.Rename(tmpPath, s.hwmPath)
 }
 
 // Address returns the validator address.
@@ -104,7 +200,10 @@ func (s *LocalSigner) signVoteWithFn(v *Vote, signFn func([]byte) ([]byte, error
 	if err != nil {
 		return err
 	}
-	v.Signature = sig
+
+	prevHeight := s.lastVoteHeight
+	prevVotes := s.votesAtHeight
+	prevHasVoted := s.hasVoted
 
 	if !s.hasVoted || v.Height > s.lastVoteHeight {
 		s.lastVoteHeight = v.Height
@@ -112,6 +211,13 @@ func (s *LocalSigner) signVoteWithFn(v *Vote, signFn func([]byte) ([]byte, error
 	}
 	s.votesAtHeight[key] = v.BlockHash
 	s.hasVoted = true
+	if err := s.persistHWMLocked(); err != nil {
+		s.lastVoteHeight = prevHeight
+		s.votesAtHeight = prevVotes
+		s.hasVoted = prevHasVoted
+		return fmt.Errorf("persist anti-slashing vote HWM: %w", err)
+	}
+	v.Signature = sig
 	return nil
 }
 
@@ -143,16 +249,27 @@ func (s *LocalSigner) signBlockWithFn(blk *core.Block, signFn func([]byte) ([]by
 		}
 	}
 
-	sig, err := signFn(blk.Header.Encode())
+	payload := blk.SigningPayload()
+	sig, err := signFn(payload)
 	if err != nil {
 		return err
 	}
-	blk.Signature = sig
-	blk.Hash = computedHash
+	_ = payload
 
+	prevHeight := s.lastBlockHeight
+	prevHash := s.lastBlockHash
+	prevProposed := s.hasProposed
 	s.lastBlockHeight = blk.Header.Height
 	s.lastBlockHash = computedHash
 	s.hasProposed = true
+	if err := s.persistHWMLocked(); err != nil {
+		s.lastBlockHeight = prevHeight
+		s.lastBlockHash = prevHash
+		s.hasProposed = prevProposed
+		return fmt.Errorf("persist anti-slashing block HWM: %w", err)
+	}
+	blk.Signature = sig
+	blk.Hash = computedHash
 	return nil
 }
 

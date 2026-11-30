@@ -3,22 +3,30 @@ package p2p
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net"
 	"sync"
 	"time"
 
 	"github.com/libp2p/go-libp2p"
 	pubsub "github.com/libp2p/go-libp2p-pubsub"
+	"github.com/libp2p/go-libp2p/core/control"
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/host"
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/p2p/discovery/mdns"
 	"github.com/libp2p/go-libp2p/p2p/net/connmgr"
+	ma "github.com/multiformats/go-multiaddr"
+	manet "github.com/multiformats/go-multiaddr/net"
 
-	oenexaCrypto "github.com/oenexa/oenexa/internal/crypto"
 	"github.com/oenexa/oenexa/internal/core"
+	oenexaCrypto "github.com/oenexa/oenexa/internal/crypto"
 )
 
 const (
@@ -27,17 +35,95 @@ const (
 	VoteTopic           = "/oenexa/vote/1.0.0"
 	SyncReqTopic        = "/oenexa/syncreq/1.0.0"
 	SyncResTopic        = "/oenexa/syncres/1.0.0"
+	SyncStreamProtocol  = "/oenexa/sync/1.0.0"
+	PexStreamProtocol   = "/oenexa/pex/1.0.0"
 	DiscoveryServiceTag = "oenexa-network-discovery"
+
+	maxSyncStreamReqBytes  = 16 * 1024
+	maxSyncStreamRespBytes = 16 * 1024 * 1024
+	maxPexStreamBytes      = 256 * 1024
+	maxPeersPerPublic24    = 4
+	streamIOTimeout        = 10 * time.Second
 )
 
-// Sync structs for pubsub
+// SyncReq describes a height-bounded block range request.
 type SyncReq struct {
 	FromHeight uint64 `json:"from_height"`
 	MaxCount   uint32 `json:"max_count"`
 }
 
+// SyncRes returns a contiguous slice of requested blocks.
 type SyncRes struct {
 	Blocks []*core.Block `json:"blocks"`
+}
+
+// banGater implements connmgr.ConnectionGater to reject banned peers and enforce
+// public IPv4 /24 subnet diversity at the libp2p transport/handshake layer.
+type banGater struct {
+	node *Node
+}
+
+func (g *banGater) allowAddr(m ma.Multiaddr) bool {
+	if g.node == nil || g.node.host == nil || m == nil {
+		return true
+	}
+	ip, err := manet.ToIP(m)
+	if err != nil || ip == nil || ip.IsLoopback() || ip.IsPrivate() {
+		return true
+	}
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return true
+	}
+	subnet := fmt.Sprintf("%d.%d.%d", ip4[0], ip4[1], ip4[2])
+	sameSubnet := 0
+	for _, pid := range g.node.host.Network().Peers() {
+		for _, con := range g.node.host.Network().ConnsToPeer(pid) {
+			peerIP, err := manet.ToIP(con.RemoteMultiaddr())
+			if err != nil || peerIP == nil {
+				continue
+			}
+			if p4 := peerIP.To4(); p4 != nil {
+				if fmt.Sprintf("%d.%d.%d", p4[0], p4[1], p4[2]) == subnet {
+					sameSubnet++
+					break
+				}
+			}
+		}
+	}
+	return sameSubnet < maxPeersPerPublic24
+}
+
+func (g *banGater) InterceptPeerDial(p peer.ID) bool {
+	if g.node != nil && g.node.rm != nil && g.node.rm.IsBanned(p) {
+		return false
+	}
+	return true
+}
+
+func (g *banGater) InterceptAddrDial(p peer.ID, m ma.Multiaddr) bool {
+	if !g.InterceptPeerDial(p) {
+		return false
+	}
+	return g.allowAddr(m)
+}
+
+func (g *banGater) InterceptAccept(addrs network.ConnMultiaddrs) bool {
+	if addrs == nil {
+		return true
+	}
+	return g.allowAddr(addrs.RemoteMultiaddr())
+}
+
+func (g *banGater) InterceptSecured(_ network.Direction, p peer.ID, _ network.ConnMultiaddrs) bool {
+	return g.InterceptPeerDial(p)
+}
+
+func (g *banGater) InterceptUpgraded(c network.Conn) (bool, control.DisconnectReason) {
+	if c != nil && !g.InterceptPeerDial(c.RemotePeer()) {
+		return false, 0
+	}
+	return true, 0
 }
 
 // Node is the libp2p network participant.
@@ -64,7 +150,7 @@ type Node struct {
 	seenBlocks map[[oenexaCrypto.HashSize]byte]time.Time
 
 	// Worker pool for parallel transaction processing
-	txChan chan struct{
+	txChan chan struct {
 		pid peer.ID
 		tx  *core.Transaction
 	}
@@ -76,37 +162,39 @@ type Node struct {
 	OnVoteValidated func(peer.ID, []byte) error
 	OnSyncReq       func(SyncReq)
 	OnSyncRes       func(SyncRes)
-	
+
+	syncMu        sync.RWMutex
+	syncResponder func(SyncReq) SyncRes
+
 	rm *ReputationManager
 }
 
 // mdnsNotifee handles mDNS peer discovery events.
 type mdnsNotifee struct {
-	h host.Host
+	h  host.Host
+	rm *ReputationManager
 }
 
 func (n *mdnsNotifee) HandlePeerFound(pi peer.AddrInfo) {
 	if pi.ID == n.h.ID() {
 		return
 	}
+	if n.rm != nil && n.rm.IsBanned(pi.ID) {
+		return
+	}
 	log.Printf("[p2p] Discovered peer via mDNS: %s", pi.ID.String())
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	err := n.h.Connect(ctx, pi)
-	if err != nil {
+	if err := n.h.Connect(ctx, pi); err != nil {
 		log.Printf("[p2p] Failed to connect to discovered peer: %v", err)
-	} else {
-		log.Printf("[p2p] Connected to %s", pi.ID.String())
 	}
 }
 
-// NewNode creates a libp2p node.
+// NewNode creates a libp2p node with active ConnectionGater anti-Sybil/eclipse defense.
 func NewNode(local *Identity, listenPort int) (*Node, error) {
-	// Generate a deterministic libp2p Ed25519 key from the ML-DSA-65 private key hash
-	// so the peer ID is consistent across restarts.
 	seed := oenexaCrypto.Hash256(local.PrivateKey)
 	edKey := ed25519.NewKeyFromSeed(seed[:32])
-	
+
 	privKey, err := crypto.UnmarshalEd25519PrivateKey(edKey)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate libp2p key: %w", err)
@@ -119,6 +207,18 @@ func NewNode(local *Identity, listenPort int) (*Node, error) {
 		return nil, fmt.Errorf("connmgr: %w", err)
 	}
 
+	n := &Node{
+		identity:   local,
+		seenTxs:    make(map[[oenexaCrypto.HashSize]byte]time.Time),
+		seenBlocks: make(map[[oenexaCrypto.HashSize]byte]time.Time),
+		txChan: make(chan struct {
+			pid peer.ID
+			tx  *core.Transaction
+		}, 2048),
+	}
+	n.rm = NewReputationManager(n)
+	gater := &banGater{node: n}
+
 	h, err := libp2p.New(
 		libp2p.ListenAddrStrings(listenAddr),
 		libp2p.Identity(privKey),
@@ -126,39 +226,46 @@ func NewNode(local *Identity, listenPort int) (*Node, error) {
 		libp2p.DefaultSecurity,
 		libp2p.DefaultMuxers,
 		libp2p.ConnectionManager(cm),
+		libp2p.ConnectionGater(gater),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("libp2p.New: %w", err)
 	}
+	n.host = h
 
 	ps, err := pubsub.NewGossipSub(context.Background(), h)
 	if err != nil {
+		_ = h.Close()
 		return nil, fmt.Errorf("pubsub.NewGossipSub: %w", err)
 	}
-
-	n := &Node{
-		host:       h,
-		pubsub:     ps,
-		identity:   local,
-		seenTxs:    make(map[[oenexaCrypto.HashSize]byte]time.Time),
-		seenBlocks: make(map[[oenexaCrypto.HashSize]byte]time.Time),
-		txChan: make(chan struct{
-			pid peer.ID
-			tx  *core.Transaction
-		}, 2048),
-	}
-	n.rm = NewReputationManager(n)
+	n.pubsub = ps
 	return n, nil
 }
 
-// Start begins gossiping and listening for incoming pubsub messages.
+// Host exposes the underlying libp2p host.
+func (n *Node) Host() host.Host { return n.host }
+
+// Reputation exposes the node's peer reputation manager.
+func (n *Node) Reputation() *ReputationManager { return n.rm }
+
+// SetSyncResponder sets the callback used to serve direct /oenexa/sync/1.0.0 stream requests.
+func (n *Node) SetSyncResponder(fn func(SyncReq) SyncRes) {
+	n.syncMu.Lock()
+	defer n.syncMu.Unlock()
+	n.syncResponder = fn
+}
+
+// Start begins stream handlers, peer discovery, and GossipSub loops.
 func (n *Node) Start(ctx context.Context) error {
 	log.Printf("[p2p] libp2p node started. ID: %s", n.host.ID())
 	for _, addr := range n.host.Addrs() {
 		log.Printf("[p2p] Listening on: %s/p2p/%s", addr, n.host.ID())
 	}
 
-	// Start parallel transaction verification workers
+	n.host.SetStreamHandler(SyncStreamProtocol, n.handleSyncStream)
+	n.host.SetStreamHandler(PexStreamProtocol, n.handlePexStream)
+
+	// Start parallel transaction verification workers.
 	for i := 0; i < 8; i++ {
 		go func() {
 			for {
@@ -182,14 +289,13 @@ func (n *Node) Start(ctx context.Context) error {
 		}()
 	}
 
-	// Setup mDNS discovery
-	mdnsService := mdns.NewMdnsService(n.host, DiscoveryServiceTag, &mdnsNotifee{h: n.host})
+	// Setup local LAN mDNS discovery.
+	mdnsService := mdns.NewMdnsService(n.host, DiscoveryServiceTag, &mdnsNotifee{h: n.host, rm: n.rm})
 	if err := mdnsService.Start(); err != nil {
 		log.Printf("[p2p] warning: mDNS discovery failed to start: %v", err)
 	}
 
 	var err error
-	// Join topics
 	n.txTopic, err = n.pubsub.Join(TxTopic)
 	if err != nil {
 		return err
@@ -211,7 +317,6 @@ func (n *Node) Start(ctx context.Context) error {
 		return err
 	}
 
-	// Subscribe
 	n.txSub, err = n.txTopic.Subscribe()
 	if err != nil {
 		return err
@@ -233,17 +338,205 @@ func (n *Node) Start(ctx context.Context) error {
 		return err
 	}
 
-	// Run listener loops
 	go n.handleTxSub(ctx)
 	go n.handleBlockSub(ctx)
 	go n.handleVoteSub(ctx)
 	go n.handleSyncReqSub(ctx)
 	go n.handleSyncResSub(ctx)
+	go n.pexLoop(ctx)
 
 	return nil
 }
 
-// BroadcastSyncReq gossips a sync request to the network.
+func writeFramedJSON(w io.Writer, maxLen int, v interface{}) error {
+	payload, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if len(payload) > maxLen {
+		return fmt.Errorf("p2p framed payload %d exceeds limit %d", len(payload), maxLen)
+	}
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(payload))) // #nosec G115 -- checked <= maxLen
+	if _, err := w.Write(hdr[:]); err != nil {
+		return err
+	}
+	_, err = w.Write(payload)
+	return err
+}
+
+func readFramedJSON(r io.Reader, maxLen int, out interface{}) error {
+	var hdr [4]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return err
+	}
+	size := binary.BigEndian.Uint32(hdr[:])
+	if size == 0 || int(size) > maxLen {
+		return fmt.Errorf("p2p framed message length %d outside (0, %d]", size, maxLen)
+	}
+	// Read incrementally via LimitReader rather than preallocating up to 16 MiB on unverified headers.
+	buf, err := io.ReadAll(io.LimitReader(r, int64(size)))
+	if err != nil {
+		return err
+	}
+	if len(buf) != int(size) {
+		return io.ErrUnexpectedEOF
+	}
+	return json.Unmarshal(buf, out)
+}
+
+func (n *Node) handleSyncStream(s network.Stream) {
+	defer func() { _ = s.Close() }()
+	remote := s.Conn().RemotePeer()
+	if n.rm != nil && (!n.rm.AllowSync(remote) || n.rm.IsBanned(remote)) {
+		if n.rm != nil {
+			n.rm.Penalize(remote, PenaltySpam, "sync stream rate limit")
+		}
+		_ = s.Reset()
+		return
+	}
+	_ = s.SetDeadline(time.Now().Add(streamIOTimeout))
+
+	var req SyncReq
+	if err := readFramedJSON(s, maxSyncStreamReqBytes, &req); err != nil {
+		if n.rm != nil {
+			n.rm.Penalize(remote, PenaltyInvalidTxFormat, "bad direct sync req")
+		}
+		return
+	}
+	if req.MaxCount == 0 || req.MaxCount > 128 {
+		req.MaxCount = 128
+	}
+
+	n.syncMu.RLock()
+	responder := n.syncResponder
+	n.syncMu.RUnlock()
+
+	var res SyncRes
+	if responder != nil {
+		res = responder(req)
+	}
+	_ = writeFramedJSON(s, maxSyncStreamRespBytes, res)
+}
+
+// RequestSync performs a rate-limited direct stream block fetch from one target peer,
+// eliminating global GossipSub sync amplification.
+func (n *Node) RequestSync(ctx context.Context, pid peer.ID, req SyncReq) (SyncRes, error) {
+	if n.host == nil {
+		return SyncRes{}, errors.New("p2p host not initialized")
+	}
+	if n.rm != nil && n.rm.IsBanned(pid) {
+		return SyncRes{}, errors.New("target peer is banned")
+	}
+	sCtx, cancel := context.WithTimeout(ctx, streamIOTimeout)
+	defer cancel()
+	s, err := n.host.NewStream(sCtx, pid, SyncStreamProtocol)
+	if err != nil {
+		return SyncRes{}, err
+	}
+	defer func() { _ = s.Close() }()
+	_ = s.SetDeadline(time.Now().Add(streamIOTimeout))
+
+	if req.MaxCount == 0 || req.MaxCount > 128 {
+		req.MaxCount = 128
+	}
+	if err := writeFramedJSON(s, maxSyncStreamReqBytes, req); err != nil {
+		return SyncRes{}, err
+	}
+	var res SyncRes
+	if err := readFramedJSON(s, maxSyncStreamRespBytes, &res); err != nil {
+		return SyncRes{}, err
+	}
+	return res, nil
+}
+
+func (n *Node) handlePexStream(s network.Stream) {
+	defer func() { _ = s.Close() }()
+	remote := s.Conn().RemotePeer()
+	if n.rm != nil && (!n.rm.AllowPex(remote) || n.rm.IsBanned(remote)) {
+		_ = s.Reset()
+		return
+	}
+	_ = s.SetDeadline(time.Now().Add(streamIOTimeout))
+
+	var addrs []string
+	for _, pid := range n.host.Network().Peers() {
+		if pid == remote || (n.rm != nil && n.rm.IsBanned(pid)) {
+			continue
+		}
+		for _, a := range n.host.Peerstore().Addrs(pid) {
+			ip, err := manet.ToIP(a)
+			if err != nil || ip == nil || ip.IsUnspecified() {
+				continue
+			}
+			addrs = append(addrs, fmt.Sprintf("%s/p2p/%s", a.String(), pid.String()))
+			break
+		}
+		if len(addrs) >= 32 {
+			break
+		}
+	}
+	_ = writeFramedJSON(s, maxPexStreamBytes, addrs)
+}
+
+// ExchangePeers queries a connected peer for known multiaddresses (Peer Exchange beyond LAN mDNS).
+func (n *Node) ExchangePeers(ctx context.Context, pid peer.ID) ([]string, error) {
+	if n.host == nil {
+		return nil, errors.New("p2p host not initialized")
+	}
+	sCtx, cancel := context.WithTimeout(ctx, streamIOTimeout)
+	defer cancel()
+	s, err := n.host.NewStream(sCtx, pid, PexStreamProtocol)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = s.Close() }()
+	_ = s.SetDeadline(time.Now().Add(streamIOTimeout))
+
+	var addrs []string
+	if err := readFramedJSON(s, maxPexStreamBytes, &addrs); err != nil {
+		return nil, err
+	}
+	return addrs, nil
+}
+
+func (n *Node) pexLoop(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			peers := n.host.Network().Peers()
+			if len(peers) == 0 || len(peers) >= 16 {
+				continue
+			}
+			discovered, err := n.ExchangePeers(ctx, peers[0])
+			if err != nil {
+				continue
+			}
+			for _, addr := range discovered {
+				if n.PeerCount() >= 20 {
+					break
+				}
+				cCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				_ = n.Connect(cCtx, addr)
+				cancel()
+			}
+		}
+	}
+}
+
+// ConnectedPeers returns currently connected peer IDs.
+func (n *Node) ConnectedPeers() []peer.ID {
+	if n == nil || n.host == nil {
+		return nil
+	}
+	return n.host.Network().Peers()
+}
+
+// BroadcastSyncReq gossips a sync request to the network (legacy fallback when direct streams have no peers).
 func (n *Node) BroadcastSyncReq(ctx context.Context, req SyncReq) error {
 	if n.syncReqTopic == nil {
 		return nil
@@ -255,7 +548,7 @@ func (n *Node) BroadcastSyncReq(ctx context.Context, req SyncReq) error {
 	return n.syncReqTopic.Publish(ctx, data)
 }
 
-// BroadcastSyncRes gossips a sync response to the network.
+// BroadcastSyncRes sends a bounded sync response when invoked directly.
 func (n *Node) BroadcastSyncRes(ctx context.Context, res SyncRes) error {
 	if n.syncResTopic == nil {
 		return nil
@@ -267,17 +560,23 @@ func (n *Node) BroadcastSyncRes(ctx context.Context, res SyncRes) error {
 	return n.syncResTopic.Publish(ctx, data)
 }
 
-// Connect dials an explicit multiaddress.
+// Connect dials an explicit multiaddress (e.g. /ip4/1.2.3.4/tcp/8765/p2p/<PeerID>).
 func (n *Node) Connect(ctx context.Context, multiaddr string) error {
 	addrInfo, err := peer.AddrInfoFromString(multiaddr)
 	if err != nil {
 		return err
+	}
+	if n.rm != nil && n.rm.IsBanned(addrInfo.ID) {
+		return fmt.Errorf("peer %s is banned", addrInfo.ID)
 	}
 	return n.host.Connect(ctx, *addrInfo)
 }
 
 // PeerCount returns the number of connected libp2p peers.
 func (n *Node) PeerCount() int {
+	if n == nil || n.host == nil {
+		return 0
+	}
 	return len(n.host.Network().Peers())
 }
 
@@ -383,22 +682,69 @@ func (n *Node) markSeenBlock(hash [oenexaCrypto.HashSize]byte) {
 	n.seenBlocks[hash] = time.Now()
 }
 
+// ErrBlockDeferred indicates that an incoming block is well-formed but cannot be
+// processed yet (for example, it arrived before local catch-up). The P2P layer
+// must neither reward nor penalize the peer, and must keep the block eligible for
+// a later retry instead of caching its hash as already handled.
+var ErrBlockDeferred = errors.New("block deferred")
+
+// ProcessIncomingBlock validates an incoming block before adding its hash to the
+// deduplication cache, preventing spoofed-signature censorship attacks.
+func (n *Node) ProcessIncomingBlock(pid peer.ID, block *core.Block) error {
+	if block == nil {
+		return errors.New("nil block")
+	}
+	expectedHash := block.ComputeHash()
+	if block.Hash == ([oenexaCrypto.HashSize]byte{}) {
+		block.Hash = expectedHash
+	} else if block.Hash != expectedHash {
+		if n.rm != nil {
+			n.rm.Penalize(pid, PenaltyInvalidBlock, "block hash mismatch")
+		}
+		return errors.New("block hash mismatch")
+	}
+
+	if n.hasSeenBlock(block.Hash) {
+		return nil
+	}
+
+	if n.OnBlockReceived != nil {
+		err := n.OnBlockReceived(pid, block)
+		if errors.Is(err, ErrBlockDeferred) {
+			// Not validated yet: do not penalize or reward, and do not mark seen.
+			return nil
+		}
+		if err != nil {
+			if n.rm != nil {
+				n.rm.Penalize(pid, PenaltyInvalidBlock, err.Error())
+			}
+			return err
+		}
+		if n.rm != nil {
+			n.rm.Reward(pid, RewardValidBlock)
+		}
+	}
+
+	// Record block hash ONLY after consensus/proposal validation succeeds!
+	n.markSeenBlock(block.Hash)
+	return nil
+}
+
 func (n *Node) handleTxSub(ctx context.Context) {
 	for {
 		msg, err := n.txSub.Next(ctx)
 		if err != nil {
 			return
 		}
-		// Skip our own messages
 		if msg.ReceivedFrom == n.host.ID() {
 			continue
 		}
-
-		if n.rm != nil && n.rm.IsBanned(msg.ReceivedFrom) {
+		if n.rm != nil && (!n.rm.AllowMessage(msg.ReceivedFrom) || n.rm.IsBanned(msg.ReceivedFrom)) {
+			if n.rm != nil && !n.rm.IsBanned(msg.ReceivedFrom) {
+				n.rm.Penalize(msg.ReceivedFrom, PenaltySpam, "tx rate limit exceeded")
+			}
 			continue
 		}
-
-		// Security: reject packets larger than 2 MiB
 		if len(msg.Data) > 2*1024*1024 {
 			if n.rm != nil {
 				n.rm.Penalize(msg.ReceivedFrom, PenaltySpam, "tx packet too large")
@@ -425,12 +771,10 @@ func (n *Node) handleTxSub(ctx context.Context) {
 			continue
 		}
 
-		// Deduplication: skip if already seen (checked before heavy ML-DSA verify)
 		if n.hasSeenTx(tx.Hash) {
 			continue
 		}
-		// Authenticate sender signature before polluting seenTxs or worker queue.
-		if err := tx.Verify(); err != nil {
+		if err := tx.BasicValidate(); err != nil {
 			if n.rm != nil {
 				n.rm.Penalize(msg.ReceivedFrom, PenaltyInvalidSignature, err.Error())
 			}
@@ -438,11 +782,12 @@ func (n *Node) handleTxSub(ctx context.Context) {
 		}
 		n.markSeenTx(tx.Hash)
 
-		// Non-blocking dispatch to parallel verification workers
 		select {
-		case n.txChan <- struct{pid peer.ID; tx *core.Transaction}{pid: msg.ReceivedFrom, tx: &tx}:
+		case n.txChan <- struct {
+			pid peer.ID
+			tx  *core.Transaction
+		}{pid: msg.ReceivedFrom, tx: &tx}:
 		default:
-			// Under extreme overload, log warning
 			log.Printf("[p2p] warning: tx worker queue full, dropped tx %x", tx.Hash[:4])
 		}
 	}
@@ -457,12 +802,9 @@ func (n *Node) handleBlockSub(ctx context.Context) {
 		if msg.ReceivedFrom == n.host.ID() {
 			continue
 		}
-
-		if n.rm != nil && n.rm.IsBanned(msg.ReceivedFrom) {
+		if n.rm != nil && (!n.rm.AllowMessage(msg.ReceivedFrom) || n.rm.IsBanned(msg.ReceivedFrom)) {
 			continue
 		}
-
-		// Security: reject block packets larger than 16 MiB
 		if len(msg.Data) > 16*1024*1024 {
 			if n.rm != nil {
 				n.rm.Penalize(msg.ReceivedFrom, PenaltySpam, "block packet too large")
@@ -479,30 +821,7 @@ func (n *Node) handleBlockSub(ctx context.Context) {
 			continue
 		}
 
-		expectedHash := block.ComputeHash()
-		if block.Hash == ([oenexaCrypto.HashSize]byte{}) {
-			block.Hash = expectedHash
-		} else if block.Hash != expectedHash {
-			log.Printf("[p2p] block hash mismatch from %s", msg.ReceivedFrom)
-			if n.rm != nil {
-				n.rm.Penalize(msg.ReceivedFrom, PenaltyInvalidBlock, "block hash mismatch")
-			}
-			continue
-		}
-
-		if n.hasSeenBlock(block.Hash) {
-			continue
-		}
-		n.markSeenBlock(block.Hash)
-
-		if n.OnBlockReceived != nil {
-			err := n.OnBlockReceived(msg.ReceivedFrom, &block)
-			if err != nil && n.rm != nil {
-				n.rm.Penalize(msg.ReceivedFrom, PenaltyInvalidBlock, err.Error())
-			} else if err == nil && n.rm != nil {
-				n.rm.Reward(msg.ReceivedFrom, RewardValidBlock)
-			}
-		}
+		_ = n.ProcessIncomingBlock(msg.ReceivedFrom, &block)
 	}
 }
 
@@ -515,7 +834,7 @@ func (n *Node) handleVoteSub(ctx context.Context) {
 		if msg.ReceivedFrom == n.host.ID() {
 			continue
 		}
-		if n.rm != nil && n.rm.IsBanned(msg.ReceivedFrom) {
+		if n.rm != nil && (!n.rm.AllowMessage(msg.ReceivedFrom) || n.rm.IsBanned(msg.ReceivedFrom)) {
 			continue
 		}
 		if len(msg.Data) > 64*1024 {
@@ -551,7 +870,10 @@ func (n *Node) handleSyncReqSub(ctx context.Context) {
 		if msg.ReceivedFrom == n.host.ID() {
 			continue
 		}
-		if n.rm != nil && n.rm.IsBanned(msg.ReceivedFrom) {
+		if n.rm != nil && (!n.rm.AllowSync(msg.ReceivedFrom) || n.rm.IsBanned(msg.ReceivedFrom)) {
+			if n.rm != nil && !n.rm.IsBanned(msg.ReceivedFrom) {
+				n.rm.Penalize(msg.ReceivedFrom, PenaltySpam, "pubsub syncreq rate limit")
+			}
 			continue
 		}
 		if len(msg.Data) > 16*1024 {
@@ -565,7 +887,6 @@ func (n *Node) handleSyncReqSub(ctx context.Context) {
 		if err := json.Unmarshal(msg.Data, &req); err != nil {
 			continue
 		}
-
 		if n.OnSyncReq != nil {
 			n.OnSyncReq(req)
 		}
@@ -581,7 +902,7 @@ func (n *Node) handleSyncResSub(ctx context.Context) {
 		if msg.ReceivedFrom == n.host.ID() {
 			continue
 		}
-		if n.rm != nil && n.rm.IsBanned(msg.ReceivedFrom) {
+		if n.rm != nil && (!n.rm.AllowMessage(msg.ReceivedFrom) || n.rm.IsBanned(msg.ReceivedFrom)) {
 			continue
 		}
 		if len(msg.Data) > 16*1024*1024 {
@@ -595,7 +916,6 @@ func (n *Node) handleSyncResSub(ctx context.Context) {
 		if err := json.Unmarshal(msg.Data, &res); err != nil {
 			continue
 		}
-
 		if n.OnSyncRes != nil {
 			n.OnSyncRes(res)
 		}
@@ -610,3 +930,5 @@ func (n *Node) Close() error {
 	return nil
 }
 
+// Ensure net package import stays used if needed by future IP helpers.
+var _ = net.IPv4len

@@ -18,6 +18,7 @@ import (
 	"github.com/oenexa/oenexa/internal/crypto"
 	"github.com/oenexa/oenexa/internal/mempool"
 	"github.com/oenexa/oenexa/internal/state"
+	"github.com/oenexa/oenexa/internal/storage"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -99,8 +100,21 @@ type Handler struct {
 	engine      *consensus.Engine
 	state       *state.DB
 	pool        *mempool.Mempool
+	blockStore  *storage.BlockStore
 	peersFn     func() int
 	broadcastFn func(*core.Transaction)
+}
+
+// SetBlockStore attaches an indexed BlockStore for historical /block lookups.
+func (h *Handler) SetBlockStore(bs *storage.BlockStore) {
+	h.blockStore = bs
+}
+
+// SetNetwork updates the Rosetta network identifier label (e.g. "mainnet" or "testnet").
+func (h *Handler) SetNetwork(network string) {
+	if network != "" {
+		h.network = network
+	}
 }
 
 // NewHandler constructs a production-ready Rosetta API handler.
@@ -266,7 +280,7 @@ func (h *Handler) handleNetworkOptions(w http.ResponseWriter, r *http.Request) {
 				ErrBroadcastFailed,
 				ErrInternal,
 			},
-			HistoricalBalanceLookup: true,
+			HistoricalBalanceLookup: false,
 			MempoolCoins:            false,
 		},
 	}
@@ -294,6 +308,19 @@ func (h *Handler) handleAccountBalance(w http.ResponseWriter, r *http.Request) {
 		if blk := h.engine.BlockByHeight(height - 1); blk != nil {
 			curHash = crypto.ToHex(blk.Hash)
 			curHeight = safeHeightToInt64(blk.Header.Height)
+		}
+	}
+	if req.BlockIdentifier != nil {
+		if req.BlockIdentifier.Index != nil && *req.BlockIdentifier.Index != curHeight {
+			h.writeError(w, ErrBlockNotFound)
+			return
+		}
+		if req.BlockIdentifier.Hash != nil {
+			reqH, err := crypto.HexToHash(*req.BlockIdentifier.Hash)
+			if err != nil || crypto.ToHex(reqH) != curHash {
+				h.writeError(w, ErrBlockNotFound)
+				return
+			}
 		}
 	}
 
@@ -336,11 +363,22 @@ func (h *Handler) handleBlock(w http.ResponseWriter, r *http.Request) {
 			h.writeError(w, ErrInvalidPayload)
 			return
 		}
-		targetBlock = h.engine.BlockByHeight(uint64(*req.BlockIdentifier.Index))
+		hIdx := uint64(*req.BlockIdentifier.Index)
+		targetBlock = h.engine.BlockByHeight(hIdx)
+		if targetBlock == nil && h.blockStore != nil {
+			if stored, err := h.blockStore.GetBlockByHeight(hIdx); err == nil {
+				targetBlock = stored
+			}
+		}
 	} else if req.BlockIdentifier.Hash != nil {
 		hash, err := crypto.HexToHash(*req.BlockIdentifier.Hash)
 		if err == nil {
 			targetBlock = h.engine.BlockByHash(hash)
+			if targetBlock == nil && h.blockStore != nil {
+				if stored, err := h.blockStore.GetBlock(hash); err == nil {
+					targetBlock = stored
+				}
+			}
 		}
 	}
 
@@ -394,7 +432,13 @@ func (h *Handler) handleBlockTransaction(w http.ResponseWriter, r *http.Request)
 		h.writeError(w, ErrInvalidPayload)
 		return
 	}
-	targetBlock := h.engine.BlockByHeight(uint64(req.BlockIdentifier.Index))
+	bIdx := uint64(req.BlockIdentifier.Index)
+	targetBlock := h.engine.BlockByHeight(bIdx)
+	if targetBlock == nil && h.blockStore != nil {
+		if stored, err := h.blockStore.GetBlockByHeight(bIdx); err == nil {
+			targetBlock = stored
+		}
+	}
 	if targetBlock == nil {
 		h.writeError(w, ErrBlockNotFound)
 		return
@@ -516,7 +560,11 @@ func (h *Handler) handleConstructionMetadata(w http.ResponseWriter, r *http.Requ
 	}
 
 	senderHex, _ := req.Options["from"].(string)
-	senderAddr, _ := crypto.HexToAddress(senderHex)
+	senderAddr, err := crypto.HexToAddress(senderHex)
+	if err != nil {
+		h.writeError(w, ErrInvalidAccount)
+		return
+	}
 
 	var nonce uint64
 	if h.state != nil {
@@ -525,10 +573,22 @@ func (h *Handler) handleConstructionMetadata(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
-	suggestedFee := core.InitialBaseFee * core.GasTransfer
+	baseFee := uint64(core.InitialBaseFee)
+	if h.engine != nil {
+		if tipH := h.engine.Height(); tipH > 0 {
+			if tip := h.engine.BlockByHeight(tipH - 1); tip != nil && tip.Header.BaseFee > 0 {
+				baseFee = tip.Header.BaseFee
+			}
+		}
+	}
+	gasPrice := baseFee + 5
+	if gasPrice < core.MinGasPrice {
+		gasPrice = core.MinGasPrice
+	}
+	suggestedFee := gasPrice * core.GasTransfer
 	metadata := map[string]interface{}{
 		"nonce":     nonce,
-		"gas_price": core.MinGasPrice,
+		"gas_price": gasPrice,
 		"gas_limit": core.GasTransfer,
 	}
 	if pubKey, ok := req.Options["public_key"]; ok {
@@ -688,6 +748,10 @@ func (h *Handler) handleConstructionCombine(w http.ResponseWriter, r *http.Reque
 		tx.From = crypto.DeriveAddress(pubBytes)
 	}
 	tx.Signature = sigBytes
+	if err := tx.BasicValidate(); err != nil {
+		h.writeError(w, ErrInvalidPayload)
+		return
+	}
 	tx.Hash = tx.ComputeHash()
 
 	var out bytes.Buffer

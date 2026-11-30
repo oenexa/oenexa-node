@@ -70,6 +70,7 @@ var (
 	flagKeystore string
 	flagPassword string
 	flagRPCAddr  string
+	flagRPCToken string
 )
 
 func init() {
@@ -78,11 +79,13 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&flagKeystore, "keystore", "", "override keystore file path")
 	rootCmd.PersistentFlags().StringVar(&flagPassword, "password", "", "keystore password (avoid using on CLI; prefer ONXC_PASSWORD env var)")
 	rootCmd.PersistentFlags().StringVar(&flagRPCAddr, "rpc", "http://127.0.0.1:8545", "RPC endpoint for query/tx commands")
+	rootCmd.PersistentFlags().StringVar(&flagRPCToken, "rpc-token", "", "RPC Bearer auth token (or ONXC_RPC_TOKEN env var)")
 
 	rootCmd.AddCommand(startCmd)
 	rootCmd.AddCommand(walletCmd)
 	rootCmd.AddCommand(txCmd)
 	rootCmd.AddCommand(queryCmd)
+	rootCmd.AddCommand(dbCmd)
 	rootCmd.AddCommand(versionCmd)
 }
 
@@ -145,6 +148,10 @@ func runStart(_ *cobra.Command, _ []string) error {
 		if flagMetricAddr != "" {
 			cfg.Metrics.ListenAddr = flagMetricAddr
 		}
+	}
+
+	if err := node.ConfigureLogging(cfg.Node.LogLevel); err != nil {
+		return fmt.Errorf("configure logging: %w", err)
 	}
 
 	password := resolvePassword()
@@ -254,24 +261,31 @@ var walletShieldCmd = &cobra.Command{
 		}
 		defer w.Zeroize()
 
-		recipientPK := w.PublicKey
+		recipientPK, _, err := shielded.DeriveKEMKeypair(w.PrivateKey)
+		if err != nil {
+			return fmt.Errorf("derive ML-KEM-768 shielded key: %w", err)
+		}
 		if flagShieldZAddr != "" {
 			decoded, err := hex.DecodeString(strings.TrimPrefix(flagShieldZAddr, "0x"))
 			if err != nil || len(decoded) == 0 {
-				return fmt.Errorf("invalid --zaddr public key hex")
+				return fmt.Errorf("invalid --zaddr ML-KEM-768 public key hex")
 			}
 			recipientPK = decoded
 		}
 
-		note, err := shielded.NewNote(recipientPK, flagShieldAmount, nil)
+		note, err := shielded.NewNote(w.PublicKey, flagShieldAmount, nil)
 		if err != nil {
 			return fmt.Errorf("create shielded note: %w", err)
+		}
+		encNote, err := note.Encrypt(recipientPK)
+		if err != nil {
+			return fmt.Errorf("encrypt shielded note with ML-KEM-768: %w", err)
 		}
 
 		nonce := resolveTxNonce(cmd, "nonce", flagShieldNonce, w.Address)
 		baseFee := resolveTxBaseFee()
 
-		tx := core.NewShield(w.Address, w.PublicKey, nonce, flagShieldAmount, baseFee, note.Commitment(), note.Serialize())
+		tx := core.NewShield(w.Address, w.PublicKey, nonce, flagShieldAmount, baseFee, note.Commitment(), encNote)
 		txHash, err := signAndBroadcastTx(w, tx)
 		if err != nil {
 			return err
@@ -369,9 +383,27 @@ var walletExportVKCmd = &cobra.Command{
 	},
 }
 
+var walletKemPubCmd = &cobra.Command{
+	Use:   "kem-pubkey",
+	Short: "Print your deterministic ML-KEM-768 receiving public key for shielded notes",
+	RunE: func(_ *cobra.Command, _ []string) error {
+		w, err := unlockKeystore()
+		if err != nil {
+			return err
+		}
+		defer w.Zeroize()
+		pubKEM, _, err := shielded.DeriveKEMKeypair(w.PrivateKey)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("ML-KEM-768 Public Key: 0x%s\n", hex.EncodeToString(pubKEM))
+		return nil
+	},
+}
+
 func init() {
 	walletShieldCmd.Flags().Uint64Var(&flagShieldAmount, "amount", 0, "amount in nano-ONXC")
-	walletShieldCmd.Flags().StringVar(&flagShieldZAddr, "zaddr", "", "recipient shielded public key (hex; defaults to local wallet)")
+	walletShieldCmd.Flags().StringVar(&flagShieldZAddr, "zaddr", "", "recipient ML-KEM-768 shielded public key (hex; defaults to derived local wallet KEM key)")
 	walletShieldCmd.Flags().Uint64Var(&flagShieldNonce, "nonce", 0, "sender nonce (auto-fetched if omitted)")
 
 	walletUnshieldCmd.Flags().Uint64Var(&flagShieldAmount, "amount", 0, "amount in nano-ONXC")
@@ -384,6 +416,130 @@ func init() {
 	walletCmd.AddCommand(walletShieldCmd)
 	walletCmd.AddCommand(walletUnshieldCmd)
 	walletCmd.AddCommand(walletExportVKCmd)
+	walletCmd.AddCommand(walletKemPubCmd)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// oenexa-node db (offline backup, restore, verify, reindex)
+// ─────────────────────────────────────────────────────────────────────────────
+
+var (
+	flagDBBackupOut  string
+	flagDBBackupFrom string
+)
+
+func resolveDBConfig(dataDirOverride string) (*config.Config, error) {
+	cfg, err := loadConfig()
+	if err != nil {
+		return nil, err
+	}
+	if dataDirOverride != "" {
+		cfg.Node.DataDir = dataDirOverride
+	} else if flagDataDir != "" {
+		cfg.Node.DataDir = flagDataDir
+	}
+	return cfg, nil
+}
+
+func runDBBackup(dataDir, outDir string) error {
+	cfg, err := resolveDBConfig(dataDir)
+	if err != nil {
+		return err
+	}
+	return node.BackupNodeData(cfg, outDir)
+}
+
+func runDBRestore(dataDir, srcDir string) error {
+	cfg, err := resolveDBConfig(dataDir)
+	if err != nil {
+		return err
+	}
+	return node.RestoreNodeData(srcDir, cfg)
+}
+
+func runDBVerify(dataDir string) error {
+	cfg, err := resolveDBConfig(dataDir)
+	if err != nil {
+		return err
+	}
+	return node.VerifyNodeData(cfg)
+}
+
+func runDBReindex(dataDir string) (uint64, error) {
+	cfg, err := resolveDBConfig(dataDir)
+	if err != nil {
+		return 0, err
+	}
+	return node.ReindexNodeData(cfg)
+}
+
+var dbCmd = &cobra.Command{
+	Use:   "db",
+	Short: "Offline database backup, restore, integrity verification, and reindex",
+}
+
+var dbBackupCmd = &cobra.Command{
+	Use:   "backup",
+	Short: "Create checksummed point-in-time backups of blocks and state DBs",
+	RunE: func(_ *cobra.Command, _ []string) error {
+		if strings.TrimSpace(flagDBBackupOut) == "" {
+			return fmt.Errorf("--out directory is required")
+		}
+		if err := runDBBackup("", flagDBBackupOut); err != nil {
+			return err
+		}
+		fmt.Printf("✓ Database backup written to %s\n", flagDBBackupOut)
+		return nil
+	},
+}
+
+var dbRestoreCmd = &cobra.Command{
+	Use:   "restore",
+	Short: "Verify checksums and restore blocks and state DBs from a backup",
+	RunE: func(_ *cobra.Command, _ []string) error {
+		if strings.TrimSpace(flagDBBackupFrom) == "" {
+			return fmt.Errorf("--from directory is required")
+		}
+		if err := runDBRestore("", flagDBBackupFrom); err != nil {
+			return err
+		}
+		fmt.Printf("✓ Database restored cleanly from %s\n", flagDBBackupFrom)
+		return nil
+	},
+}
+
+var dbVerifyCmd = &cobra.Command{
+	Use:   "verify",
+	Short: "Verify stored block hashes, chain linkage, and tip state root",
+	RunE: func(_ *cobra.Command, _ []string) error {
+		if err := runDBVerify(""); err != nil {
+			return err
+		}
+		fmt.Println("✓ Chain & state database integrity verified")
+		return nil
+	},
+}
+
+var dbReindexCmd = &cobra.Command{
+	Use:   "reindex",
+	Short: "Migrate schema and rebuild height/tx/receipt indexes",
+	RunE: func(_ *cobra.Command, _ []string) error {
+		tipH, err := runDBReindex("")
+		if err != nil {
+			return err
+		}
+		fmt.Printf("✓ Reindexed storage up to height %d\n", tipH)
+		return nil
+	},
+}
+
+func init() {
+	dbBackupCmd.Flags().StringVar(&flagDBBackupOut, "out", "", "destination directory for checksummed DB backups")
+	dbRestoreCmd.Flags().StringVar(&flagDBBackupFrom, "from", "", "source backup directory")
+	dbCmd.AddCommand(dbBackupCmd)
+	dbCmd.AddCommand(dbRestoreCmd)
+	dbCmd.AddCommand(dbVerifyCmd)
+	dbCmd.AddCommand(dbReindexCmd)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -725,9 +881,22 @@ func rpcCall(endpoint, method string, params interface{}) (map[string]interface{
 		return nil, err
 	}
 
+	req, err := http.NewRequest(http.MethodPost, u.String(), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	token := flagRPCToken
+	if token == "" {
+		token = os.Getenv("ONXC_RPC_TOKEN")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+
 	client := &http.Client{Timeout: 15 * time.Second}
 	// #nosec G107 -- CLI operator-specified RPC endpoint validated for http/https scheme
-	httpResp, err := client.Post(u.String(), "application/json", bytes.NewReader(body)) //nolint:noctx
+	httpResp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("connect to %s: %w", endpoint, err)
 	}
@@ -738,9 +907,12 @@ func rpcCall(endpoint, method string, params interface{}) (map[string]interface{
 		}
 	}(httpResp.Body)
 
-	data, err := io.ReadAll(httpResp.Body)
+	data, err := io.ReadAll(io.LimitReader(httpResp.Body, 4<<20))
 	if err != nil {
 		return nil, err
+	}
+	if httpResp.StatusCode >= 400 {
+		return nil, fmt.Errorf("HTTP %d from %s: %s", httpResp.StatusCode, endpoint, strings.TrimSpace(string(data)))
 	}
 
 	var resp rpcResp
