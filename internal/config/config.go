@@ -150,12 +150,9 @@ func Default() *Config {
 			LogLevel:     "info",
 		},
 		P2P: P2PConfig{
-			ListenAddr: "0.0.0.0:8765",
-			MaxPeers:   25,
-			BootstrapPeers: []string{
-				"oenexa-seed1.oenexa.io:8765",
-				"oenexa-seed2.oenexa.io:8765",
-			},
+			ListenAddr:     "0.0.0.0:8765",
+			MaxPeers:       25,
+			BootstrapPeers: nil, // Populate with explicit libp2p multiaddrs (/ip4/.../tcp/8765/p2p/<PeerID>)
 		},
 		RPC: RPCConfig{
 			Enabled:      true,
@@ -184,10 +181,7 @@ func TestnetDefault() *Config {
 	cfg := Default()
 	cfg.Chain.NetworkID = 2
 	cfg.Chain.Name = "OENEXA Testnet"
-	cfg.P2P.BootstrapPeers = []string{
-		"oenexa-testnet-seed1.oenexa.io:8765",
-		"oenexa-testnet-seed2.oenexa.io:8765",
-	}
+	cfg.P2P.BootstrapPeers = nil
 	cfg.Node.DataDir = "~/.onxc-testnet"
 	return cfg
 }

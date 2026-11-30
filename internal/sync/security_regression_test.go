@@ -58,7 +58,7 @@ func TestSecurity_ApplyBlocksRejectsTamperedRootGasAndTxs(t *testing.T) {
 
 	// 2. Valid tx in block, but forged StateRoot! State must remain untouched.
 	u, _ := crypto.NewWallet()
-	tx := core.NewTransfer(w.Address, u.Address, w.PublicKey, 0, core.OneONXC, core.MinGasPrice)
+	tx := core.NewTransfer(w.Address, u.Address, w.PublicKey, 0, core.OneONXC, genesis.Header.BaseFee)
 	if err := tx.Sign(w.PrivateKey); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestSecurity_ApplyBlocksRejectsTamperedRootGasAndTxs(t *testing.T) {
 			Timestamp:     time.Now().UnixNano(),
 			ValidatorAddr: w.Address,
 			GasLimit:      core.BlockGasLimit,
-			BaseFee:       core.MinBaseFee,
+			BaseFee:       genesis.Header.BaseFee,
 		},
 		Txs: []*core.Transaction{tx},
 	}
@@ -94,7 +94,7 @@ func TestSecurity_ApplyBlocksRejectsTamperedRootGasAndTxs(t *testing.T) {
 			ValidatorAddr: w.Address,
 			GasUsed:       res.GasUsed,
 			GasLimit:      core.BlockGasLimit,
-			BaseFee:       core.MinBaseFee,
+			BaseFee:       core.NextBaseFee(genesis.Header.BaseFee, res.GasUsed),
 			BurnedFees:    res.BurnedFees,
 		},
 		Txs: []*core.Transaction{tx},
@@ -122,7 +122,7 @@ func TestSecurity_ApplyBlocksRejectsTamperedRootGasAndTxs(t *testing.T) {
 			ValidatorAddr: w.Address,
 			MerkleRoot:    core.ComputeMerkleRoot([][crypto.HashSize]byte{tx.Hash}),
 			GasLimit:      core.BlockGasLimit,
-			BaseFee:       core.MinBaseFee,
+			BaseFee:       genesis.Header.BaseFee,
 		},
 		Txs: []*core.Transaction{tx},
 	}
@@ -132,7 +132,8 @@ func TestSecurity_ApplyBlocksRejectsTamperedRootGasAndTxs(t *testing.T) {
 	}
 	validBlk.Header.GasUsed = validRes.GasUsed
 	validBlk.Header.BurnedFees = validRes.BurnedFees
-	validBlk.Header.StateRoot = validSnap.CommitRoot()
+	validBlk.Header.BaseFee = core.NextBaseFee(genesis.Header.BaseFee, validRes.GasUsed)
+	validBlk.Header.StateRoot = validSnap.PreviewRoot()
 	if err := validBlk.SignHeader(w.PrivateKey); err != nil {
 		t.Fatal(err)
 	}

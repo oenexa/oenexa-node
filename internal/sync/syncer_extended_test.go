@@ -3,10 +3,12 @@ package sync
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/oenexa/oenexa/internal/consensus"
 	"github.com/oenexa/oenexa/internal/core"
 	"github.com/oenexa/oenexa/internal/crypto"
+	"github.com/oenexa/oenexa/internal/mempool"
 	"github.com/oenexa/oenexa/internal/p2p"
 	"github.com/oenexa/oenexa/internal/state"
 	"github.com/oenexa/oenexa/internal/storage"
@@ -99,25 +101,14 @@ func TestTrySync_Behind(t *testing.T) {
 	s.trySync()
 }
 
-func TestGobEncode_Fail(t *testing.T) {
-	// gob fails to encode channels
-	_, err := gobEncode(make(chan int))
-	if err == nil {
-		t.Errorf("expected gobEncode to fail")
-	}
-}
-
 func TestApplyBlocks_ValidAndError(t *testing.T) {
 	w, _ := crypto.NewWallet()
-	genesis := &core.Block{
-		Header: core.BlockHeader{
-			Height: 0,
-		},
-	}
-	genesis.Hash = genesis.ComputeHash()
+	genesis := core.DefaultGenesisConfig([][crypto.AddressSize]byte{w.Address}).Build()
 
-	eng := consensus.NewEngine([crypto.AddressSize]byte{}, nil, nil, nil, nil, nil, genesis, nil, nil)
 	st := state.NewStateDB()
+	_ = st.CommitRoot()
+	eng := consensus.NewEngine(w.Address, w.PublicKey, w.PrivateKey, nil, st, nil, genesis, nil, nil)
+	engProd := consensus.NewEngine(w.Address, w.PublicKey, w.PrivateKey, nil, st.Snapshot(), mempool.New(10), genesis, nil, nil)
 
 	db, err := storage.Open(t.TempDir())
 	if err != nil {
@@ -125,26 +116,35 @@ func TestApplyBlocks_ValidAndError(t *testing.T) {
 	}
 	defer db.Close()
 	store := storage.NewBlockStore(db)
+	_ = store.PutBlock(genesis)
+	_ = store.UpdateTip(0, genesis.Hash)
 
 	s := New(eng, st, store, nil, nil, w.PublicKey)
 
 	// Block with prevHash mismatch
-	blkMismatch := &core.Block{
-		Header: core.BlockHeader{
-			Height:   1,
-			PrevHash: [32]byte{1, 2, 3}, // wrong prev hash
-		},
+	blkMismatch, err := core.NewBlock(1, [crypto.HashSize]byte{1, 2, 3}, st.PreviewRoot(), genesis.Header.Timestamp+1, w.Address, nil, 0, core.NextBaseFee(genesis.Header.BaseFee, 0), 0)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := blkMismatch.SignHeader(w.PrivateKey); err != nil {
 		t.Fatal(err)
 	}
 	s.ApplyBlocks([]*core.Block{blkMismatch})
+	if eng.Height() != 1 {
+		t.Fatalf("expected height 1 after prevHash mismatch, got %d", eng.Height())
+	}
 
-	// Block that fails ApplyBlock (invalid tx)
+	// Block that fails validation (invalid tx)
 	blkErr := &core.Block{
 		Header: core.BlockHeader{
-			Height:   1,
-			PrevHash: genesis.Hash,
+			Version:       core.ProtocolVersion,
+			Height:        1,
+			PrevHash:      genesis.Hash,
+			StateRoot:     st.PreviewRoot(),
+			Timestamp:     genesis.Header.Timestamp + 1,
+			ValidatorAddr: w.Address,
+			GasLimit:      core.BlockGasLimit,
+			BaseFee:       core.NextBaseFee(genesis.Header.BaseFee, 0),
 		},
 		Txs: []*core.Transaction{
 			{GasLimit: 0}, // Invalid tx will fail
@@ -154,29 +154,33 @@ func TestApplyBlocks_ValidAndError(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.ApplyBlocks([]*core.Block{blkErr})
+	if eng.Height() != 1 {
+		t.Fatalf("expected height 1 after invalid tx block, got %d", eng.Height())
+	}
 
 	// Valid block, empty txs
-	blkValid := &core.Block{
-		Header: core.BlockHeader{
-			Height:   1,
-			PrevHash: genesis.Hash,
-		},
+	time.Sleep(2 * time.Millisecond)
+	blkValid, snap1, err := engProd.BuildBlock(1)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := blkValid.SignHeader(w.PrivateKey); err != nil {
+	if err := engProd.Commit(blkValid, snap1); err != nil {
 		t.Fatal(err)
 	}
 	s.ApplyBlocks([]*core.Block{blkValid})
-
-	// Close DB so next PutBlock fails
-	_ = db.Close()
-	blkStoreErr := &core.Block{
-		Header: core.BlockHeader{
-			Height:   1, // eng.Height() is still 1
-			PrevHash: genesis.Hash,
-		},
+	if eng.Height() != 2 {
+		t.Fatalf("expected height 2 after valid block, got %d", eng.Height())
 	}
-	if err := blkStoreErr.SignHeader(w.PrivateKey); err != nil {
+
+	// Close DB so next PutBlock fails on height 2
+	_ = db.Close()
+	time.Sleep(2 * time.Millisecond)
+	blkStoreErr, _, err := engProd.BuildBlock(2)
+	if err != nil {
 		t.Fatal(err)
 	}
 	s.ApplyBlocks([]*core.Block{blkStoreErr})
+	if eng.Height() != 2 {
+		t.Fatalf("expected height to remain 2 after DB failure, got %d", eng.Height())
+	}
 }

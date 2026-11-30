@@ -332,23 +332,28 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 			return n.pool.Add(tx)
 		}
 		n.p2pNode.OnBlockReceived = func(pid peer.ID, blk *core.Block) error {
+			if n.syncer != nil && blk != nil {
+				n.syncer.ObservePeerHeight(pid.String(), blk.Header.Height+1)
+			}
 			if n.engine != nil {
 				return n.engine.ProcessProposal(blk)
 			}
 			return nil
 		}
-		n.p2pNode.OnVoteValidated = func(_ peer.ID, data []byte) error {
+		n.p2pNode.OnVoteValidated = func(pid peer.ID, data []byte) error {
 			if n.engine != nil {
 				var v consensus.Vote
 				if err := json.Unmarshal(data, &v); err != nil {
 					return err
 				}
+				if n.syncer != nil && v.Height > n.engine.Height() {
+					n.syncer.ObservePeerHeight(pid.String(), v.Height)
+				}
 				return n.engine.ProcessVote(&v)
 			}
 			return nil
 		}
-		n.p2pNode.OnSyncReq = func(req p2p.SyncReq) {
-			// Cap per-response block count to prevent OOM / giant payload amplification.
+		syncResponder := func(req p2p.SyncReq) p2p.SyncRes {
 			const maxSyncRespBlocks = 128
 			count := req.MaxCount
 			if count == 0 || count > maxSyncRespBlocks {
@@ -362,8 +367,13 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 				}
 				blocks = append(blocks, blk)
 			}
-			if len(blocks) > 0 {
-				_ = n.p2pNode.BroadcastSyncRes(context.Background(), p2p.SyncRes{Blocks: blocks})
+			return p2p.SyncRes{Blocks: blocks}
+		}
+		n.p2pNode.SetSyncResponder(syncResponder)
+		n.p2pNode.OnSyncReq = func(req p2p.SyncReq) {
+			res := syncResponder(req)
+			if len(res.Blocks) > 0 {
+				_ = n.p2pNode.BroadcastSyncRes(context.Background(), res)
 			}
 		}
 		n.p2pNode.OnSyncRes = func(res p2p.SyncRes) {
@@ -376,6 +386,9 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 	// ── 8. Syncer ─────────────────────────────────────────────────────────
 	if n.p2pNode != nil {
 		n.syncer = chainsync.New(n.engine, n.st, n.blockStore, n.p2pNode, n.execVM, wallet.PublicKey)
+		n.syncer.SetValidatorSet(vs)
+		n.syncer.SetMempool(n.pool)
+		n.syncer.SetStateStore(n.stateStore)
 	}
 
 	// ── 9. RPC ────────────────────────────────────────────────────────────
