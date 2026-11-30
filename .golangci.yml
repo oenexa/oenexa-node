@@ -1,26 +1,34 @@
+version: "2"
 run:
-  timeout: 5m
   modules-download-mode: readonly
-
 linters:
   enable:
-    - errcheck
-    - govet
-    - ineffassign
-    - staticcheck
-    - unused
     - misspell
-
-linters-settings:
-  errcheck:
-    check-type-assertions: false
-    check-blank: false
-
-issues:
-  exclude-dirs:
-    - deploy/extractions
-  exclude-rules:
-    - path: _test\.go
-      linters:
-        - errcheck
-        - unused
+  settings:
+    errcheck:
+      check-type-assertions: false
+      check-blank: false
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    rules:
+      - linters:
+          - errcheck
+          - unused
+        path: _test\.go
+    paths:
+      - deploy/extractions
+      - third_party$
+      - builtin$
+      - examples$
+formatters:
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$

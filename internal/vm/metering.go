@@ -574,7 +574,8 @@ func instrumentFuncBody(body []byte, numFuncImports, gasFuncIdx uint32) ([]byte,
 		case 0x00, 0x01, 0x0f, 0x1a, 0x1b, 0xd1: // unreachable, nop, return, drop, select, ref.is_null
 		case 0x0c, 0x0d, 0x1c, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x3f, 0x40, 0xd0:
 			// single uleb128 / byte (br, br_if, local.*, global.*, table.*, mem.size/grow, ref.null)
-			if op == 0x1c { // select t*
+			switch op {
+			case 0x1c: // select t*
 				vecLen, n, err := readULEB128(expr[p:])
 				if err != nil {
 					return nil, err
@@ -586,13 +587,13 @@ func instrumentFuncBody(body []byte, numFuncImports, gasFuncIdx uint32) ([]byte,
 				}
 				cur.buf = append(cur.buf, expr[p:p+int(vecLen)]...)
 				p += int(vecLen)
-			} else if op == 0x3f || op == 0x40 {
+			case 0x3f, 0x40:
 				if p >= len(expr) {
 					return nil, errors.New("truncated memory arg")
 				}
 				cur.buf = append(cur.buf, expr[p])
 				p++
-			} else {
+			default:
 				_, n, err := readULEB128(expr[p:])
 				if err != nil {
 					return nil, err
@@ -831,7 +832,8 @@ func appendSLEB128(dst []byte, v int64) []byte {
 	for {
 		b := byte(v & 0x7f)
 		v >>= 7
-		more := !((v == 0 && (b&0x40) == 0) || (v == -1 && (b&0x40) != 0))
+		lastByte := (b & 0x40) == 0
+		more := (v != 0 || !lastByte) && (v != -1 || lastByte)
 		if more {
 			b |= 0x80
 		}

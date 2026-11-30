@@ -57,8 +57,8 @@ func main() {
 	)
 
 	// Since we are sending from one wallet, we must strictly assign nonces
-	var currentNonce uint64 = nonce
-	var baseTimestamp int64 = time.Now().UnixNano()
+	currentNonce := nonce
+	baseTimestamp := time.Now().UnixNano()
 
 	ctx, cancel := context.WithTimeout(context.Background(), *duration)
 	defer cancel()
