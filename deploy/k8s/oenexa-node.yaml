@@ -15,14 +15,9 @@ spec:
     requests:
       storage: 50Gi
 ---
-apiVersion: v1
-kind: Secret
-metadata:
-  name: oenexa-secrets
-  namespace: oenexa-network
-type: Opaque
-stringData:
-  ONXC_PASSWORD: "my-secure-password" # Change this for production!
+# Provide ONXC_PASSWORD out-of-band before deploying (never commit secrets):
+#   kubectl -n oenexa-network create secret generic oenexa-secrets \
+#     --from-literal=ONXC_PASSWORD='<strong-unique-passphrase>'
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -66,13 +61,13 @@ spec:
               memory: "8Gi"
           livenessProbe:
             httpGet:
-              path: /healthz
+              path: /livez
               port: rpc
             initialDelaySeconds: 15
             periodSeconds: 20
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: rpc
             initialDelaySeconds: 5
             periodSeconds: 10

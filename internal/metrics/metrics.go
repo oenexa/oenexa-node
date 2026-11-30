@@ -88,38 +88,68 @@ var (
 		Name:      "rpc_errors_total",
 		Help:      "Total JSON-RPC errors returned, labeled by method.",
 	}, []string{"method"})
+
+	// ConsensusRound is the BFT round of the most recently committed block.
+	ConsensusRound = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: "onxc",
+		Name:      "consensus_round",
+		Help:      "Consensus round of the latest committed block.",
+	})
+
+	// LatestBlockTimestamp is the Unix timestamp (seconds) of the latest committed block.
+	LatestBlockTimestamp = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: "onxc",
+		Name:      "latest_block_timestamp_seconds",
+		Help:      "Unix timestamp in seconds of the latest committed block.",
+	})
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Server
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Serve starts an HTTP server that exposes Prometheus metrics at /metrics.
-// It blocks until ctx is canceled.
-func Serve(ctx context.Context, addr string) {
+func newMetricsServer(addr string) *http.Server {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.Handler())
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+	okHandler := func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
-	})
-
-	srv := &http.Server{
-		Addr:         addr,
-		Handler:      mux,
-		ReadTimeout:  5 * time.Second,
-		WriteTimeout: 10 * time.Second,
 	}
+	mux.HandleFunc("/healthz", okHandler)
+	mux.HandleFunc("/livez", okHandler)
 
+	return &http.Server{
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       5 * time.Second,
+		WriteTimeout:      10 * time.Second,
+	}
+}
+
+// Serve starts an HTTP server that exposes Prometheus metrics at /metrics.
+// It blocks until ctx is canceled (or ListenAndServe returns on fatal bind error)
+// and the HTTP server shuts down cleanly.
+func Serve(ctx context.Context, addr string) {
+	srv := newMetricsServer(addr)
+
+	listenDone := make(chan struct{})
+	shutDone := make(chan struct{})
 	go func() {
-		<-ctx.Done()
-		shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutCtx)
+		defer close(shutDone)
+		select {
+		case <-ctx.Done():
+			shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(shutCtx)
+		case <-listenDone:
+		}
 	}()
 
 	log.Printf("[metrics] Prometheus endpoint listening on http://%s/metrics", addr)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Printf("[metrics] server error: %v", err)
 	}
+	close(listenDone)
+	<-shutDone
 }

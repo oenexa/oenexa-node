@@ -21,14 +21,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
-
-	"github.com/libp2p/go-libp2p/core/peer"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/oenexa/oenexa/internal/config"
 	"github.com/oenexa/oenexa/internal/consensus"
@@ -48,20 +51,51 @@ import (
 
 // Node is a fully wired OENEXA full node.
 type Node struct {
-	cfg        *config.Config
-	wallet     *crypto.Wallet
-	st         *state.DB
-	pool       *mempool.Mempool
-	blockStore *storage.BlockStore
-	stateStore *storage.StateStore
-	blockDB    *storage.DB
-	stateDB    *storage.DB
-	p2pNode    *p2p.Node
-	engine     *consensus.Engine
-	execVM     *vm.VM
-	syncer     *chainsync.Syncer
-	rpcServer  *rpc.Server
-	upgradeMgr *upgrade.Manager
+	cfg          *config.Config
+	wallet       *crypto.Wallet
+	st           *state.DB
+	pool         *mempool.Mempool
+	blockStore   *storage.BlockStore
+	stateStore   *storage.StateStore
+	blockDB      *storage.DB
+	stateDB      *storage.DB
+	p2pNode      *p2p.Node
+	engine       *consensus.Engine
+	execVM       *vm.VM
+	syncer       *chainsync.Syncer
+	rpcServer    *rpc.Server
+	upgradeMgr   *upgrade.Manager
+	wg           sync.WaitGroup
+	shutdownOnce sync.Once
+}
+
+// ConfigureLogging initializes Go's structured JSON logger (slog) at level
+// ("debug", "info", "warn", or "error") writing to os.Stderr.
+func ConfigureLogging(level string) error {
+	return ConfigureLoggingWithWriter(level, os.Stderr)
+}
+
+// ConfigureLoggingWithWriter initializes slog JSON logging to w at the given level.
+func ConfigureLoggingWithWriter(level string, w io.Writer) error {
+	if w == nil {
+		w = os.Stderr
+	}
+	var lvl slog.Level
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "", "info":
+		lvl = slog.LevelInfo
+	case "debug":
+		lvl = slog.LevelDebug
+	case "warn", "warning":
+		lvl = slog.LevelWarn
+	case "error":
+		lvl = slog.LevelError
+	default:
+		return fmt.Errorf("unknown log level %q (want debug, info, warn, or error)", level)
+	}
+	logger := slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: lvl}))
+	slog.SetDefault(logger)
+	return nil
 }
 
 // New constructs a full node from the given config and keystore password.
@@ -256,11 +290,30 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 		return nil, fmt.Errorf("init validator set: %w", err)
 	}
 
-	scheduler := upgrade.NewScheduler(1, nil)
+	valAllowed := make(map[[crypto.AddressSize]byte]bool, len(validators))
+	for _, v := range validators {
+		valAllowed[v.Address] = true
+	}
+	var trustedRelKeys [][]byte
+	for _, pkHex := range cfg.Upgrade.TrustedReleasePubKeys {
+		clean := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(pkHex), "0x"), "0X")
+		pk, err := hex.DecodeString(clean)
+		if err != nil || len(pk) != crypto.PublicKeySize {
+			n.shutdown()
+			return nil, fmt.Errorf("invalid upgrade.trusted_release_pubkeys entry")
+		}
+		trustedRelKeys = append(trustedRelKeys, pk)
+	}
+
+	scheduler := upgrade.NewScheduler(len(validators), nil)
+	scheduler.SetValidatorChecker(func(addr [crypto.AddressSize]byte) bool {
+		return valAllowed[addr]
+	})
 	n.upgradeMgr = upgrade.NewManager(upgrade.Config{
-		ReleaseURL:    cfg.Upgrade.ReleaseURL,
-		CheckInterval: cfg.Upgrade.CheckInterval.Duration,
-		AutoApply:     cfg.Upgrade.AutoApply,
+		ReleaseURL:            cfg.Upgrade.ReleaseURL,
+		CheckInterval:         cfg.Upgrade.CheckInterval.Duration,
+		AutoApply:             cfg.Upgrade.AutoApply,
+		TrustedReleasePubKeys: trustedRelKeys,
 	}, scheduler)
 
 	hwmPath := resolveDataPath(cfg.Node.DataDir, "validator_hwm.json")
@@ -446,8 +499,16 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 func (n *Node) Start(ctx context.Context) {
 	log.Printf("[node] OENEXA %s starting…", upgrade.Current())
 
+	spawn := func(fn func()) {
+		n.wg.Add(1)
+		go func() {
+			defer n.wg.Done()
+			fn()
+		}()
+	}
+
 	// Upgrade manager.
-	go n.upgradeMgr.Run(ctx)
+	spawn(func() { n.upgradeMgr.Run(ctx) })
 
 	// P2P.
 	if n.p2pNode != nil {
@@ -455,27 +516,28 @@ func (n *Node) Start(ctx context.Context) {
 			log.Printf("[p2p] start failed: %v", err)
 		} else {
 			for _, addr := range n.cfg.P2P.BootstrapPeers {
-				go func(a string) {
-					if err := n.p2pNode.Connect(ctx, a); err != nil {
-						log.Printf("[p2p] bootstrap %s failed: %v", a, err)
+				target := addr
+				spawn(func() {
+					if err := n.p2pNode.Connect(ctx, target); err != nil {
+						log.Printf("[p2p] bootstrap %s failed: %v", target, err)
 					}
-				}(addr)
+				})
 			}
 		}
 	}
 
 	// Syncer.
 	if n.syncer != nil {
-		go n.syncer.Run(ctx)
+		spawn(func() { n.syncer.Run(ctx) })
 	}
 
 	// Consensus engine (block production).
 	if n.cfg.Node.MinerEnabled {
-		go n.engine.Run(ctx)
+		spawn(func() { n.engine.Run(ctx) })
 	}
 
 	// Block committed → persist + broadcast + update metrics.
-	go n.blockLoop(ctx)
+	spawn(func() { n.blockLoop(ctx) })
 
 	// RPC.
 	if n.rpcServer != nil {
@@ -484,7 +546,8 @@ func (n *Node) Start(ctx context.Context) {
 
 	// Metrics.
 	if n.cfg.Metrics.Enabled {
-		go metrics.Serve(ctx, n.cfg.Metrics.ListenAddr)
+		addr := n.cfg.Metrics.ListenAddr
+		spawn(func() { metrics.Serve(ctx, addr) })
 	}
 
 	log.Printf("[node] all subsystems running (miner=%v, rpc=%v, metrics=%v)",
@@ -543,6 +606,8 @@ func (n *Node) blockLoop(ctx context.Context) {
 			metrics.TxProcessed.Add(float64(len(blk.Txs)))
 			metrics.FeeBurned.Add(float64(blk.Header.BurnedFees))
 			metrics.BaseFee.Set(float64(blk.Header.BaseFee))
+			metrics.ConsensusRound.Set(float64(n.engine.Round()))
+			metrics.LatestBlockTimestamp.Set(float64(blk.Header.Timestamp) / 1e9)
 			if n.p2pNode != nil {
 				metrics.PeerCount.Set(float64(n.p2pNode.PeerCount()))
 			}
@@ -551,21 +616,42 @@ func (n *Node) blockLoop(ctx context.Context) {
 	}
 }
 
-// shutdown releases all resources.
+// shutdown releases all resources after stopping HTTP servers and waiting for
+// background subsystems to finish cleanly. Safe to call multiple times.
 func (n *Node) shutdown() {
-	if n.p2pNode != nil {
-		_ = n.p2pNode.Close()
-	}
-	if n.execVM != nil {
-		n.execVM.Close(context.Background())
-	}
-	if n.blockDB != nil {
-		_ = n.blockDB.Close()
-	}
-	if n.stateDB != nil {
-		_ = n.stateDB.Close()
-	}
-	log.Println("[node] shutdown complete")
+	n.shutdownOnce.Do(func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		if n.rpcServer != nil {
+			_ = n.rpcServer.Shutdown(shutCtx)
+		}
+		if n.p2pNode != nil {
+			_ = n.p2pNode.Close()
+		}
+
+		wgDone := make(chan struct{})
+		go func() {
+			n.wg.Wait()
+			close(wgDone)
+		}()
+		select {
+		case <-wgDone:
+		case <-shutCtx.Done():
+			log.Println("[node] timed out waiting for background subsystems before closing databases")
+		}
+
+		if n.execVM != nil {
+			n.execVM.Close(context.Background())
+		}
+		if n.blockDB != nil {
+			_ = n.blockDB.Close()
+		}
+		if n.stateDB != nil {
+			_ = n.stateDB.Close()
+		}
+		log.Println("[node] shutdown complete")
+	})
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

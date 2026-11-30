@@ -34,6 +34,9 @@ type Server struct {
 	rosetta     *rosetta.Handler
 	http        *http.Server
 	mu          sync.Mutex
+	wg          sync.WaitGroup
+	stopOnce    sync.Once
+	stopCh      chan struct{}
 	rateRPS     float64
 	rateBurst   int
 	buckets     map[string]*ipBucket
@@ -56,6 +59,7 @@ func NewServer(addr string, api *API, readTimeout, writeTimeout time.Duration) *
 	mux := http.NewServeMux()
 	s := &Server{
 		api:         api,
+		stopCh:      make(chan struct{}),
 		rateRPS:     100,
 		rateBurst:   250,
 		buckets:     make(map[string]*ipBucket),
@@ -258,19 +262,51 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.http.Handler.ServeHTTP(w, r)
 }
 
+func (s *Server) closeStop() {
+	if s.stopCh != nil {
+		s.stopOnce.Do(func() {
+			close(s.stopCh)
+		})
+	}
+}
+
 // Start begins serving requests in a background goroutine.
-// It shuts down gracefully when ctx is canceled.
+// It shuts down gracefully when ctx is canceled or Shutdown is called.
 func (s *Server) Start(ctx context.Context) {
+	s.wg.Add(2)
 	go func() {
-		<-ctx.Done()
-		shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		_ = s.http.Shutdown(shutCtx)
+		defer s.wg.Done()
+		select {
+		case <-ctx.Done():
+			shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = s.http.Shutdown(shutCtx)
+		case <-s.stopCh:
+		}
 	}()
 	go func() {
+		defer s.wg.Done()
+		defer s.closeStop()
 		log.Printf("[rpc] JSON-RPC server listening on http://%s", s.http.Addr)
 		_ = s.http.ListenAndServe()
 	}()
+}
+
+// Shutdown gracefully stops the RPC server and waits for active handlers to drain.
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.closeStop()
+	err := s.http.Shutdown(ctx)
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // handleRPC handles all inbound JSON-RPC requests (both single and batch).

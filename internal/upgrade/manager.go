@@ -9,7 +9,10 @@ import (
 	"time"
 )
 
-var computeFileHashFunc = ComputeFileHash
+var (
+	computeFileHashFunc = ComputeFileHash
+	applyBinaryFunc     = Apply
+)
 
 // Config holds all settings for the upgrade manager.
 type Config struct {
@@ -27,6 +30,11 @@ type Config struct {
 
 	// AllowDowngrade: if true even older releases are applied (for rollback).
 	AllowDowngrade bool
+
+	// TrustedReleasePubKeys, when non-empty, requires downloaded release
+	// binaries to carry a valid detached ML-DSA-65 signature (<DownloadURL>.sig)
+	// verifiable against one of these public keys before execution.
+	TrustedReleasePubKeys [][]byte
 }
 
 func (c *Config) defaults() {
@@ -133,16 +141,29 @@ func (m *Manager) applyRelease(ctx context.Context, rel *Release) {
 		}
 
 		// Re-verify on-disk checksum before replacing the binary (defence-in-depth).
-		if rel.Checksum != "" {
-			onDisk, hashErr := computeFileHashFunc(tmpPath)
-			if hashErr != nil {
-				log.Printf("[upgrade] on-disk hash error: %v — aborting", hashErr)
+		onDisk, hashErr := computeFileHashFunc(tmpPath)
+		if hashErr != nil {
+			log.Printf("[upgrade] on-disk hash error: %v — aborting", hashErr)
+			_ = os.Remove(tmpPath)
+			return
+		}
+		if onDisk != rel.Checksum {
+			log.Printf("[upgrade] on-disk checksum mismatch (want=%s got=%s) — aborting",
+				rel.Checksum, onDisk)
+			_ = os.Remove(tmpPath)
+			return
+		}
+
+		// Verify detached ML-DSA-65 release signature if trusted maintainer keys are configured.
+		if len(m.cfg.TrustedReleasePubKeys) > 0 {
+			sigBytes, sigErr := fetchReleaseSignature(ctx, rel.DownloadURL+".sig")
+			if sigErr != nil {
+				log.Printf("[upgrade] release signature fetch failed (%v) — aborting", sigErr)
 				_ = os.Remove(tmpPath)
 				return
 			}
-			if onDisk != rel.Checksum {
-				log.Printf("[upgrade] on-disk checksum mismatch (want=%s got=%s) — aborting",
-					rel.Checksum, onDisk)
+			if verErr := VerifyReleaseSignature(tmpPath, sigBytes, m.cfg.TrustedReleasePubKeys); verErr != nil {
+				log.Printf("[upgrade] release signature invalid (%v) — aborting", verErr)
 				_ = os.Remove(tmpPath)
 				return
 			}
@@ -150,7 +171,7 @@ func (m *Manager) applyRelease(ctx context.Context, rel *Release) {
 		log.Printf("[upgrade] verified %s (SHA-3-256 ✓); applying…", rel.Version)
 
 		// Apply does not return on success (POSIX exec / Windows exit).
-		if err := Apply(tmpPath); err != nil {
+		if err := applyBinaryFunc(tmpPath); err != nil {
 			log.Printf("[upgrade] apply failed: %v", err)
 		}
 	})

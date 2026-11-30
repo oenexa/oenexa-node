@@ -98,6 +98,9 @@ type UpgradeConfig struct {
 	CheckInterval duration `toml:"check_interval"`
 	// AutoApply: if true the node downloads and restarts automatically.
 	AutoApply bool `toml:"auto_apply"`
+	// TrustedReleasePubKeys lists hex-encoded ML-DSA-65 maintainer public keys
+	// allowed to sign downloadable node releases (<DownloadURL>.sig).
+	TrustedReleasePubKeys []string `toml:"trusted_release_pubkeys"`
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

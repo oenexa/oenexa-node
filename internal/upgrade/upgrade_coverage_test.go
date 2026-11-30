@@ -139,15 +139,13 @@ func TestDownloader_Download_Scenarios(t *testing.T) {
 	}
 	defer os.Remove(path)
 
-	// 2. Success with empty checksum
+	// 2. Empty checksum must be rejected (fail-closed)
 	relEmpty := &Release{
 		DownloadURL: ts.URL + "/binary",
 	}
-	path2, err := Download(ctx, relEmpty)
-	if err != nil {
-		t.Fatalf("Download without checksum failed: %v", err)
+	if _, err := Download(ctx, relEmpty); !errors.Is(err, ErrMissingChecksum) {
+		t.Fatalf("expected ErrMissingChecksum without checksum, got: %v", err)
 	}
-	defer os.Remove(path2)
 
 	// 3. Checksum mismatch
 	relMismatch := &Release{
@@ -162,6 +160,7 @@ func TestDownloader_Download_Scenarios(t *testing.T) {
 	// 4. HTTP error
 	relErr := &Release{
 		DownloadURL: ts.URL + "/error",
+		Checksum:    checksumHex,
 	}
 	_, err = Download(ctx, relErr)
 	if err == nil {
@@ -171,6 +170,7 @@ func TestDownloader_Download_Scenarios(t *testing.T) {
 	// 5. Bad request URL
 	relBad := &Release{
 		DownloadURL: "http://invalid-url-that-does-not-exist:12345/fail",
+		Checksum:    checksumHex,
 	}
 	_, err = Download(ctx, relBad)
 	if err == nil {
@@ -214,7 +214,7 @@ func TestDownloader_Download_Scenarios(t *testing.T) {
 	chmod = origChmod
 
 	// 9. bad request URL
-	_, err = Download(ctx, &Release{DownloadURL: "://invalid-url"})
+	_, err = Download(ctx, &Release{DownloadURL: "://invalid-url", Checksum: checksumHex})
 	if err == nil {
 		t.Fatal("expected error on bad URL in Download")
 	}
@@ -244,7 +244,7 @@ func TestDownloader_Download_Scenarios(t *testing.T) {
 	}))
 	defer tsAbort.Close()
 
-	_, err = Download(ctx, &Release{DownloadURL: tsAbort.URL})
+	_, err = Download(ctx, &Release{DownloadURL: tsAbort.URL, Checksum: checksumHex})
 	if err == nil {
 		t.Fatal("expected io.Copy error on aborted download")
 	}

@@ -150,6 +150,10 @@ func runStart(_ *cobra.Command, _ []string) error {
 		}
 	}
 
+	if err := node.ConfigureLogging(cfg.Node.LogLevel); err != nil {
+		return fmt.Errorf("configure logging: %w", err)
+	}
+
 	password := resolvePassword()
 
 	n, err := node.New(cfg, password)

@@ -11,8 +11,9 @@ import (
 )
 
 var (
-	ErrTimelockViolation = errors.New("governance timelock violation: activation height is within mandatory lock period")
-	ErrProposalVetoed    = errors.New("governance proposal has been vetoed by security council")
+	ErrTimelockViolation    = errors.New("governance timelock violation: activation height is within mandatory lock period")
+	ErrProposalVetoed       = errors.New("governance proposal has been vetoed by security council")
+	ErrUnauthorizedProposer = errors.New("proposer is not an active validator")
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -84,6 +85,7 @@ type Scheduler struct {
 	currentHeight      uint64
 	minActivationDelay uint64                     // min blocks delay between quorum & target height (e.g. 86400 blocks)
 	totalVoters        int
+	allowedProposer    func([crypto.AddressSize]byte) bool
 	onReady            ReadyFunc
 }
 
@@ -106,6 +108,13 @@ func (s *Scheduler) SetMinActivationDelay(delay uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.minActivationDelay = delay
+}
+
+// SetValidatorChecker configures a predicate restricting upgrade proposal votes to active validators.
+func (s *Scheduler) SetValidatorChecker(fn func([crypto.AddressSize]byte) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.allowedProposer = fn
 }
 
 // Veto applies an emergency freeze/cancellation to an upgrade proposal.
@@ -133,6 +142,10 @@ func (s *Scheduler) AddProposal(p *Proposal) (bool, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.allowedProposer != nil && !s.allowedProposer(p.Proposer) {
+		return false, fmt.Errorf("%w: %s", ErrUnauthorizedProposer, crypto.AddressToHex(p.Proposer))
+	}
 
 	key := p.TargetVersion.String()
 	if s.vetoed[key] {
