@@ -19,6 +19,7 @@
 package keystore
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -69,6 +70,13 @@ type keystoreFile struct {
 // Encrypt creates an encrypted keystore file at the path using password.
 // If the file already exists, it is overwritten.
 func Encrypt(path, password string, w *crypto.Wallet) error {
+	if w == nil || len(w.PrivateKey) != crypto.PrivateKeySize || len(w.PublicKey) != crypto.PublicKeySize {
+		return errors.New("keystore: invalid wallet keys")
+	}
+	if crypto.DeriveAddress(w.PublicKey) != w.Address {
+		return errors.New("keystore: wallet address mismatch")
+	}
+
 	// Generate random Argon2id salt.
 	salt := make([]byte, 16)
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
@@ -147,6 +155,11 @@ func Encrypt(path, password string, w *crypto.Wallet) error {
 		return fmt.Errorf("keystore: write: %w", err)
 	}
 
+	if err := osFileSync(f); err != nil {
+		_ = osFileClose(f)
+		_ = osRemove(tmp)
+		return fmt.Errorf("keystore: sync: %w", err)
+	}
 	if err := osFileClose(f); err != nil {
 		err2 := osRemove(tmp)
 		if err2 != nil {
@@ -165,6 +178,7 @@ var (
 	osRename          = os.Rename
 	jsonMarshalIndent = json.MarshalIndent
 	osFileWrite       = func(f *os.File, b []byte) (int, error) { return f.Write(b) }
+	osFileSync        = func(f *os.File) error { return f.Sync() }
 	osFileClose       = func(f *os.File) error { return f.Close() }
 	cipherNewGCM      = cipher.NewGCM
 )
@@ -230,6 +244,17 @@ func Decrypt(path, password string) (*crypto.Wallet, error) {
 		return nil, fmt.Errorf("keystore: decode public key: %w", err)
 	}
 
+	addr, err := crypto.HexToAddress(kf.Address)
+	if err != nil {
+		return nil, fmt.Errorf("keystore: invalid stored address: %w", err)
+	}
+
+	// Verify the derived address matches the stored one before spending KDF work.
+	derived := crypto.DeriveAddress(pubKeyBytes)
+	if derived != addr {
+		return nil, errors.New("keystore: address mismatch — a file may be corrupt")
+	}
+
 	key := deriveKey(password, salt, kf.KDFParams)
 	defer clear(key)
 	privKey, err := aesgcmOpen(key, iv, ciphertext)
@@ -237,18 +262,17 @@ func Decrypt(path, password string) (*crypto.Wallet, error) {
 		return nil, errors.New("keystore: decryption failed — wrong password")
 	}
 
-	addr, err := crypto.HexToAddress(kf.Address)
+	recovered, err := crypto.WalletFromPrivateKey(privKey)
 	if err != nil {
 		clear(privKey)
-		return nil, fmt.Errorf("keystore: invalid stored address: %w", err)
+		return nil, fmt.Errorf("keystore: invalid decrypted private key: %w", err)
 	}
-
-	// Verify the derived address matches the stored one.
-	derived := crypto.DeriveAddress(pubKeyBytes)
-	if derived != addr {
+	if !bytes.Equal(recovered.PublicKey, pubKeyBytes) || recovered.Address != addr {
 		clear(privKey)
-		return nil, errors.New("keystore: address mismatch — a file may be corrupt")
+		recovered.Zeroize()
+		return nil, errors.New("keystore: private key does not match public key — mismatch")
 	}
+	recovered.Zeroize()
 
 	return &crypto.Wallet{
 		PublicKey:  pubKeyBytes,
