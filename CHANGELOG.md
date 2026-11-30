@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Upgraded direct dependencies: `circl`, `go-libp2p`, `go-libp2p-pubsub`, `ginkgo/v2`, `gomega`, `prometheus/client_golang`, `wazero`, and `golang.org/x/crypto` (plus their transitive graph). `go-libp2p-pubsub` is pinned to v0.18.0, the newest release compatible with the Go 1.26.2 toolchain.
 - Raised the Go toolchain requirement to `go 1.26.11` in the root module and `deploy/extractions/oenexa-identity`, and bumped `gorilla/websocket`, `pion/dtls/v3`, `pion/stun/v3`, and `pion/transport/v4` to clear `govulncheck` advisories. Local `govulncheck ./...` now reports no reachable vulnerabilities, and the Docker builder image is `golang:1.26.11-alpine3.21`.
+- Migrated `.golangci.yml` to the golangci-lint v2 schema, which v2.1.6 requires in CI, and fixed the staticcheck findings it then surfaced in `cmd/loadtest`, `internal/config`, `internal/consensus`, `internal/rpc`, and `internal/vm`. `golangci-lint run ./...` now reports 0 issues.
 
 ## [1.0.0] - 2026-11-15
 ### Added

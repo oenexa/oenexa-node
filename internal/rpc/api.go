@@ -152,8 +152,8 @@ func (a *API) Dispatch(req *Request) *Response {
 func (a *API) chainInfo(req *Request) *Response {
 	height := a.engine.Height()
 	tipHash := ""
-	var baseFee uint64 = core.InitialBaseFee
-	var gasLimit uint64 = core.BlockGasLimit
+	baseFee := core.InitialBaseFee
+	gasLimit := core.BlockGasLimit
 	if blk := a.engine.BlockByHeight(height - 1); blk != nil {
 		tipHash = crypto.ToHex(blk.Hash)
 		baseFee = blk.Header.BaseFee

@@ -492,9 +492,10 @@ func (e *Engine) ProcessVote(v *Vote) error {
 	}
 	votesByRound[v.Round][hash][voterHex] = v
 
-	if v.Type == VotePrevote {
+	switch v.Type {
+	case VotePrevote:
 		e.checkPrevoteQuorumLocked(height, v.Round, hash)
-	} else if v.Type == VotePrecommit {
+	case VotePrecommit:
 		e.checkPrecommitQuorumLocked(height, v.Round, hash)
 	}
 	return nil

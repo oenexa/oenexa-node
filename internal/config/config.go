@@ -124,7 +124,7 @@ func (d *duration) UnmarshalText(text []byte) error {
 }
 
 func (d duration) MarshalText() ([]byte, error) {
-	return []byte(d.Duration.String()), nil
+	return []byte(d.String()), nil
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
