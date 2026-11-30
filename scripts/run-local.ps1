@@ -114,18 +114,27 @@ if ($NeedBuild) {
         New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
     }
 
-    Write-Host "      Compiling oenexa-node..." -ForegroundColor Gray
-    go build -trimpath -o $NodeExe ./cmd/node
-    if ($LASTEXITCODE -ne 0) {
-        Write-Error "Failed to build oenexa-node"
-        exit 1
-    }
+    $prevGoWork = $env:GOWORK
+    $prevCgo = $env:CGO_ENABLED
+    $env:GOWORK = "off"
+    $env:CGO_ENABLED = "0"
+    try {
+        Write-Host "      Compiling oenexa-node..." -ForegroundColor Gray
+        go build -mod=readonly -trimpath -ldflags="-s -w -buildid=" -o $NodeExe ./cmd/node
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Failed to build oenexa-node"
+            exit 1
+        }
 
-    Write-Host "      Compiling oenexa-cli..." -ForegroundColor Gray
-    go build -trimpath -o $CliExe ./cmd/oenexa-cli
-    if ($LASTEXITCODE -ne 0) {
-        Write-Error "Failed to build oenexa-cli"
-        exit 1
+        Write-Host "      Compiling oenexa-cli..." -ForegroundColor Gray
+        go build -mod=readonly -trimpath -ldflags="-s -w -buildid=" -o $CliExe ./cmd/oenexa-cli
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Failed to build oenexa-cli"
+            exit 1
+        }
+    } finally {
+        $env:GOWORK = $prevGoWork
+        $env:CGO_ENABLED = $prevCgo
     }
 
     Write-Host "      ✓ Binaries compiled successfully into bin/" -ForegroundColor Green

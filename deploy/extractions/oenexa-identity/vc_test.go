@@ -3,26 +3,24 @@ package identity
 import (
 	"strings"
 	"testing"
-
-	"github.com/oenexa/oenexa/internal/crypto"
 )
 
-// testIssuer returns a wallet used for signing credentials.
-func testWallet(t *testing.T) *crypto.Wallet {
+// testIssuerKey returns a private key used for signing credentials.
+func testIssuerKey(t *testing.T) ([]byte, []byte) {
 	t.Helper()
-	w, err := crypto.NewWallet()
+	pub, priv, err := GenerateIssuerKey()
 	if err != nil {
-		t.Fatalf("NewWallet: %v", err)
+		t.Fatalf("GenerateIssuerKey: %v", err)
 	}
-	return w
+	return pub, priv
 }
 
 // ── IssueKYCCredential ────────────────────────────────────────────────────────
 
 func TestIssueKYCCredential_ReturnsCredential(t *testing.T) {
-	w := testWallet(t)
+	pub, priv := testIssuerKey(t)
 	vc, err := IssueKYCCredential(
-		w.PrivateKey,
+		priv,
 		"did:onxc:issuer1",
 		"did:onxc:subject1",
 		"approved",
@@ -35,11 +33,15 @@ func TestIssueKYCCredential_ReturnsCredential(t *testing.T) {
 	if vc == nil {
 		t.Fatal("expected non-nil VerifiableCredential")
 	}
+	ok, err := VerifyKYCCredential(pub, vc)
+	if err != nil || !ok {
+		t.Fatalf("VerifyKYCCredential: ok=%v err=%v", ok, err)
+	}
 }
 
 func TestIssueKYCCredential_ContextFields(t *testing.T) {
-	w := testWallet(t)
-	vc, err := IssueKYCCredential(w.PrivateKey, "did:onxc:issuer", "did:onxc:subject", "approved", "low", "US")
+	_, priv := testIssuerKey(t)
+	vc, err := IssueKYCCredential(priv, "did:onxc:issuer", "did:onxc:subject", "approved", "low", "US")
 	if err != nil {
 		t.Fatalf("IssueKYCCredential: %v", err)
 	}
@@ -59,8 +61,8 @@ func TestIssueKYCCredential_ContextFields(t *testing.T) {
 }
 
 func TestIssueKYCCredential_TypeFields(t *testing.T) {
-	w := testWallet(t)
-	vc, err := IssueKYCCredential(w.PrivateKey, "did:onxc:issuer", "did:onxc:subject", "approved", "low", "US")
+	_, priv := testIssuerKey(t)
+	vc, err := IssueKYCCredential(priv, "did:onxc:issuer", "did:onxc:subject", "approved", "low", "US")
 	if err != nil {
 		t.Fatalf("IssueKYCCredential: %v", err)
 	}
@@ -84,11 +86,11 @@ func TestIssueKYCCredential_TypeFields(t *testing.T) {
 }
 
 func TestIssueKYCCredential_IssuerAndSubject(t *testing.T) {
-	w := testWallet(t)
+	_, priv := testIssuerKey(t)
 	issuer := "did:onxc:issuer-abc"
 	subject := "did:onxc:subject-xyz"
 
-	vc, err := IssueKYCCredential(w.PrivateKey, issuer, subject, "approved", "low", "SG")
+	vc, err := IssueKYCCredential(priv, issuer, subject, "approved", "low", "SG")
 	if err != nil {
 		t.Fatalf("IssueKYCCredential: %v", err)
 	}
@@ -102,8 +104,8 @@ func TestIssueKYCCredential_IssuerAndSubject(t *testing.T) {
 }
 
 func TestIssueKYCCredential_CredentialSubjectFields(t *testing.T) {
-	w := testWallet(t)
-	vc, err := IssueKYCCredential(w.PrivateKey, "did:onxc:i", "did:onxc:s", "approved", "medium", "JP")
+	_, priv := testIssuerKey(t)
+	vc, err := IssueKYCCredential(priv, "did:onxc:i", "did:onxc:s", "approved", "medium", "JP")
 	if err != nil {
 		t.Fatalf("IssueKYCCredential: %v", err)
 	}
@@ -120,8 +122,8 @@ func TestIssueKYCCredential_CredentialSubjectFields(t *testing.T) {
 }
 
 func TestIssueKYCCredential_HasProof(t *testing.T) {
-	w := testWallet(t)
-	vc, err := IssueKYCCredential(w.PrivateKey, "did:onxc:i", "did:onxc:s", "approved", "low", "UK")
+	_, priv := testIssuerKey(t)
+	vc, err := IssueKYCCredential(priv, "did:onxc:i", "did:onxc:s", "approved", "low", "UK")
 	if err != nil {
 		t.Fatalf("IssueKYCCredential: %v", err)
 	}
@@ -143,8 +145,8 @@ func TestIssueKYCCredential_HasProof(t *testing.T) {
 }
 
 func TestIssueKYCCredential_HasIssuanceDate(t *testing.T) {
-	w := testWallet(t)
-	vc, err := IssueKYCCredential(w.PrivateKey, "did:onxc:i", "did:onxc:s", "approved", "low", "DE")
+	_, priv := testIssuerKey(t)
+	vc, err := IssueKYCCredential(priv, "did:onxc:i", "did:onxc:s", "approved", "low", "DE")
 	if err != nil {
 		t.Fatalf("IssueKYCCredential: %v", err)
 	}
@@ -154,28 +156,26 @@ func TestIssueKYCCredential_HasIssuanceDate(t *testing.T) {
 }
 
 func TestIssueKYCCredential_UniqueIDs(t *testing.T) {
-	w := testWallet(t)
-	vc1, err := IssueKYCCredential(w.PrivateKey, "did:onxc:i", "did:onxc:s", "approved", "low", "FR")
+	_, priv := testIssuerKey(t)
+	vc1, err := IssueKYCCredential(priv, "did:onxc:i", "did:onxc:s", "approved", "low", "FR")
 	if err != nil {
 		t.Fatalf("first IssueKYCCredential: %v", err)
 	}
-	vc2, err := IssueKYCCredential(w.PrivateKey, "did:onxc:i", "did:onxc:s", "approved", "low", "FR")
+	vc2, err := IssueKYCCredential(priv, "did:onxc:i", "did:onxc:s", "approved", "low", "FR")
 	if err != nil {
 		t.Fatalf("second IssueKYCCredential: %v", err)
 	}
-	// IDs are time-based, so two credentials issued sequentially should differ.
-	// We can't guarantee nanosecond differences in tests, so just check the IDs are non-empty.
 	if vc1.ID == "" || vc2.ID == "" {
 		t.Error("Credential IDs must not be empty")
 	}
 }
 
 func TestIssueKYCCredential_DifferentRiskLevels(t *testing.T) {
-	w := testWallet(t)
+	_, priv := testIssuerKey(t)
 	levels := []string{"low", "medium", "high"}
 	for _, lvl := range levels {
 		t.Run(lvl, func(t *testing.T) {
-			vc, err := IssueKYCCredential(w.PrivateKey, "did:onxc:i", "did:onxc:s", "approved", lvl, "US")
+			vc, err := IssueKYCCredential(priv, "did:onxc:i", "did:onxc:s", "approved", lvl, "US")
 			if err != nil {
 				t.Fatalf("IssueKYCCredential(%s): %v", lvl, err)
 			}

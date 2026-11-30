@@ -5,21 +5,19 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/oenexa/oenexa/internal/crypto"
 )
 
 func TestIssueKYCCredential_Extended(t *testing.T) {
-	w, err := crypto.NewWallet()
+	pub, priv, err := GenerateIssuerKey()
 	if err != nil {
-		t.Fatalf("NewWallet: %v", err)
+		t.Fatalf("GenerateIssuerKey: %v", err)
 	}
 
 	issuerDID := "did:onxc:issuer-123"
 	subjectDID := "did:onxc:subject-456"
 
 	vc, err := IssueKYCCredential(
-		w.PrivateKey,
+		priv,
 		issuerDID,
 		subjectDID,
 		"approved",
@@ -33,7 +31,6 @@ func TestIssueKYCCredential_Extended(t *testing.T) {
 		t.Fatal("expected VerifiableCredential, got nil")
 	}
 
-	// Check ProofValue is base64 (non-empty)
 	if vc.Proof == nil {
 		t.Fatal("Proof is nil")
 	}
@@ -41,33 +38,42 @@ func TestIssueKYCCredential_Extended(t *testing.T) {
 		t.Error("Proof.JWS is empty")
 	}
 
-	// Base64 check
-	_, err = base64.StdEncoding.DecodeString(vc.Proof.JWS)
-	if err != nil {
-		t.Errorf("Proof.JWS is not valid base64. error: %v", err)
+	if _, err := base64.StdEncoding.DecodeString(vc.Proof.JWS); err != nil {
+		t.Errorf("Proof.JWS is not valid base64: %v", err)
 	}
 
 	if vc.Proof.VerificationMethod == "" {
 		t.Error("expected verification method")
 	}
 
-	// Test crypto.Sign error
-	badKey := make([]byte, 10) // Invalid key size for ML-DSA-65
-	_, err = identity.IssueKYCCredential(badKey, "did:onxc:issuer", "did:onxc:subj", "VERIFIED", "LOW", "US")
-	if err == nil {
-		t.Error("expected sign error")
+	ok, err := VerifyKYCCredential(pub, vc)
+	if err != nil || !ok {
+		t.Fatalf("VerifyKYCCredential failed: ok=%v err=%v", ok, err)
 	}
 
-	// Test json.Marshal error
-	origMarshal := identity.JsonMarshal
-	identity.JsonMarshal = func(v any) ([]byte, error) {
+	// Tampered credential must fail verification.
+	vc.CredentialSubject["kycStatus"] = "revoked"
+	ok, err = VerifyKYCCredential(pub, vc)
+	if err != nil || ok {
+		t.Fatalf("expected tampered credential to fail verify: ok=%v err=%v", ok, err)
+	}
+
+	// Invalid key size must fail cleanly.
+	badKey := make([]byte, 10)
+	if _, err := IssueKYCCredential(badKey, "did:onxc:issuer", "did:onxc:subj", "VERIFIED", "LOW", "US"); err == nil {
+		t.Error("expected sign error for invalid key size")
+	}
+
+	// Marshal failure must fail cleanly.
+	origMarshal := JsonMarshal
+	JsonMarshal = func(v any) ([]byte, error) {
 		return nil, errors.New("marshal error")
 	}
-	_, err = identity.IssueKYCCredential(w.PrivateKey, "did:onxc:issuer", "did:onxc:subj", "VERIFIED", "LOW", "US")
+	_, err = IssueKYCCredential(priv, "did:onxc:issuer", "did:onxc:subj", "VERIFIED", "LOW", "US")
 	if err == nil {
 		t.Error("expected marshal error")
 	}
-	identity.JsonMarshal = origMarshal
+	JsonMarshal = origMarshal
 
 	if !strings.Contains(vc.Proof.VerificationMethod, issuerDID) {
 		t.Errorf("VerificationMethod %q does not contain issuer %q", vc.Proof.VerificationMethod, issuerDID)
