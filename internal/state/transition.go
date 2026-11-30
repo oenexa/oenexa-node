@@ -242,7 +242,9 @@ func applyDeploy(
 		contract.Balance = newBal
 	}
 	st.SetAccount(contractAddr, contract)
+	st.SetCode(codeHash, tx.Data)
 
+	gasUsed := core.GasDeploy
 	if execVM != nil {
 		ctx := context.Background()
 		if err := execVM.Deploy(ctx, contractAddr, tx.Data); err != nil {
@@ -256,11 +258,15 @@ func applyDeploy(
 			BlockHeight:  0,
 			GasLimit:     tx.GasLimit - core.GasDeploy,
 		}
-		_, _ = execVM.Call(context.WithValue(ctx, vm.ExecCtxKey{}, ec),
+		_, initErr := execVM.Call(context.WithValue(ctx, vm.ExecCtxKey{}, ec),
 			ec, codeHash, "_init")
+		gasUsed += ec.TotalGasUsed()
+		if initErr != nil && !errors.Is(initErr, vm.ErrFunctionNotFound) {
+			return gasUsed, nil, fmt.Errorf("deploy _init reverted: %w", initErr)
+		}
 	}
 
-	return core.GasDeploy, contractAddr[:], nil
+	return gasUsed, contractAddr[:], nil
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -301,6 +307,16 @@ func applyCall(
 		return intrinsic, nil, nil
 	}
 
+	// Lazily load and compile persisted contract WASM bytecode after node restarts.
+	ctx := context.Background()
+	if !execVM.HasModule(contractAcct.CodeHash) {
+		if code := st.GetCode(contractAcct.CodeHash); len(code) > 0 {
+			if err := execVM.Deploy(ctx, tx.To, code); err != nil {
+				return intrinsic, nil, fmt.Errorf("reload contract bytecode: %w", err)
+			}
+		}
+	}
+
 	funcName := "call"
 	var params []uint64
 	if len(tx.Data) >= 1 {
@@ -322,9 +338,9 @@ func applyCall(
 		GasLimit:     gasAvail,
 	}
 
-	ctx := context.WithValue(context.Background(), vm.ExecCtxKey{}, ec)
-	result, err := execVM.Call(ctx, ec, contractAcct.CodeHash, funcName, params...)
-	gasUsed := intrinsic + ec.GasUsed
+	callCtx := context.WithValue(ctx, vm.ExecCtxKey{}, ec)
+	result, err := execVM.Call(callCtx, ec, contractAcct.CodeHash, funcName, params...)
+	gasUsed := intrinsic + ec.TotalGasUsed()
 	if err != nil {
 		return gasUsed, nil, fmt.Errorf("call reverted: %w", err)
 	}

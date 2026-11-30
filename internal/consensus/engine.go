@@ -805,7 +805,10 @@ func (e *Engine) buildBlockWithResults(height uint64) (*core.Block, *state.DB, [
 	baseFee := prev.Header.BaseFee
 	snap := e.state.Snapshot()
 
-	pending := e.pool.Pending(MaxTxPerBlock)
+	var pending []*core.Transaction
+	if e.pool != nil {
+		pending = e.pool.PendingForBlock(snap, baseFee, MaxTxPerBlock)
+	}
 	var included []*core.Transaction
 	var includedResults []*state.TxResult
 	var totalGas, totalBurned, totalTip uint64
@@ -900,7 +903,10 @@ func (e *Engine) commitWithResultsLocked(blk *core.Block, snap *state.DB, result
 		}
 	}
 
-	e.pool.PurgeCommitted(blk.Txs)
+	if e.pool != nil {
+		e.pool.PurgeCommitted(blk.Txs)
+		e.pool.PruneStale(e.state)
+	}
 	e.appendChainLocked(blk)
 
 	reward := core.BlockReward(blk.Header.Height)

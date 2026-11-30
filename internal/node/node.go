@@ -329,6 +329,17 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 			}
 		}
 		n.p2pNode.OnTxReceived = func(pid peer.ID, tx *core.Transaction) error {
+			if n.st != nil && n.engine != nil {
+				var baseFee uint64
+				if h := n.engine.Height(); h > 0 {
+					if tip := n.engine.BlockByHeight(h - 1); tip != nil {
+						baseFee = tip.Header.BaseFee
+					}
+				}
+				if err := mempool.ValidateTxState(tx, n.st, baseFee); err != nil {
+					return err
+				}
+			}
 			return n.pool.Add(tx)
 		}
 		n.p2pNode.OnBlockReceived = func(pid peer.ID, blk *core.Block) error {

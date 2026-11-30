@@ -35,6 +35,7 @@ func (l *levelDBBackend) NewBatch() mpt.Batch {
 var (
 	keyPrefixAccount        = []byte("a:")         // "a:" + addr[32] → 80B encoded account
 	keyPrefixAccountByHash  = []byte("acct:")      // "acct:" + valHash[32] → 80B encoded account
+	keyPrefixCode           = []byte("code:")      // "code:" + codeHash[32] → raw WASM bytecode
 	keyShieldedPool         = []byte("s:pool")     // 8-byte uint64 shielded balance
 	keyShieldedCommitCount  = []byte("s:cm_count") // 4-byte uint32 count
 	keyPrefixShieldedCommit = []byte("s:cm:")      // "s:cm:" + uint32(idx) → 32-byte commitment
@@ -132,9 +133,31 @@ func (s *StateStore) SaveState(st *state.DB) error {
 		val  uint64
 	}
 	var slots []dirtySlot
+	slotsByAddr := make(map[[crypto.AddressSize]byte]map[uint32]uint64)
 	st.ForEachDirtyStorage(func(addr [crypto.AddressSize]byte, slot uint32, val uint64) {
 		slots = append(slots, dirtySlot{addr, slot, val})
+		m, ok := slotsByAddr[addr]
+		if !ok {
+			m = make(map[uint32]uint64)
+			slotsByAddr[addr] = m
+		}
+		m[slot] = val
 	})
+
+	// Fold contract storage root updates deterministically before encoding account hashes.
+	entryMap := make(map[[crypto.AddressSize]byte]*state.Account, len(entries)+len(slotsByAddr))
+	for _, e := range entries {
+		entryMap[e.addr] = e.acc
+	}
+	for addr, addrSlots := range slotsByAddr {
+		acc, ok := entryMap[addr]
+		if !ok {
+			acc = st.GetAccount(addr)
+			entryMap[addr] = acc
+			entries = append(entries, dirtyEntry{addr, acc})
+		}
+		acc.StorageRoot = state.ComputeStorageRoot(acc.StorageRoot, addrSlots)
+	}
 
 	// Update SMT for all dirty accounts and storage slots.
 	for _, e := range entries {
@@ -160,7 +183,7 @@ func (s *StateStore) SaveState(st *state.DB) error {
 		}
 	}
 
-	// Atomically write flat account data + shielded state + schema version with Sync=true.
+	// Atomically write flat account data + contract bytecode + shielded state + schema version with Sync=true.
 	batch := s.db.NewBatch()
 	for _, e := range entries {
 		encoded := encodeAccount(e.acc)
@@ -168,6 +191,12 @@ func (s *StateStore) SaveState(st *state.DB) error {
 		h := mpt.EncodeAccountHash(e.acc.Nonce, e.acc.Balance, e.acc.CodeHash, e.acc.StorageRoot)
 		batch.Put(accountHashKey(h), encoded)
 	}
+	st.ForEachDirtyCode(func(codeHash [crypto.HashSize]byte, code []byte) {
+		k := make([]byte, len(keyPrefixCode)+crypto.HashSize)
+		copy(k, keyPrefixCode)
+		copy(k[len(keyPrefixCode):], codeHash[:])
+		batch.Put(k, code)
+	})
 
 	// Persist shielded pool state, new nullifiers, and new commitment leaves.
 	poolBal, nullifiers, commitments := st.ExportShieldedState()
@@ -205,7 +234,7 @@ func (s *StateStore) SaveState(st *state.DB) error {
 	}
 
 	if st.HasPersistentBackend() {
-		st.ClearDirty()
+		st.MarkCommitted(trie.Root())
 	}
 	return nil
 }

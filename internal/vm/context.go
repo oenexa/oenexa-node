@@ -3,12 +3,16 @@ package vm
 import (
 	"context"
 	"errors"
+	"math/bits"
 
 	"github.com/oenexa/oenexa/internal/crypto"
 )
 
 // ErrOutOfGas is returned when a contract exceeds its gas allowance.
 var ErrOutOfGas = errors.New("out of gas")
+
+// ErrFunctionNotFound indicates an optional entrypoint (such as _init) is not exported.
+var ErrFunctionNotFound = errors.New("exported function not found")
 
 // ExecCtxKey is the context key for ExecutionContext.
 type ExecCtxKey struct{}
@@ -30,18 +34,48 @@ type ExecutionContext struct {
 	BlockHeight  uint64
 	BlockTime    int64
 	GasLimit     uint64
-	GasUsed      uint64
+	GasUsed      uint64 // Host operation gas
+	StepsUsed    uint64 // Deterministic WASM instruction / branch gas
 	ReadOnly     bool
+
+	lastErr error
 }
 
-// UseGas subtracts amount from the remaining gas.
-// Returns ErrOutOfGas if the budget is exceeded.
+// UseGas charges host-call gas safely without uint64 overflow, bounded by GasLimit.
 func (ec *ExecutionContext) UseGas(amount uint64) error {
-	if ec.GasUsed+amount > ec.GasLimit {
+	if ec == nil {
+		return ErrOutOfGas
+	}
+	used, carry := bits.Add64(ec.GasUsed, ec.StepsUsed, 0)
+	if carry != 0 || used > ec.GasLimit || amount > ec.GasLimit-used {
+		ec.lastErr = ErrOutOfGas
 		return ErrOutOfGas
 	}
 	ec.GasUsed += amount
 	return nil
+}
+
+// UseStepGas charges deterministic WASM execution step gas without uint64 overflow.
+func (ec *ExecutionContext) UseStepGas(amount uint64) error {
+	if ec == nil {
+		return ErrOutOfGas
+	}
+	used, carry := bits.Add64(ec.GasUsed, ec.StepsUsed, 0)
+	if carry != 0 || used > ec.GasLimit || amount > ec.GasLimit-used {
+		ec.lastErr = ErrOutOfGas
+		return ErrOutOfGas
+	}
+	ec.StepsUsed += amount
+	return nil
+}
+
+// TotalGasUsed returns the sum of host-call gas and deterministic WASM execution gas.
+func (ec *ExecutionContext) TotalGasUsed() uint64 {
+	total, carry := bits.Add64(ec.GasUsed, ec.StepsUsed, 0)
+	if carry != 0 {
+		return ^uint64(0)
+	}
+	return total
 }
 
 // WithExecCtx returns a new context carrying the given ExecutionContext.
