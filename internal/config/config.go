@@ -64,7 +64,9 @@ type RPCConfig struct {
 	Enabled bool `toml:"enabled"`
 	// ListenAddr is the HTTP bind address, e.g. "127.0.0.1:8545".
 	ListenAddr string `toml:"listen_addr"`
-	// CORSOrigins is a list of allowed CORS origins (empty = all).
+	// AuthToken enables optional HTTP Bearer token authentication for RPC/Rosetta routes.
+	AuthToken string `toml:"auth_token"`
+	// CORSOrigins is a list of allowed CORS origins.
 	CORSOrigins []string `toml:"cors_origins"`
 	// ReadTimeout is the per-request read deadline.
 	ReadTimeout duration `toml:"read_timeout"`
@@ -157,6 +159,7 @@ func Default() *Config {
 		RPC: RPCConfig{
 			Enabled:      true,
 			ListenAddr:   "127.0.0.1:8545",
+			CORSOrigins:  []string{"http://localhost:3000", "http://127.0.0.1:3000"},
 			ReadTimeout:  duration{30 * time.Second},
 			WriteTimeout: duration{30 * time.Second},
 		},

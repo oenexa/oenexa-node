@@ -136,6 +136,7 @@ type TxReceipt struct {
 	GasUsed           string `json:"gasUsed"`
 	EffectiveGasPrice string `json:"effectiveGasPrice"`
 	Status            string `json:"status"`
+	Error             string `json:"error,omitempty"`
 }
 
 // QuantumSecurityReport carries post-quantum cryptography, consensus telemetry, and anti-MEV security status.

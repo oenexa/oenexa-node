@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -30,12 +31,16 @@ type ipBucket struct {
 // Server is the JSON-RPC 2.0 and Rosetta HTTP server.
 type Server struct {
 	api         *API
+	rosetta     *rosetta.Handler
 	http        *http.Server
 	mu          sync.Mutex
 	rateRPS     float64
 	rateBurst   int
 	buckets     map[string]*ipBucket
 	corsOrigins []string
+	authToken   string
+	readyFn     func() bool
+	networkName string
 }
 
 // NewServer creates a JSON-RPC HTTP server that listens on addr.
@@ -50,22 +55,42 @@ func NewServer(addr string, api *API, readTimeout, writeTimeout time.Duration) *
 
 	mux := http.NewServeMux()
 	s := &Server{
-		api:       api,
-		rateRPS:   10_000,
-		rateBurst: 20_000,
-		buckets:   make(map[string]*ipBucket),
+		api:         api,
+		rateRPS:     100,
+		rateBurst:   250,
+		buckets:     make(map[string]*ipBucket),
+		networkName: "mainnet",
 	}
 	mux.HandleFunc("/", s.handleRPC)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
+	mux.HandleFunc("/livez", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("alive"))
+	})
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		fn := s.readyFn
+		s.mu.Unlock()
+		if fn != nil && !fn() {
+			http.Error(w, "not ready", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ready"))
+	})
 	mux.HandleFunc("/api/status", s.handleStatus)
 
 	// Mount Coinbase Rosetta v1.4.14 Data & Construction API endpoints
 	if api != nil {
 		rosettaHandler := rosetta.NewHandler(api.engine, api.st, api.pool, api.peersFn, api.broadcastTxFn)
+		if api.blockStore != nil {
+			rosettaHandler.SetBlockStore(api.blockStore)
+		}
 		rosettaHandler.RegisterRoutes(mux)
+		s.rosetta = rosettaHandler
 	}
 
 	s.http = &http.Server{
@@ -80,14 +105,69 @@ func NewServer(addr string, api *API, readTimeout, writeTimeout time.Duration) *
 	return s
 }
 
+// SetAuthToken configures optional HTTP Bearer token authentication on all non-probe RPC routes.
+func (s *Server) SetAuthToken(token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.authToken = strings.TrimSpace(token)
+}
+
+// SetReadinessFn sets the health check predicate for /readyz.
+func (s *Server) SetReadinessFn(fn func() bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.readyFn = fn
+}
+
+// SetNetworkName configures the network name reported on /api/status and Rosetta /network/list.
+func (s *Server) SetNetworkName(name string) {
+	s.mu.Lock()
+	s.networkName = name
+	r := s.rosetta
+	s.mu.Unlock()
+	if r != nil && name != "" {
+		r.SetNetwork(name)
+	}
+}
+
+func isProbePath(path string) bool {
+	return path == "/healthz" || path == "/livez" || path == "/readyz"
+}
+
+func (s *Server) authorized(r *http.Request) bool {
+	s.mu.Lock()
+	expected := s.authToken
+	s.mu.Unlock()
+	if expected == "" {
+		return true
+	}
+	if r.Method == http.MethodOptions {
+		return true
+	}
+	const prefix = "Bearer "
+	auth := r.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, prefix) {
+		return false
+	}
+	provided := strings.TrimPrefix(auth, prefix)
+	return subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1
+}
+
 func (s *Server) withSecurityAndRateLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		if r.URL.Path != "/healthz" && !s.allowIP(clientIP(r.RemoteAddr)) {
-			http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
-			return
+		if !isProbePath(r.URL.Path) {
+			if !s.authorized(r) {
+				w.Header().Set("WWW-Authenticate", "Bearer")
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			if !s.allowIP(clientIP(r.RemoteAddr)) {
+				http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -103,7 +183,7 @@ func (s *Server) SetRateLimit(rps float64, burst int) {
 	s.buckets = make(map[string]*ipBucket)
 }
 
-// SetCORSAllowedOrigins configures allowed CORS origins (empty slice defaults to "*").
+// SetCORSAllowedOrigins configures allowed CORS origins (empty defaults to "*" only when unauthenticated).
 func (s *Server) SetCORSAllowedOrigins(origins []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -113,8 +193,12 @@ func (s *Server) SetCORSAllowedOrigins(origins []string) {
 func (s *Server) allowOriginHeader(origin string) string {
 	s.mu.Lock()
 	origins := s.corsOrigins
+	authEnabled := s.authToken != ""
 	s.mu.Unlock()
 	if len(origins) == 0 {
+		if authEnabled {
+			return ""
+		}
 		return "*"
 	}
 	for _, allowed := range origins {
@@ -342,9 +426,16 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	s.mu.Lock()
+	netName := s.networkName
+	s.mu.Unlock()
+	if netName == "" {
+		netName = "mainnet"
+	}
+
 	resp := map[string]interface{}{
 		"version":      ver,
-		"network":      "mainnet",
+		"network":      netName,
 		"chain_height": height,
 		"peer_count":   peers,
 		"pending_tx":   pending,

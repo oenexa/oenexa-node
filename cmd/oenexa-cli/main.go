@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/oenexa/oenexa/internal/core"
 	"github.com/oenexa/oenexa/internal/crypto"
+	"github.com/oenexa/oenexa/internal/keystore"
 	"github.com/oenexa/oenexa/internal/rpc"
 )
 
@@ -32,24 +34,24 @@ func main() {
 
 	switch command {
 	case "keygen":
-		handleKeygen()
+		handleKeygen(os.Args[2:])
+	case "recover":
+		handleRecover(os.Args[2:])
 	case "balance":
 		if len(os.Args) < 3 {
-			fmt.Println("Usage: oenexa-cli balance <address> [--rpc <url>]")
+			fmt.Println("Usage: oenexa-cli balance <address> [--rpc <url>] [--rpc-token <tok>]")
 			return
 		}
-		rpcURL := getRPCFlag(os.Args[3:])
-		handleBalance(os.Args[2], rpcURL)
+		rpcURL, token, _, _ := parseCommonFlags(os.Args[3:])
+		handleBalance(os.Args[2], rpcURL, token)
 	case "transfer":
-		if len(os.Args) < 5 {
-			fmt.Println("Usage: oenexa-cli transfer <private_key_hex> <to_address> <amount_in_onxc> [--rpc <url>]")
-			return
+		if err := runTransferCLI(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
 		}
-		rpcURL := getRPCFlag(os.Args[5:])
-		handleTransfer(os.Args[2], os.Args[3], os.Args[4], rpcURL)
 	case "info":
-		rpcURL := getRPCFlag(os.Args[2:])
-		handleInfo(rpcURL)
+		rpcURL, token, _, _ := parseCommonFlags(os.Args[2:])
+		handleInfo(rpcURL, token)
 	default:
 		printUsage()
 	}
@@ -58,25 +60,89 @@ func main() {
 func printUsage() {
 	fmt.Println("OENEXA Post-Quantum Wallet & Node CLI (Native Coin: ONXC)")
 	fmt.Println("Usage:")
-	fmt.Println("  oenexa-cli keygen                                         - Generate a new ML-DSA-65 post-quantum wallet")
-	fmt.Println("  oenexa-cli balance <address> [--rpc <url>]                - Check ONXC balance of an address")
-	fmt.Println("  oenexa-cli transfer <priv_key> <to> <amount> [--rpc url]  - Sign and broadcast a transfer in ONXC")
-	fmt.Println("  oenexa-cli info [--rpc <url>]                             - Query node sync and chain information")
+	fmt.Println("  oenexa-cli keygen [--keystore <path> --password <pw>] [--backup] - Generate an ML-DSA-65 wallet")
+	fmt.Println("  oenexa-cli recover --phrase <key> [--passphrase <p>] [--keystore <path>] - Recover wallet from backup")
+	fmt.Println("  oenexa-cli balance <address> [--rpc <url>] [--rpc-token <tok>]   - Check ONXC balance")
+	fmt.Println("  oenexa-cli transfer [--keystore <path> --to <addr> --amount <onxc>] - Sign via keystore & broadcast")
+	fmt.Println("  oenexa-cli transfer <priv_key_hex> <to> <amount> [--rpc <url>]   - Legacy raw-key transfer")
+	fmt.Println("  oenexa-cli info [--rpc <url>] [--rpc-token <tok>]                - Query node sync and chain status")
 }
 
 func getRPCFlag(args []string) string {
-	fs := flag.NewFlagSet("cli", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	rpcURL := fs.String("rpc", defaultRPCURL, "JSON-RPC endpoint URL")
-	_ = fs.Parse(args)
-	return *rpcURL
+	rpcURL, _, _, _ := parseCommonFlags(args)
+	return rpcURL
 }
 
-func handleKeygen() {
-	wallet, err := crypto.NewWallet()
+func parseCommonFlags(args []string) (rpcURL, rpcToken, ksPath, password string) {
+	fs := flag.NewFlagSet("cli", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	r := fs.String("rpc", defaultRPCURL, "JSON-RPC endpoint URL")
+	tok := fs.String("rpc-token", "", "Bearer auth token (or ONXC_RPC_TOKEN env)")
+	ks := fs.String("keystore", "", "encrypted keystore file path")
+	pw := fs.String("password", "", "keystore password (or ONXC_PASSWORD env)")
+	_ = fs.Parse(args)
+	rpcToken = *tok
+	if rpcToken == "" {
+		rpcToken = os.Getenv("ONXC_RPC_TOKEN")
+	}
+	password = *pw
+	if password == "" {
+		password = os.Getenv("ONXC_PASSWORD")
+	}
+	return *r, rpcToken, *ks, password
+}
+
+func loadWalletFromKeystore(ksPath, password string) (*crypto.Wallet, error) {
+	if strings.TrimSpace(ksPath) == "" {
+		return nil, errors.New("keystore path is required")
+	}
+	if password == "" {
+		return nil, errors.New("keystore password is required (--password or ONXC_PASSWORD)")
+	}
+	return keystore.Decrypt(ksPath, password)
+}
+
+func handleKeygen(args ...[]string) {
+	var extra []string
+	if len(args) > 0 {
+		extra = args[0]
+	}
+	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	ks := fs.String("keystore", "", "save encrypted wallet to keystore file")
+	pw := fs.String("password", "", "keystore password (or ONXC_PASSWORD env)")
+	useBackup := fs.Bool("backup", false, "generate deterministic checksummed backup phrase")
+	passphrase := fs.String("passphrase", "", "optional backup passphrase")
+	_ = fs.Parse(extra)
+
+	var wallet *crypto.Wallet
+	var backup string
+	var err error
+	if *useBackup {
+		backup, wallet, err = crypto.GenerateRecoverableWallet(*passphrase)
+	} else {
+		wallet, err = crypto.NewWallet()
+	}
 	if err != nil {
 		fmt.Printf("Error: Failed to generate wallet: %v\n", err)
 		return
+	}
+	defer wallet.Zeroize()
+
+	if *ks != "" {
+		password := *pw
+		if password == "" {
+			password = os.Getenv("ONXC_PASSWORD")
+		}
+		if password == "" {
+			fmt.Println("Error: --password or ONXC_PASSWORD is required when writing --keystore")
+			return
+		}
+		if err := keystore.Encrypt(*ks, password, wallet); err != nil {
+			fmt.Printf("Error saving keystore: %v\n", err)
+			return
+		}
+		fmt.Printf("Encrypted keystore written to: %s\n", *ks)
 	}
 
 	fmt.Println("================================================================================")
@@ -84,13 +150,56 @@ func handleKeygen() {
 	fmt.Println("================================================================================")
 	fmt.Printf("Address     : %s\n", crypto.AddressToHex(wallet.Address))
 	fmt.Printf("Public Key  : %s\n", hex.EncodeToString(wallet.PublicKey))
-	fmt.Printf("Private Key : %s\n", hex.EncodeToString(wallet.PrivateKey))
+	if *ks == "" {
+		fmt.Printf("Private Key : %s\n", hex.EncodeToString(wallet.PrivateKey))
+	}
+	if backup != "" {
+		fmt.Printf("Backup Key  : %s\n", backup)
+	}
 	fmt.Println("================================================================================")
-	fmt.Println("CRITICAL: Keep your private key confidential. It is required to sign transactions.")
+	fmt.Println("CRITICAL: Keep your private key / keystore password confidential.")
 }
 
-func handleInfo(rpcURL string) {
-	res, err := callRPC(rpcURL, "onxc_chainInfo", nil)
+func handleRecover(args []string) {
+	fs := flag.NewFlagSet("recover", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	phrase := fs.String("phrase", "", "checksummed recovery key")
+	passphrase := fs.String("passphrase", "", "optional backup passphrase")
+	ks := fs.String("keystore", "", "optional keystore path to save recovered wallet")
+	pw := fs.String("password", "", "keystore password (or ONXC_PASSWORD env)")
+	_ = fs.Parse(args)
+
+	if strings.TrimSpace(*phrase) == "" {
+		fmt.Println("Error: --phrase is required")
+		return
+	}
+	w, err := crypto.RecoverWalletFromBackup(*phrase, *passphrase)
+	if err != nil {
+		fmt.Printf("Error: Recovery failed: %v\n", err)
+		return
+	}
+	defer w.Zeroize()
+
+	if *ks != "" {
+		password := *pw
+		if password == "" {
+			password = os.Getenv("ONXC_PASSWORD")
+		}
+		if err := keystore.Encrypt(*ks, password, w); err != nil {
+			fmt.Printf("Error saving keystore: %v\n", err)
+			return
+		}
+		fmt.Printf("Recovered keystore saved to %s\n", *ks)
+	}
+	fmt.Printf("Recovered Address: %s\n", crypto.AddressToHex(w.Address))
+}
+
+func handleInfo(rpcURL string, tokens ...string) {
+	token := os.Getenv("ONXC_RPC_TOKEN")
+	if len(tokens) > 0 && tokens[0] != "" {
+		token = tokens[0]
+	}
+	res, err := callRPCWithAuth(rpcURL, token, "onxc_chainInfo", nil)
 	if err != nil {
 		fmt.Printf("Error querying node: %v\n", err)
 		return
@@ -103,7 +212,7 @@ func handleInfo(rpcURL string) {
 	}
 
 	fmt.Println("=== OENEXA Node Status ===")
-	fmt.Printf("Network     : OENEXA Mainnet (Chain ID %d)\n", info.ChainID)
+	fmt.Printf("Network     : OENEXA (Chain ID %d)\n", info.ChainID)
 	fmt.Printf("Node Version: %s\n", info.Version)
 	fmt.Printf("Chain Height: %d blocks\n", info.Height)
 	fmt.Printf("Tip Hash    : %s\n", info.TipHash)
@@ -112,9 +221,13 @@ func handleInfo(rpcURL string) {
 	fmt.Printf("Ticker      : %s\n", info.Ticker)
 }
 
-func handleBalance(addrStr, rpcURL string) {
+func handleBalance(addrStr, rpcURL string, tokens ...string) {
+	token := os.Getenv("ONXC_RPC_TOKEN")
+	if len(tokens) > 0 && tokens[0] != "" {
+		token = tokens[0]
+	}
 	addrStr = strings.TrimPrefix(addrStr, "0x")
-	res, err := callRPC(rpcURL, "onxc_getBalance", []string{addrStr})
+	res, err := callRPCWithAuth(rpcURL, token, "onxc_getBalance", []string{addrStr})
 	if err != nil {
 		fmt.Printf("Error querying balance: %v\n", err)
 		return
@@ -142,7 +255,106 @@ func handleBalance(addrStr, rpcURL string) {
 	fmt.Printf("Balance : %.9f ONXC (%d nano-ONXC)\n", balONXC, balNano)
 }
 
-func handleTransfer(privKeyHex, toAddrHex, amountStr, rpcURL string) {
+// parseONXCToNano converts an unsigned decimal ONXC string into exact nano-ONXC
+// without IEEE-754 floating-point precision loss (1 ONXC = 1_000_000_000 nano-ONXC).
+func parseONXCToNano(raw string) (uint64, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.HasPrefix(s, "-") || strings.HasPrefix(s, "+") {
+		return 0, fmt.Errorf("invalid ONXC amount %q", raw)
+	}
+	if strings.ContainsAny(s, "eE") {
+		return 0, fmt.Errorf("scientific notation is not permitted in ONXC amounts: %q", raw)
+	}
+
+	parts := strings.Split(s, ".")
+	if len(parts) > 2 {
+		return 0, fmt.Errorf("invalid decimal amount %q", raw)
+	}
+	wholeStr := parts[0]
+	if wholeStr == "" {
+		wholeStr = "0"
+	}
+	for i := 0; i < len(wholeStr); i++ {
+		if wholeStr[i] < '0' || wholeStr[i] > '9' {
+			return 0, fmt.Errorf("invalid digit in amount %q", raw)
+		}
+	}
+	whole, err := strconv.ParseUint(wholeStr, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("amount out of range %q: %w", raw, err)
+	}
+	if whole > math.MaxUint64/core.OneONXC {
+		return 0, fmt.Errorf("amount exceeds uint64 nano-ONXC range: %q", raw)
+	}
+	nano := whole * core.OneONXC
+
+	if len(parts) == 2 {
+		fracStr := parts[1]
+		if len(fracStr) == 0 || len(fracStr) > 9 {
+			return 0, fmt.Errorf("fractional ONXC supports 1..9 decimals, got %q", raw)
+		}
+		for i := 0; i < len(fracStr); i++ {
+			if fracStr[i] < '0' || fracStr[i] > '9' {
+				return 0, fmt.Errorf("invalid fractional digit in %q", raw)
+			}
+		}
+		padded := fracStr + strings.Repeat("0", 9-len(fracStr))
+		frac, err := strconv.ParseUint(padded, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("invalid fractional value in %q: %w", raw, err)
+		}
+		if nano > math.MaxUint64-frac {
+			return 0, fmt.Errorf("amount overflows uint64 nano-ONXC: %q", raw)
+		}
+		nano += frac
+	}
+
+	if nano == 0 {
+		return 0, errors.New("amount must be greater than zero")
+	}
+	return nano, nil
+}
+
+func runTransferCLI(args []string) error {
+	fs := flag.NewFlagSet("transfer", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	ks := fs.String("keystore", "", "encrypted keystore path")
+	pw := fs.String("password", "", "keystore password (or ONXC_PASSWORD env)")
+	to := fs.String("to", "", "recipient address")
+	amt := fs.String("amount", "", "transfer amount in ONXC")
+	rpcURL := fs.String("rpc", defaultRPCURL, "JSON-RPC endpoint")
+	tok := fs.String("rpc-token", "", "Bearer auth token (or ONXC_RPC_TOKEN env)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	token := *tok
+	if token == "" {
+		token = os.Getenv("ONXC_RPC_TOKEN")
+	}
+
+	if *ks != "" {
+		password := *pw
+		if password == "" {
+			password = os.Getenv("ONXC_PASSWORD")
+		}
+		wallet, err := loadWalletFromKeystore(*ks, password)
+		if err != nil {
+			return err
+		}
+		defer wallet.Zeroize()
+		return transferWithWallet(wallet, *to, *amt, *rpcURL, token)
+	}
+
+	if len(args) < 3 {
+		return errors.New("usage: oenexa-cli transfer --keystore <path> --to <addr> --amount <onxc> [--rpc <url>]")
+	}
+	fmt.Fprintln(os.Stderr, "WARNING: passing raw private keys on argv exposes secrets in process listings; prefer --keystore")
+	rURL, rTok, _, _ := parseCommonFlags(args[3:])
+	handleTransfer(args[0], args[1], args[2], rURL, rTok)
+	return nil
+}
+
+func handleTransfer(privKeyHex, toAddrHex, amountStr, rpcURL string, tokens ...string) {
 	privKeyHex = strings.TrimPrefix(privKeyHex, "0x")
 	privKey, err := hex.DecodeString(privKeyHex)
 	if len(privKey) > 0 {
@@ -160,29 +372,29 @@ func handleTransfer(privKeyHex, toAddrHex, amountStr, rpcURL string) {
 	}
 	defer wallet.Zeroize()
 
+	token := os.Getenv("ONXC_RPC_TOKEN")
+	if len(tokens) > 0 && tokens[0] != "" {
+		token = tokens[0]
+	}
+	if err := transferWithWallet(wallet, toAddrHex, amountStr, rpcURL, token); err != nil {
+		fmt.Printf("Error: %v\n", err)
+	}
+}
+
+func transferWithWallet(wallet *crypto.Wallet, toAddrHex, amountStr, rpcURL, rpcToken string) error {
 	toAddr, err := crypto.HexToAddress(toAddrHex)
 	if err != nil {
-		fmt.Printf("Error: Invalid recipient address: %v\n", err)
-		return
+		return fmt.Errorf("invalid recipient address: %w", err)
 	}
 
-	amountONXC, err := strconv.ParseFloat(amountStr, 64)
-	if err != nil || math.IsNaN(amountONXC) || math.IsInf(amountONXC, 0) || amountONXC <= 0 {
-		fmt.Printf("Error: Invalid transfer amount: %s\n", amountStr)
-		return
-	}
-	scaled := amountONXC * float64(core.OneONXC)
-	if scaled >= float64(math.MaxUint64) || scaled < 1 {
-		fmt.Printf("Error: Transfer amount out of range: %s\n", amountStr)
-		return
-	}
-	amountNano := uint64(scaled)
-
-	// 1. Fetch current account nonce from node
-	nonceRes, err := callRPC(rpcURL, "onxc_getTransactionCount", []string{crypto.AddressToHex(wallet.Address)})
+	amountNano, err := parseONXCToNano(amountStr)
 	if err != nil {
-		fmt.Printf("Error querying account nonce: %v\n", err)
-		return
+		return err
+	}
+
+	nonceRes, err := callRPCWithAuth(rpcURL, rpcToken, "onxc_getTransactionCount", []string{crypto.AddressToHex(wallet.Address)})
+	if err != nil {
+		return fmt.Errorf("query account nonce: %w", err)
 	}
 	var nonceData map[string]interface{}
 	_ = json.Unmarshal(nonceRes, &nonceData)
@@ -196,8 +408,7 @@ func handleTransfer(privKeyHex, toAddrHex, amountStr, rpcURL string) {
 		}
 	}
 
-	// 2. Fetch current gas price / base fee from node
-	gasRes, err := callRPC(rpcURL, "onxc_gasPrice", nil)
+	gasRes, err := callRPCWithAuth(rpcURL, rpcToken, "onxc_gasPrice", nil)
 	gasPrice := uint64(core.MinGasPrice + 10)
 	if err == nil {
 		var gasData map[string]interface{}
@@ -211,30 +422,24 @@ func handleTransfer(privKeyHex, toAddrHex, amountStr, rpcURL string) {
 				bf = n
 			}
 			if bf >= core.MinGasPrice {
-				gasPrice = bf + 5 // base fee + priority tip
+				gasPrice = bf + 5
 			}
 		}
 	}
 
-	// 3. Construct and sign transaction
 	tx := core.NewTransfer(wallet.Address, toAddr, wallet.PublicKey, nonce, amountNano, gasPrice)
 	if err := tx.Sign(wallet.PrivateKey); err != nil {
-		fmt.Printf("Error signing transaction with ML-DSA-65: %v\n", err)
-		return
+		return fmt.Errorf("sign transaction with ML-DSA-65: %w", err)
 	}
 
-	// 4. Gob encode transaction
 	encoded, err := rpc.GobEncodeTx(tx)
 	if err != nil {
-		fmt.Printf("Error encoding transaction: %v\n", err)
-		return
+		return fmt.Errorf("encode transaction: %w", err)
 	}
 
-	// 5. Submit via onxc_sendRawTransaction
-	sendRes, err := callRPC(rpcURL, "onxc_sendRawTransaction", []string{hex.EncodeToString(encoded)})
+	sendRes, err := callRPCWithAuth(rpcURL, rpcToken, "onxc_sendRawTransaction", []string{hex.EncodeToString(encoded)})
 	if err != nil {
-		fmt.Printf("Transaction rejected by network: %v\n", err)
-		return
+		return fmt.Errorf("transaction rejected by network: %w", err)
 	}
 
 	var sendData map[string]string
@@ -246,14 +451,19 @@ func handleTransfer(privKeyHex, toAddrHex, amountStr, rpcURL string) {
 	fmt.Printf("Transaction Hash: %s\n", sendData["tx_hash"])
 	fmt.Printf("From            : %s\n", crypto.AddressToHex(wallet.Address))
 	fmt.Printf("To              : %s\n", crypto.AddressToHex(toAddr))
-	fmt.Printf("Amount          : %.9f ONXC (%d nano-ONXC)\n", amountONXC, amountNano)
+	fmt.Printf("Amount          : %s ONXC (%d nano-ONXC)\n", amountStr, amountNano)
 	fmt.Printf("Nonce           : %d\n", nonce)
 	fmt.Printf("Gas Price       : %d nano-ONXC/gas\n", gasPrice)
 	fmt.Println("================================================================================")
 	fmt.Println("Transaction is now in the mempool and gossiping across P2P validator mesh.")
+	return nil
 }
 
 func callRPC(rawURL, method string, params interface{}) (json.RawMessage, error) {
+	return callRPCWithAuth(rawURL, os.Getenv("ONXC_RPC_TOKEN"), method, params)
+}
+
+func callRPCWithAuth(rawURL, authToken, method string, params interface{}) (json.RawMessage, error) {
 	u, err := url.ParseRequestURI(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("invalid RPC URL %q", rawURL)
@@ -265,13 +475,30 @@ func callRPC(rawURL, method string, params interface{}) (json.RawMessage, error)
 		"params":  params,
 	})
 
+	req, err := http.NewRequest(http.MethodPost, u.String(), bytes.NewReader(reqBody))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if authToken != "" {
+		req.Header.Set("Authorization", "Bearer "+authToken)
+	}
+
 	client := &http.Client{Timeout: 15 * time.Second}
 	// #nosec G107 -- CLI operator-specified RPC URL validated for http/https scheme
-	resp, err := client.Post(u.String(), "application/json", bytes.NewReader(reqBody))
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("node unreachable at %s: %w", rawURL, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+
+	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read response: %w", err)
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("HTTP %d from %s: %s", resp.StatusCode, rawURL, strings.TrimSpace(string(rawResp)))
+	}
 
 	var r struct {
 		Result json.RawMessage `json:"result"`
@@ -281,7 +508,7 @@ func callRPC(rawURL, method string, params interface{}) (json.RawMessage, error)
 		} `json:"error"`
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+	if err := json.Unmarshal(rawResp, &r); err != nil {
 		return nil, fmt.Errorf("invalid response from node: %w", err)
 	}
 

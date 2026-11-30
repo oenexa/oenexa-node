@@ -314,8 +314,8 @@ func TestRPC_QuantumSecurityReport(t *testing.T) {
 	ts, _ := buildTestHandler(t)
 	res := rpcCall(t, ts, "onxc_getQuantumSecurityReport", []interface{}{})
 
-	if res["quantum_security_level"] == nil || !strings.Contains(res["quantum_security_level"].(string), "NIST-Level-5") {
-		t.Fatalf("expected NIST-Level-5 quantum security level, got %v", res["quantum_security_level"])
+	if res["quantum_security_level"] == nil || !strings.Contains(res["quantum_security_level"].(string), "ML-DSA-65") {
+		t.Fatalf("expected ML-DSA-65 NIST-Category-3 quantum security level, got %v", res["quantum_security_level"])
 	}
 	if res["validator_consensus_state"] != "HEALTHY_BFT_POS" {
 		t.Fatalf("expected HEALTHY_BFT_POS consensus state, got %v", res["validator_consensus_state"])

@@ -731,6 +731,9 @@ func (e *Engine) AdvanceRound() uint32 {
 
 // Round returns the current BFT round number.
 func (e *Engine) Round() uint32 {
+	if e == nil {
+		return 0
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.round
@@ -982,11 +985,26 @@ func (e *Engine) ValidatorAddr() [crypto.AddressSize]byte {
 	return e.validatorAddr
 }
 
+// ValidatorCount returns the count of active validators in the validator set.
+func (e *Engine) ValidatorCount() int {
+	if e == nil || e.validatorSet == nil {
+		return 0
+	}
+	return len(e.validatorSet.validators)
+}
+
 // BuildBlock assembles a new block on a state snapshot. Exported for tests and tooling.
 func (e *Engine) BuildBlock(height uint64) (*core.Block, *state.DB, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.buildBlock(height)
+}
+
+// BuildBlockWithResults assembles a block on a state snapshot and returns execution receipts/results.
+func (e *Engine) BuildBlockWithResults(height uint64) (*core.Block, *state.DB, []*state.TxResult, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.buildBlockWithResults(height)
 }
 
 // Commit finalizes a block: applies state, purges mempool, appends to chain. Exported for tests and tooling.

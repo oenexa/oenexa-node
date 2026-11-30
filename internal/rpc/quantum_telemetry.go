@@ -9,28 +9,38 @@ import (
 )
 
 // getQuantumSecurityReport handles onxc_getQuantumSecurityReport and onxc_getConsensusStatus.
-// It exposes verified post-quantum cryptographic health, consensus status, and anti-MEV telemetry.
+// It exposes verified post-quantum cryptographic parameters, consensus status, and anti-MEV telemetry.
 func (a *API) getQuantumSecurityReport(req *Request) *Response {
 	height := a.engine.Height()
 	var valAddr string
+	activeVals := 1
 	if a.engine != nil {
 		valAddr = crypto.AddressToHex(a.engine.ValidatorAddr())
+		if vc := a.engine.ValidatorCount(); vc > 0 {
+			activeVals = vc
+		}
 	}
 
+	netLabel := a.networkName
+	if netLabel == "" {
+		netLabel = "mainnet"
+	}
+	shieldedActive := a.st != nil && a.st.ShieldedVerifier() != nil
+
 	report := &QuantumSecurityReport{
-		Network:                 fmt.Sprintf("oenexa-mainnet-%d", core.ChainID),
+		Network:                 fmt.Sprintf("oenexa-%s-%d", netLabel, core.ChainID),
 		ChainID:                 core.ChainID,
 		Height:                  height,
-		QuantumSecurityLevel:    "NIST-Level-5 (ML-DSA-65 / Dilithium-5 & Falcon-512)",
-		SupportedAlgorithms:     []string{"CRYSTALS-Dilithium-5", "Falcon-512", "SPHINCS+", "SHA3-256"},
+		QuantumSecurityLevel:    "NIST-Category-3 (FIPS 204 ML-DSA-65, FIPS 203 ML-KEM-768, SHA-3-256)",
+		SupportedAlgorithms:     []string{"ML-DSA-65", "ML-KEM-768", "SHA3-256", "AES-256-GCM"},
 		ValidatorConsensusState: "HEALTHY_BFT_POS",
-		ActiveValidators:        1,
+		ActiveValidators:        activeVals,
 		ValidatorAddress:        valAddr,
 		MempoolSize:             a.pool.Len(),
 		MempoolCapacity:         mempool.DefaultMaxSize,
 		AntiMevProtection:       true,
 		DynamicFeeEviction:      true,
-		ShieldedPoolActive:      true,
+		ShieldedPoolActive:      shieldedActive,
 	}
 
 	return okResponse(req.ID, report)

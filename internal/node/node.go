@@ -409,6 +409,12 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 			peersFn = n.p2pNode.PeerCount
 		}
 		api := rpc.NewAPI(n.engine, n.st, n.pool, n.execVM, peersFn, upgrade.Current().String())
+		api.SetBlockStore(n.blockStore)
+		netName := "mainnet"
+		if cfg.Chain.NetworkID == 2 {
+			netName = "testnet"
+		}
+		api.SetNetworkName(netName)
 		if n.p2pNode != nil {
 			api.SetBroadcastTx(func(tx *core.Transaction) {
 				_ = n.p2pNode.BroadcastTx(context.Background(), tx)
@@ -419,7 +425,18 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 			cfg.RPC.ReadTimeout.Duration,
 			cfg.RPC.WriteTimeout.Duration,
 		)
-		n.rpcServer.SetCORSAllowedOrigins(cfg.RPC.CORSOrigins)
+		n.rpcServer.SetNetworkName(netName)
+		if cfg.RPC.AuthToken != "" {
+			n.rpcServer.SetAuthToken(cfg.RPC.AuthToken)
+		}
+		n.rpcServer.SetReadinessFn(func() bool {
+			return n.engine != nil && n.engine.Height() > 0 && n.blockDB != nil && n.stateDB != nil
+		})
+		corsOrigins := cfg.RPC.CORSOrigins
+		if len(corsOrigins) == 0 {
+			corsOrigins = []string{"http://localhost:3000", "http://127.0.0.1:3000"}
+		}
+		n.rpcServer.SetCORSAllowedOrigins(corsOrigins)
 	}
 
 	return n, nil
