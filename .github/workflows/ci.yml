@@ -50,7 +50,9 @@ jobs:
 
       - name: Check for Tracked Secrets and Unpinned Artifacts
         run: |
-          if git ls-files | grep -E '(^|/)\.env($|\.)|\.pem$|\.key$'; then
+          # Template env files are safe to track; real .env files and key material are not.
+          if git ls-files | grep -E '(^|/)\.env($|\.)|\.pem$|\.key$' \
+            | grep -vE '(^|/)\.env\.(example|sample|template|dist)$'; then
             echo "ERROR: secret or key file tracked in repository"
             exit 1
           fi
