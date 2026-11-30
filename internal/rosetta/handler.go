@@ -363,7 +363,7 @@ func (h *Handler) handleBlock(w http.ResponseWriter, r *http.Request) {
 			h.writeError(w, ErrInvalidPayload)
 			return
 		}
-		hIdx := uint64(*req.BlockIdentifier.Index)
+		hIdx := uint64(*req.BlockIdentifier.Index) // #nosec G115 -- non-negative check above
 		targetBlock = h.engine.BlockByHeight(hIdx)
 		if targetBlock == nil && h.blockStore != nil {
 			if stored, err := h.blockStore.GetBlockByHeight(hIdx); err == nil {
@@ -432,7 +432,7 @@ func (h *Handler) handleBlockTransaction(w http.ResponseWriter, r *http.Request)
 		h.writeError(w, ErrInvalidPayload)
 		return
 	}
-	bIdx := uint64(req.BlockIdentifier.Index)
+	bIdx := uint64(req.BlockIdentifier.Index) // #nosec G115 -- non-negative check above
 	targetBlock := h.engine.BlockByHeight(bIdx)
 	if targetBlock == nil && h.blockStore != nil {
 		if stored, err := h.blockStore.GetBlockByHeight(bIdx); err == nil {
