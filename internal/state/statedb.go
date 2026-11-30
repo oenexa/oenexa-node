@@ -39,10 +39,16 @@ import (
 	"math"
 	"sync"
 
+	"github.com/oenexa/oenexa/internal/core"
 	"github.com/oenexa/oenexa/internal/crypto"
 	"github.com/oenexa/oenexa/internal/mpt"
 	"github.com/oenexa/oenexa/internal/shielded"
 )
+
+// ShieldedProofVerifier validates zero-knowledge / spend proofs for shielded pool transactions.
+// When nil (production default until an audited ZK prover/verifier is activated), shielded
+// pool deposits and withdrawals fail closed.
+type ShieldedProofVerifier func(st *DB, tx *core.Transaction) error
 
 // ─────────────────────────────────────────────────────────────────────────────
 // DB
@@ -74,6 +80,23 @@ type DB struct {
 
 	// commitmentTree accumulates shielded note commitments.
 	commitmentTree *shielded.NoteCommitmentTree
+
+	// shieldedVerifier gates TxShield/TxUnshield/TxShieldedTransfer (nil => disabled / fail-closed).
+	shieldedVerifier ShieldedProofVerifier
+}
+
+// SetShieldedVerifier attaches or clears the shielded proof verification hook.
+func (s *DB) SetShieldedVerifier(v ShieldedProofVerifier) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.shieldedVerifier = v
+}
+
+// ShieldedVerifier returns the active shielded proof verification hook (nil if disabled).
+func (s *DB) ShieldedVerifier() ShieldedProofVerifier {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.shieldedVerifier
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -279,6 +302,116 @@ func (s *DB) CommitRoot() [crypto.HashSize]byte {
 	return transparentRoot
 }
 
+// readOnlyOverlayBackend wraps a persistent mpt.Backend so reads fall through
+// while all Put and Batch.Write operations stay strictly in memory.
+type readOnlyOverlayBackend struct {
+	mu   sync.RWMutex
+	base mpt.Backend
+	mem  map[string][]byte
+}
+
+func newReadOnlyOverlayBackend(base mpt.Backend) *readOnlyOverlayBackend {
+	return &readOnlyOverlayBackend{
+		base: base,
+		mem:  make(map[string][]byte),
+	}
+}
+
+func (o *readOnlyOverlayBackend) Put(key, value []byte) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	cp := make([]byte, len(value))
+	copy(cp, value)
+	o.mem[string(key)] = cp
+	return nil
+}
+
+func (o *readOnlyOverlayBackend) Get(key []byte) ([]byte, error) {
+	o.mu.RLock()
+	if v, ok := o.mem[string(key)]; ok {
+		cp := make([]byte, len(v))
+		copy(cp, v)
+		o.mu.RUnlock()
+		return cp, nil
+	}
+	base := o.base
+	o.mu.RUnlock()
+	if base != nil {
+		return base.Get(key)
+	}
+	return nil, nil
+}
+
+func (o *readOnlyOverlayBackend) NewBatch() mpt.Batch {
+	return &overlayBatch{overlay: o, puts: make(map[string][]byte)}
+}
+
+type overlayBatch struct {
+	overlay *readOnlyOverlayBackend
+	puts    map[string][]byte
+	deletes []string
+}
+
+func (b *overlayBatch) Put(key, value []byte) {
+	cp := make([]byte, len(value))
+	copy(cp, value)
+	b.puts[string(key)] = cp
+}
+
+func (b *overlayBatch) Delete(key []byte) {
+	b.deletes = append(b.deletes, string(key))
+}
+
+func (b *overlayBatch) Write() error {
+	b.overlay.mu.Lock()
+	defer b.overlay.mu.Unlock()
+	for k, v := range b.puts {
+		b.overlay.mem[k] = v
+	}
+	for _, k := range b.deletes {
+		delete(b.overlay.mem, k)
+	}
+	return nil
+}
+
+// PreviewRoot computes the cryptographic state root deterministically using a
+// read-only in-memory overlay without writing to the underlying disk backend
+// or clearing dirty write buffers. Safe for speculative block/proposal validation.
+func (s *DB) PreviewRoot() [crypto.HashSize]byte {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	overlay := newReadOnlyOverlayBackend(s.trie.BackendRef())
+	ephemeral := mpt.NewWithRoot(overlay, s.trie.Root())
+
+	for addr, acc := range s.dirty {
+		valHash := mpt.EncodeAccountHash(acc.Nonce, acc.Balance, acc.CodeHash, acc.StorageRoot)
+		_ = ephemeral.Update(addr, valHash)
+	}
+	for addr, slots := range s.dirtyStorage {
+		for slot, val := range slots {
+			slotBytes := make([]byte, 4)
+			binary.BigEndian.PutUint32(slotBytes, slot)
+			storageKey := crypto.HashMany(addr[:], slotBytes)
+			var valHash [32]byte
+			binary.BigEndian.PutUint64(valHash[24:], val)
+			_ = ephemeral.Update(storageKey, valHash)
+		}
+	}
+	_ = ephemeral.Commit()
+
+	transparentRoot := ephemeral.Root()
+	if s.shieldedPool > 0 || s.commitmentTree.LeafCount() > 0 {
+		var buf [crypto.HashSize + 8 + crypto.HashSize]byte
+		copy(buf[:], transparentRoot[:])
+		binary.BigEndian.PutUint64(buf[crypto.HashSize:], s.shieldedPool)
+		shieldedRoot := s.commitmentTree.Root()
+		copy(buf[crypto.HashSize+8:], shieldedRoot[:])
+		return crypto.Hash256(buf[:])
+	}
+	return transparentRoot
+}
+
 // CommitAndFlush commits the state root and returns it. This low-level method
 // is used by storage.StateStore.SaveState to trigger the full flush cycle.
 func (s *DB) CommitAndFlush() ([crypto.HashSize]byte, error) {
@@ -418,12 +551,13 @@ func (s *DB) Snapshot() *DB {
 	defer s.mu.RUnlock()
 
 	snap := &DB{
-		trie:           mpt.NewWithRoot(s.trie.BackendRef(), s.trie.Root()),
-		dirty:          make(map[[crypto.AddressSize]byte]*Account, len(s.dirty)),
-		dirtyStorage:   make(map[[crypto.AddressSize]byte]map[uint32]uint64, len(s.dirtyStorage)),
-		shieldedPool:   s.shieldedPool,
-		nullifiers:     make(map[[32]byte]bool, len(s.nullifiers)),
-		commitmentTree: s.commitmentTree.Clone(),
+		trie:             mpt.NewWithRoot(s.trie.BackendRef(), s.trie.Root()),
+		dirty:            make(map[[crypto.AddressSize]byte]*Account, len(s.dirty)),
+		dirtyStorage:     make(map[[crypto.AddressSize]byte]map[uint32]uint64, len(s.dirtyStorage)),
+		shieldedPool:     s.shieldedPool,
+		nullifiers:       make(map[[32]byte]bool, len(s.nullifiers)),
+		commitmentTree:   s.commitmentTree.Clone(),
+		shieldedVerifier: s.shieldedVerifier,
 	}
 	for k, v := range s.dirty {
 		snap.dirty[k] = v.Clone()
@@ -478,6 +612,9 @@ func (s *DB) Apply(snap *DB) {
 		s.nullifiers[k] = true
 	}
 	s.commitmentTree = snap.commitmentTree.Clone()
+	if snap.shieldedVerifier != nil {
+		s.shieldedVerifier = snap.shieldedVerifier
+	}
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

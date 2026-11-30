@@ -49,6 +49,7 @@ func TestRealScenario_FullBlockchainLifecycle(t *testing.T) {
 
 	// ── 2. Genesis State Setup ─────────────────────────────────────────────
 	st := state.NewStateDB()
+	st.SetShieldedVerifier(func(_ *state.DB, _ *core.Transaction) error { return nil })
 	initialAliceBal := 5_000 * core.OneONXC
 	st.SetAccount(aliceWallet.Address, &state.Account{
 		Balance: initialAliceBal,
@@ -397,6 +398,7 @@ func TestRealScenario_UnshieldAndDoubleSpendPrevention(t *testing.T) {
 	}
 
 	st := state.NewStateDB()
+	st.SetShieldedVerifier(func(_ *state.DB, _ *core.Transaction) error { return nil })
 	st.SetAccount(userWallet.Address, &state.Account{
 		Balance: 1_000 * core.OneONXC,
 		Nonce:   0,

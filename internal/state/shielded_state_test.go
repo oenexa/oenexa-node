@@ -119,6 +119,7 @@ func TestStateDB_ShieldedMethods(t *testing.T) {
 
 func TestTransition_Shield_Operations(t *testing.T) {
 	st := NewStateDB()
+	st.SetShieldedVerifier(func(_ *DB, _ *core.Transaction) error { return nil })
 	senderAddr := makeAddr(60)
 	st.SetAccount(senderAddr, &Account{Balance: 200_000, Nonce: 0})
 
@@ -186,6 +187,7 @@ func TestTransition_Shield_Operations(t *testing.T) {
 
 func TestTransition_Unshield_Operations(t *testing.T) {
 	st := NewStateDB()
+	st.SetShieldedVerifier(func(_ *DB, _ *core.Transaction) error { return nil })
 	recipientAddr := makeAddr(70)
 	senderGasAddr := makeAddr(71)
 	st.SetAccount(senderGasAddr, &Account{Balance: 200_000, Nonce: 0})
@@ -261,6 +263,7 @@ func TestTransition_Unshield_Operations(t *testing.T) {
 
 func TestTransition_ShieldedTransfer_Operations(t *testing.T) {
 	st := NewStateDB()
+	st.SetShieldedVerifier(func(_ *DB, _ *core.Transaction) error { return nil })
 	senderGasAddr := makeAddr(80)
 	st.SetAccount(senderGasAddr, &Account{Balance: 200_000, Nonce: 0})
 
@@ -346,6 +349,7 @@ func TestTransition_IntrinsicGas_Shielded(t *testing.T) {
 
 func TestApplyBlock_ShieldedTransactions(t *testing.T) {
 	st := NewStateDB()
+	st.SetShieldedVerifier(func(_ *DB, _ *core.Transaction) error { return nil })
 	validatorAddr := makeAddr(90)
 	senderAddr := makeAddr(91)
 	recipientAddr := makeAddr(92)
