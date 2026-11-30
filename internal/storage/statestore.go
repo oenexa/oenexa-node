@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"math"
+	"sort"
 
 	"github.com/oenexa/oenexa/internal/crypto"
 	"github.com/oenexa/oenexa/internal/mpt"
@@ -12,39 +14,33 @@ import (
 	"github.com/syndtr/goleveldb/leveldb"
 )
 
-// ─────────────────────────────────────────────────────────────────────────────
 // levelDBBatch wraps *leveldb.Batch to satisfy mpt.Batch.
-// ─────────────────────────────────────────────────────────────────────────────
-
 type levelDBBatch struct {
 	db  *leveldb.DB
 	bat *leveldb.Batch
 }
 
 func (b *levelDBBatch) Put(key, value []byte) { b.bat.Put(key, value) }
-func (b *levelDBBatch) Write() error          { return b.db.Write(b.bat, nil) }
+func (b *levelDBBatch) Write() error          { return b.db.Write(b.bat, syncWrite) }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // levelDBBackend wraps *DB to satisfy mpt.Backend.
-// ─────────────────────────────────────────────────────────────────────────────
-
 type levelDBBackend struct{ db *DB }
 
-func (l *levelDBBackend) Put(key, value []byte) error    { return l.db.Put(key, value) }
+func (l *levelDBBackend) Put(key, value []byte) error    { return l.db.PutSync(key, value) }
 func (l *levelDBBackend) Get(key []byte) ([]byte, error) { return l.db.Get(key) }
 func (l *levelDBBackend) NewBatch() mpt.Batch {
 	return &levelDBBatch{db: l.db.db, bat: new(leveldb.Batch)}
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Key layout
-// ─────────────────────────────────────────────────────────────────────────────
+var (
+	keyPrefixAccount        = []byte("a:")         // "a:" + addr[32] → 80B encoded account
+	keyPrefixAccountByHash  = []byte("acct:")      // "acct:" + valHash[32] → 80B encoded account
+	keyShieldedPool         = []byte("s:pool")     // 8-byte uint64 shielded balance
+	keyShieldedCommitCount  = []byte("s:cm_count") // 4-byte uint32 count
+	keyPrefixShieldedCommit = []byte("s:cm:")      // "s:cm:" + uint32(idx) → 32-byte commitment
+	keyPrefixNullifier      = []byte("s:nf:")      // "s:nf:" + 32-byte nullifier → []byte{1}
+)
 
-// keyPrefixAccount is the flat account store prefix: "a:" + address[32] → encoded account.
-// This is separate from the SMT node prefix "t:" used by the mpt package.
-var keyPrefixAccount = []byte("a:")
-
-// accountKey builds the flat account store key for the given address.
 func accountKey(addr [crypto.AddressSize]byte) []byte {
 	key := make([]byte, len(keyPrefixAccount)+crypto.AddressSize)
 	copy(key, keyPrefixAccount)
@@ -52,13 +48,30 @@ func accountKey(addr [crypto.AddressSize]byte) []byte {
 	return key
 }
 
-// encodeAccount serialises an Account into a compact 80-byte fixed-size record:
-//
-//	nonce[8] + balance[8] + codeHash[32] + storageRoot[32] = 80 bytes
-//
-// Using a fixed-size binary format is faster than gob and avoids reflection.
+func accountHashKey(valHash [crypto.HashSize]byte) []byte {
+	key := make([]byte, len(keyPrefixAccountByHash)+crypto.HashSize)
+	copy(key, keyPrefixAccountByHash)
+	copy(key[len(keyPrefixAccountByHash):], valHash[:])
+	return key
+}
+
+func shieldedCommitKey(idx uint32) []byte {
+	key := make([]byte, len(keyPrefixShieldedCommit)+4)
+	copy(key, keyPrefixShieldedCommit)
+	binary.BigEndian.PutUint32(key[len(keyPrefixShieldedCommit):], idx)
+	return key
+}
+
+func nullifierKey(nf [32]byte) []byte {
+	key := make([]byte, len(keyPrefixNullifier)+32)
+	copy(key, keyPrefixNullifier)
+	copy(key[len(keyPrefixNullifier):], nf[:])
+	return key
+}
+
+// encodeAccount serialises an Account into a compact 80-byte fixed-size record.
 func encodeAccount(acc *state.Account) []byte {
-	buf := make([]byte, 8+8+32+32)
+	buf := make([]byte, 80)
 	binary.BigEndian.PutUint64(buf[0:], acc.Nonce)
 	binary.BigEndian.PutUint64(buf[8:], acc.Balance)
 	copy(buf[16:], acc.CodeHash[:])
@@ -79,54 +92,31 @@ func decodeAccount(data []byte) (*state.Account, error) {
 	return &acc, nil
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// StateStore
-// ─────────────────────────────────────────────────────────────────────────────
-
-// StateStore persists and loads the world-state using a dual-store design:
-//
-// 1. Sparse Merkle Trie (SMT) — "t:" prefix keys, managed by the mpt package.
-//    Stores addr → Hash(account). Used for:
-//      - Computing the cryptographic state root (block header field).
-//      - Generating Merkle inclusion proofs for light clients.
-//    This is O(dirty × log N) per block commit.
-//
-// 2. Flat account store — "a:" prefix keys.
-//    Stores addr → encoded(account). Used for:
-//      - Fast O(1) account reads on node startup without replaying history.
-//      - Rebuilding the StateDB's dirty map after a restart.
-//
-// Both stores are written together in a single atomic operation via SaveState.
-// LoadState reads the flat store to hydrate the StateDB, then attaches the SMT
-// for future proof generation.
+// StateStore persists and loads account state, SMT trie nodes, and shielded pool data atomically.
 type StateStore struct{ db *DB }
 
 // NewStateStore wraps db in a StateStore.
 func NewStateStore(db *DB) *StateStore { return &StateStore{db: db} }
 
-// SaveState atomically writes:
-//   - Every dirty account to the flat account store ("a:" keys).
-//   - Every dirty account's hash to the SMT ("t:" nodes).
-//   - The new SMT root hash to the "t:root" meta-key.
-//
-// This replaces the old gob-per-account approach with a fast binary-encoded
-// flat store + a cryptographic SMT layer.
+// DB returns the underlying storage handle.
+func (s *StateStore) DB() *DB { return s.db }
+
+// SaveState atomically persists dirty accounts (both "a:" and "acct:"), dirty contract
+// storage slots, SMT trie nodes + root, and shielded pool / nullifier / commitment state.
 func (s *StateStore) SaveState(st *state.DB) error {
 	backend := &levelDBBackend{db: s.db}
 
-	// Build the SMT trie backed by LevelDB.
 	root, err := mpt.LoadRoot(backend)
 	if err != nil {
 		return fmt.Errorf("state store: load existing root: %w", err)
 	}
 	var trie *mpt.Trie
-	if root == (crypto.ZeroHash) {
+	if root == crypto.ZeroHash {
 		trie = mpt.New(backend)
 	} else {
 		trie = mpt.NewWithRoot(backend, root)
 	}
 
-	// Collect dirty accounts from the StateDB.
 	type dirtyEntry struct {
 		addr [crypto.AddressSize]byte
 		acc  *state.Account
@@ -136,52 +126,100 @@ func (s *StateStore) SaveState(st *state.DB) error {
 		entries = append(entries, dirtyEntry{addr, acc})
 	})
 
-	if len(entries) == 0 {
-		// Nothing dirty — still need to persist the trie root.
-		_ = trie.Commit()
-		return nil
+	type dirtySlot struct {
+		addr [crypto.AddressSize]byte
+		slot uint32
+		val  uint64
 	}
+	var slots []dirtySlot
+	st.ForEachDirtyStorage(func(addr [crypto.AddressSize]byte, slot uint32, val uint64) {
+		slots = append(slots, dirtySlot{addr, slot, val})
+	})
 
-	// Write all dirty accounts into the SMT.
+	// Update SMT for all dirty accounts and storage slots.
 	for _, e := range entries {
 		h := mpt.EncodeAccountHash(e.acc.Nonce, e.acc.Balance, e.acc.CodeHash, e.acc.StorageRoot)
 		if err := trie.Update(e.addr, h); err != nil {
 			return fmt.Errorf("state store: trie update: %w", err)
 		}
 	}
-
-	// Commit SMT nodes to LevelDB.
-	if err := trie.Commit(); err != nil {
-		return fmt.Errorf("state store: trie commit: %w", err)
+	for _, sl := range slots {
+		var slotBytes [4]byte
+		binary.BigEndian.PutUint32(slotBytes[:], sl.slot)
+		storageKey := crypto.HashMany(sl.addr[:], slotBytes[:])
+		var valHash [32]byte
+		binary.BigEndian.PutUint64(valHash[24:], sl.val)
+		if err := trie.Update(storageKey, valHash); err != nil {
+			return fmt.Errorf("state store: trie storage update: %w", err)
+		}
 	}
 
-	// Write all dirty accounts to the flat store atomically.
+	if len(entries) > 0 || len(slots) > 0 || root == crypto.ZeroHash {
+		if err := trie.Commit(); err != nil {
+			return fmt.Errorf("state store: trie commit: %w", err)
+		}
+	}
+
+	// Atomically write flat account data + shielded state + schema version with Sync=true.
 	batch := s.db.NewBatch()
 	for _, e := range entries {
-		batch.Put(accountKey(e.addr), encodeAccount(e.acc))
-	}
-	if err := s.db.Write(batch); err != nil {
-		return fmt.Errorf("state store: flat account write: %w", err)
+		encoded := encodeAccount(e.acc)
+		batch.Put(accountKey(e.addr), encoded)
+		h := mpt.EncodeAccountHash(e.acc.Nonce, e.acc.Balance, e.acc.CodeHash, e.acc.StorageRoot)
+		batch.Put(accountHashKey(h), encoded)
 	}
 
+	// Persist shielded pool state, new nullifiers, and new commitment leaves.
+	poolBal, nullifiers, commitments := st.ExportShieldedState()
+	var b8 [8]byte
+	binary.BigEndian.PutUint64(b8[:], poolBal)
+	batch.Put(keyShieldedPool, b8[:])
+
+	for _, nf := range nullifiers {
+		batch.Put(nullifierKey(nf), []byte{1})
+	}
+
+	var prevCommitCount uint32
+	if rawCnt, err := s.db.Get(keyShieldedCommitCount); err == nil && len(rawCnt) == 4 {
+		prevCommitCount = binary.BigEndian.Uint32(rawCnt)
+	}
+	if len(commitments) > math.MaxUint32 {
+		return fmt.Errorf("state store: commitment tree size overflow")
+	}
+	newCommitCount := uint32(len(commitments)) // #nosec G115 -- checked <= MaxUint32
+	if newCommitCount < prevCommitCount {
+		prevCommitCount = 0
+	}
+	for idx := prevCommitCount; idx < newCommitCount; idx++ {
+		batch.Put(shieldedCommitKey(idx), commitments[idx][:])
+	}
+	var b4 [4]byte
+	binary.BigEndian.PutUint32(b4[:], newCommitCount)
+	batch.Put(keyShieldedCommitCount, b4[:])
+
+	binary.BigEndian.PutUint32(b4[:], CurrentStorageSchemaVersion)
+	batch.Put(keySchemaVersion, b4[:])
+
+	if err := s.db.WriteSync(batch); err != nil {
+		return fmt.Errorf("state store: synced batch write: %w", err)
+	}
+
+	if st.HasPersistentBackend() {
+		st.ClearDirty()
+	}
 	return nil
 }
 
-// LoadState reads the full account state from the flat store and returns a
-// StateDB with all accounts pre-populated in the dirty buffer.
-//
-// This guarantees that GetAccount works immediately after LoadState without
-// any additional SMT reads. The attached SMT is used for CommitRoot / proofs.
+// LoadState hydrates accounts, SMT trie, and shielded pool state from disk.
 func (s *StateStore) LoadState() (*state.DB, error) {
 	backend := &levelDBBackend{db: s.db}
 
-	// Attach the SMT (for future CommitRoot / Prove calls).
 	root, err := mpt.LoadRoot(backend)
 	if err != nil {
 		return nil, fmt.Errorf("state store load root: %w", err)
 	}
 	var trie *mpt.Trie
-	if root == (crypto.ZeroHash) {
+	if root == crypto.ZeroHash {
 		trie = mpt.New(backend)
 	} else {
 		trie = mpt.NewWithRoot(backend, root)
@@ -189,8 +227,7 @@ func (s *StateStore) LoadState() (*state.DB, error) {
 
 	st := state.NewStateDBWithTrie(trie)
 
-	// Populate the StateDB dirty map from the flat account store.
-	// This is O(N) but only happens once on node startup.
+	// Hydrate accounts from the flat account store ("a:").
 	err = s.db.IterPrefix(keyPrefixAccount, func(key, val []byte) error {
 		if len(key) != len(keyPrefixAccount)+crypto.AddressSize {
 			return fmt.Errorf("invalid account key length %d", len(key))
@@ -209,8 +246,64 @@ func (s *StateStore) LoadState() (*state.DB, error) {
 		return nil, fmt.Errorf("state store load accounts: %w", err)
 	}
 
+	// Hydrate shielded pool, nullifiers, and commitment leaves.
+	var poolBal uint64
+	if rawPool, err := s.db.Get(keyShieldedPool); err != nil {
+		return nil, fmt.Errorf("state store load shielded pool: %w", err)
+	} else if len(rawPool) > 0 {
+		if len(rawPool) != 8 {
+			return nil, fmt.Errorf("corrupt shielded pool record length %d", len(rawPool))
+		}
+		poolBal = binary.BigEndian.Uint64(rawPool)
+	}
+
+	var nullifiers [][32]byte
+	if err := s.db.IterPrefix(keyPrefixNullifier, func(key, _ []byte) error {
+		if len(key) != len(keyPrefixNullifier)+32 {
+			return fmt.Errorf("corrupt nullifier key length %d", len(key))
+		}
+		var nf [32]byte
+		copy(nf[:], key[len(keyPrefixNullifier):])
+		nullifiers = append(nullifiers, nf)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("state store load nullifiers: %w", err)
+	}
+
+	type commitItem struct {
+		idx uint32
+		cm  [32]byte
+	}
+	var commitItems []commitItem
+	if err := s.db.IterPrefix(keyPrefixShieldedCommit, func(key, val []byte) error {
+		if len(key) != len(keyPrefixShieldedCommit)+4 || len(val) != 32 {
+			return fmt.Errorf("corrupt shielded commitment record")
+		}
+		var cm [32]byte
+		copy(cm[:], val)
+		commitItems = append(commitItems, commitItem{
+			idx: binary.BigEndian.Uint32(key[len(keyPrefixShieldedCommit):]),
+			cm:  cm,
+		})
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("state store load commitments: %w", err)
+	}
+	sort.Slice(commitItems, func(i, j int) bool { return commitItems[i].idx < commitItems[j].idx })
+	commitments := make([][32]byte, len(commitItems))
+	for i, item := range commitItems {
+		if uint32(i) != item.idx { // #nosec G115 -- loop index i bounded by commitItems
+			return nil, fmt.Errorf("corrupt shielded commitment index gap: want %d, got %d", i, item.idx)
+		}
+		commitments[i] = item.cm
+	}
+
+	if err := st.LoadShieldedState(poolBal, nullifiers, commitments); err != nil {
+		return nil, fmt.Errorf("state store hydrate shielded state: %w", err)
+	}
+
 	return st, nil
 }
 
-// Used by the benchmark to avoid import cycles.
+// Used by tests and benchmarks.
 var _ = bytes.Compare

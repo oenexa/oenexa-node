@@ -107,6 +107,11 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 	n.blockStore = storage.NewBlockStore(bdb)
 	n.stateStore = storage.NewStateStore(sdb)
 
+	if err := n.blockStore.Migrate(); err != nil {
+		n.shutdown()
+		return nil, fmt.Errorf("migrate block store: %w", err)
+	}
+
 	// ── 3. Genesis / chain bootstrap ──────────────────────────────────────
 	var initialValidators [][crypto.AddressSize]byte
 	if len(cfg.Chain.Validators) > 0 {
@@ -125,31 +130,35 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 	genesisCfg := core.DefaultGenesisConfig(initialValidators)
 	genesisBlock := genesisCfg.Build()
 
-	storedTip, _, tipErr := n.blockStore.GetTip()
+	hasTip, hasTipErr := n.blockStore.HasTip()
+	if hasTipErr != nil {
+		n.shutdown()
+		return nil, fmt.Errorf("check persisted chain tip: %w", hasTipErr)
+	}
+	storedTip, storedTipHash, tipErr := n.blockStore.GetTip()
 	if tipErr != nil {
 		n.shutdown()
 		return nil, fmt.Errorf("read persisted chain tip: %w", tipErr)
 	}
-	if storedTip == 0 {
-		// Fresh database — persist genesis and bootstrap state.
+	if !hasTip {
+		// Fresh database — persist genesis, initial state, then commit tip pointer.
 		log.Println("[node] initializing from the genesis block …")
-		if err := n.blockStore.PutBlock(genesisBlock); err != nil {
-			n.shutdown()
-			return nil, fmt.Errorf("persist genesis block: %w", err)
-		}
-		if err := n.blockStore.UpdateTip(0, genesisBlock.Hash); err != nil {
-			n.shutdown()
-			return nil, fmt.Errorf("persist genesis tip: %w", err)
-		}
 		st := state.NewStateDB()
 		for addr, bal := range genesisCfg.Allocations {
 			st.SetAccount(addr, &state.Account{Balance: bal})
+		}
+		if err := n.blockStore.PutBlock(genesisBlock); err != nil {
+			n.shutdown()
+			return nil, fmt.Errorf("persist genesis block: %w", err)
 		}
 		if err := n.stateStore.SaveState(st); err != nil {
 			n.shutdown()
 			return nil, fmt.Errorf("persist genesis state: %w", err)
 		}
-		// Reload with the persistent SMT attached so fresh boots and restarts compute identical state roots.
+		if err := n.blockStore.UpdateTip(0, genesisBlock.Hash); err != nil {
+			n.shutdown()
+			return nil, fmt.Errorf("persist genesis tip: %w", err)
+		}
 		loadedSt, err := n.stateStore.LoadState()
 		if err != nil {
 			n.shutdown()
@@ -158,12 +167,20 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 		n.st = loadedSt
 		log.Printf("[node] genesis block hash: %s", crypto.ToHex(genesisBlock.Hash))
 	} else {
-		// Resume from persisted state.
-		log.Printf("[node] loading state (tip height=%d)…", storedTip)
+		// Resume from persisted state + recover incomplete tip updates cleanly.
+		log.Printf("[node] loading state (tip height=%d hash=%s)…", storedTip, crypto.ToHex(storedTipHash)[:12]+"…")
 		st, err := n.stateStore.LoadState()
 		if err != nil {
 			n.shutdown()
 			return nil, fmt.Errorf("load state: %w", err)
+		}
+		if nextBlk, err := n.blockStore.GetBlockByHeight(storedTip + 1); err == nil && nextBlk != nil {
+			if nextBlk.Header.PrevHash == storedTipHash && nextBlk.Header.StateRoot == st.PreviewRoot() {
+				if err := n.blockStore.UpdateTip(nextBlk.Header.Height, nextBlk.Hash); err == nil {
+					storedTip = nextBlk.Header.Height
+					log.Printf("[node] recovered uncommitted tip pointer to height %d", storedTip)
+				}
+			}
 		}
 		n.st = st
 		log.Printf("[node] state loaded: %d accounts", st.Len())
@@ -185,8 +202,13 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 	n.execVM = execVM
 
 	// ── 6. Consensus engine ───────────────────────────────────────────────
-	// Rebuild the in-memory chain from the block store.
-	chain, err := n.loadChain(genesisBlock, storedTip)
+	persistedGenesis := genesisBlock
+	if hasTip {
+		if diskGen, err := n.blockStore.GetBlockByHeight(0); err == nil && diskGen != nil {
+			persistedGenesis = diskGen
+		}
+	}
+	chain, err := n.loadChain(persistedGenesis, storedTip)
 	if err != nil {
 		n.shutdown()
 		return nil, fmt.Errorf("load chain: %w", err)
@@ -250,10 +272,32 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 	n.engine = consensus.NewEngineWithSigner(
 		signer, vs, n.st, n.pool, chain[0], n.execVM, n.upgradeMgr,
 	)
-	
-	// Re-inject stored blocks so BlockByHeight works correctly.
+	n.engine.SetBlockLoaders(n.blockStore.GetBlockByHeight, n.blockStore.GetBlock)
+	n.engine.OnBlockCommitted = func(blk *core.Block, results []*state.TxResult) error {
+		receipts := BuildReceipts(blk, results)
+		if n.blockStore != nil {
+			if err := n.blockStore.PutBlockWithReceipts(blk, receipts); err != nil {
+				return fmt.Errorf("persist committed block %d: %w", blk.Header.Height, err)
+			}
+		}
+		if n.stateStore != nil {
+			if err := n.stateStore.SaveState(n.st); err != nil {
+				return fmt.Errorf("persist committed state %d: %w", blk.Header.Height, err)
+			}
+		}
+		if n.blockStore != nil {
+			if err := n.blockStore.UpdateTip(blk.Header.Height, blk.Hash); err != nil {
+				return fmt.Errorf("persist tip %d: %w", blk.Header.Height, err)
+			}
+		}
+		return nil
+	}
+
+	// Re-inject persisted blocks into the consensus engine sliding window.
 	for i := 1; i < len(chain); i++ {
-		n.engine.InjectBlock(chain[i])
+		if chain[i] != nil {
+			n.engine.InjectBlock(chain[i])
+		}
 	}
 
 	// ── 7. P2P ────────────────────────────────────────────────────────────
@@ -432,13 +476,17 @@ func (n *Node) blockLoop(ctx context.Context) {
 				supply/core.OneONXC,
 			)
 
-			// Persist.
-			if n.blockStore != nil {
-				_ = n.blockStore.PutBlock(blk)
-				_ = n.blockStore.UpdateTip(h, blk.Hash)
-			}
-			if n.stateStore != nil {
-				_ = n.stateStore.SaveState(n.st)
+			// Persist fallback (OnBlockCommitted normally persists synchronously with receipts & tip order).
+			if n.engine.OnBlockCommitted == nil {
+				if n.blockStore != nil {
+					_ = n.blockStore.PutBlock(blk)
+				}
+				if n.stateStore != nil {
+					_ = n.stateStore.SaveState(n.st)
+				}
+				if n.blockStore != nil {
+					_ = n.blockStore.UpdateTip(h, blk.Hash)
+				}
 			}
 
 			// Broadcast.

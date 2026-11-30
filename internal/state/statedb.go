@@ -251,11 +251,18 @@ func (s *DB) CommitRoot() [crypto.HashSize]byte {
 		valHash := mpt.EncodeAccountHash(acc.Nonce, acc.Balance, acc.CodeHash, acc.StorageRoot)
 		_ = s.trie.Update(addr, valHash)
 
-		// Persist the full Account data flat-keyed by valHash
+		// Persist the full Account data flat-keyed by valHash AND address so flat/trie stores never skew.
 		if batch != nil {
-			accPrefix := []byte("acct:")
-			flatKey := append(accPrefix, valHash[:]...)
-			batch.Put(flatKey, acc.Serialize())
+			serialized := acc.Serialize()
+			flatKey := make([]byte, 5+crypto.HashSize)
+			copy(flatKey, "acct:")
+			copy(flatKey[5:], valHash[:])
+			batch.Put(flatKey, serialized)
+
+			addrKey := make([]byte, 2+crypto.AddressSize)
+			copy(addrKey, "a:")
+			copy(addrKey[2:], addr[:])
+			batch.Put(addrKey, serialized)
 		}
 	}
 	
@@ -500,6 +507,67 @@ func (s *DB) CommitmentTree() *shielded.NoteCommitmentTree {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.commitmentTree
+}
+
+// ExportShieldedState returns an atomic snapshot of the shielded pool balance,
+// spent nullifier keys, and ordered note commitments for persistence.
+func (s *DB) ExportShieldedState() (pool uint64, nullifiers [][32]byte, commitments [][32]byte) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	pool = s.shieldedPool
+	if len(s.nullifiers) > 0 {
+		nullifiers = make([][32]byte, 0, len(s.nullifiers))
+		for nf := range s.nullifiers {
+			nullifiers = append(nullifiers, nf)
+		}
+	}
+	commitments = s.commitmentTree.Leaves()
+	return pool, nullifiers, commitments
+}
+
+// LoadShieldedState hydrates shielded pool balance, spent nullifiers, and note commitments.
+func (s *DB) LoadShieldedState(pool uint64, nullifiers [][32]byte, commitments [][32]byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.shieldedPool = pool
+	s.nullifiers = make(map[[32]byte]bool, len(nullifiers))
+	for _, nf := range nullifiers {
+		s.nullifiers[nf] = true
+	}
+	tree := shielded.NewNoteCommitmentTree()
+	for _, cm := range commitments {
+		if _, err := tree.Append(cm); err != nil {
+			return err
+		}
+	}
+	s.commitmentTree = tree
+	return nil
+}
+
+// HasPersistentBackend reports whether this StateDB is wired to a disk/persistent trie backend.
+func (s *DB) HasPersistentBackend() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.trie.BackendRef() != nil
+}
+
+// ClearDirty resets dirty buffers after StateStore has atomically persisted them.
+func (s *DB) ClearDirty() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dirty = make(map[[crypto.AddressSize]byte]*Account)
+	s.dirtyStorage = make(map[[crypto.AddressSize]byte]map[uint32]uint64)
+}
+
+// ForEachDirtyStorage invokes fn for each dirty storage slot in state.
+func (s *DB) ForEachDirtyStorage(fn func(addr [crypto.AddressSize]byte, slot uint32, val uint64)) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for addr, slots := range s.dirtyStorage {
+		for slot, val := range slots {
+			fn(addr, slot, val)
+		}
+	}
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

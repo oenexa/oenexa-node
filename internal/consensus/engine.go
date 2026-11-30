@@ -19,11 +19,13 @@ import (
 )
 
 const (
-	BlockInterval       = 2 * time.Second
-	RoundTimeout        = 4 * time.Second
-	MaxFutureBlockDrift = 15 * time.Second
-	MaxTxPerBlock       = 10_000
-	MaxEvidencePerBlock = 64
+	BlockInterval           = 2 * time.Second
+	RoundTimeout            = 4 * time.Second
+	MaxFutureBlockDrift     = 15 * time.Second
+	MaxTxPerBlock           = 10_000
+	MaxEvidencePerBlock     = 64
+	MaxInMemoryChainBlocks  = 1024
+	RetainedChainTailBlocks = 256
 )
 
 type BFTStep int
@@ -50,19 +52,23 @@ type Engine struct {
 	execVM       *vm.VM
 	upgradeMgr   *upgrade.Manager
 
-	chain    []*core.Block
-	commitCh chan *core.Block
+	chainBase        uint64
+	chain            []*core.Block
+	commitCh         chan *core.Block
+	blockByHeightFn  func(uint64) (*core.Block, error)
+	blockByHashFn    func([crypto.HashSize]byte) (*core.Block, error)
 
 	// BFT round and locking state
-	step           BFTStep
-	round          uint32
-	roundStartedAt time.Time
-	proposal       *core.Block
-	proposalState  *state.DB
-	lockedRound    int64
-	lockedBlock    *core.Block
-	validRound     int64
-	validBlock     *core.Block
+	step            BFTStep
+	round           uint32
+	roundStartedAt  time.Time
+	proposal        *core.Block
+	proposalState   *state.DB
+	proposalResults []*state.TxResult
+	lockedRound     int64
+	lockedBlock     *core.Block
+	validRound      int64
+	validBlock      *core.Block
 
 	// Round-scoped BFT vote stores: round -> blockHash -> voterHex -> Vote
 	prevotes   map[uint32]map[[crypto.HashSize]byte]map[string]*Vote
@@ -72,9 +78,10 @@ type Engine struct {
 	pendingEvidence map[string]core.EquivocationEvidence
 	appliedEvidence map[string]bool
 
-	// P2P Hooks
+	// P2P & Persistence Hooks
 	OnVoteBroadcast  func(*Vote)
 	OnBlockBroadcast func(*core.Block)
+	OnBlockCommitted func(blk *core.Block, results []*state.TxResult) error
 }
 
 func newEngineBase(
@@ -149,6 +156,61 @@ func (e *Engine) SetSigner(s ValidatorSigner) {
 	}
 }
 
+// SetBlockLoaders attaches persistent storage lookup callbacks so Engine can prune
+// older blocks from RAM while continuing to serve historical height/hash queries.
+func (e *Engine) SetBlockLoaders(byHeight func(uint64) (*core.Block, error), byHash func([crypto.HashSize]byte) (*core.Block, error)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.blockByHeightFn = byHeight
+	e.blockByHashFn = byHash
+}
+
+func (e *Engine) heightLocked() uint64 {
+	return e.chainBase + uint64(len(e.chain))
+}
+
+func (e *Engine) blockByHeightLocked(h uint64) *core.Block {
+	if h >= e.chainBase {
+		idx := h - e.chainBase
+		if idx < uint64(len(e.chain)) {
+			if b := e.chain[idx]; b != nil {
+				return b
+			}
+		}
+	}
+	if e.blockByHeightFn != nil {
+		if b, err := e.blockByHeightFn(h); err == nil && b != nil {
+			return b
+		}
+	}
+	return nil
+}
+
+func (e *Engine) appendChainLocked(blk *core.Block) {
+	if blk == nil {
+		return
+	}
+	expected := e.heightLocked()
+	if blk.Header.Height == expected {
+		e.chain = append(e.chain, blk)
+	} else if blk.Header.Height > expected {
+		for e.heightLocked() <= blk.Header.Height {
+			e.chain = append(e.chain, nil)
+		}
+		e.chain[blk.Header.Height-e.chainBase] = blk
+	} else if blk.Header.Height >= e.chainBase {
+		e.chain[blk.Header.Height-e.chainBase] = blk
+	}
+
+	if e.blockByHeightFn != nil && len(e.chain) > MaxInMemoryChainBlocks {
+		trim := len(e.chain) - RetainedChainTailBlocks
+		e.chainBase += uint64(trim) // #nosec G115 -- trim > 0
+		tail := make([]*core.Block, RetainedChainTailBlocks)
+		copy(tail, e.chain[trim:])
+		e.chain = tail
+	}
+}
+
 // Signer returns the active validator signer.
 func (e *Engine) Signer() ValidatorSigner {
 	e.mu.Lock()
@@ -160,9 +222,6 @@ var (
 	blockInterval = BlockInterval
 	applyTxFunc   = state.ApplyTransaction
 	newBlockFunc  = core.NewBlock
-	commitFunc    = func(e *Engine, blk *core.Block, snap *state.DB) error {
-		return e.commit(blk, snap)
-	}
 )
 
 // Run starts the block-production loop; it blocks until ctx is canceled.
@@ -193,7 +252,7 @@ func (e *Engine) produceBlock(_ context.Context) error {
 		e.advanceRoundLocked()
 	}
 
-	height := uint64(len(e.chain))
+	height := e.heightLocked()
 	proposer := e.validatorSet.ProposerForRound(height, e.round)
 	if proposer == nil || proposer.Address != e.validatorAddr {
 		return nil
@@ -202,13 +261,14 @@ func (e *Engine) produceBlock(_ context.Context) error {
 		return nil
 	}
 
-	blk, newState, err := e.buildBlock(height)
+	blk, newState, txRes, err := e.buildBlockWithResults(height)
 	if err != nil {
 		return fmt.Errorf("buildBlock: %w", err)
 	}
 
 	e.proposal = blk
 	e.proposalState = newState
+	e.proposalResults = txRes
 	e.step = StepPrevote
 
 	log.Printf("[consensus] Proposing block %d (%x)", height, blk.Hash[:4])
@@ -234,7 +294,7 @@ func (e *Engine) ProcessProposal(blk *core.Block) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	height := uint64(len(e.chain))
+	height := e.heightLocked()
 	if blk.Header.Height != height {
 		return fmt.Errorf("proposal height %d does not match chain height %d", blk.Header.Height, height)
 	}
@@ -253,7 +313,10 @@ func (e *Engine) ProcessProposal(blk *core.Block) error {
 	}
 
 	// Chain linkage validation.
-	prev := e.chain[height-1]
+	prev := e.blockByHeightLocked(height - 1)
+	if prev == nil {
+		return fmt.Errorf("missing parent block at height %d", height-1)
+	}
 	if blk.Header.PrevHash != prev.Hash {
 		return fmt.Errorf("invalid parent block hash")
 	}
@@ -291,12 +354,14 @@ func (e *Engine) ProcessProposal(blk *core.Block) error {
 	snap := e.state.Snapshot()
 	baseFee := prev.Header.BaseFee
 	var totalGas, totalBurned, totalTip uint64
+	txResults := make([]*state.TxResult, len(blk.Txs))
 
-	for _, tx := range blk.Txs {
+	for i, tx := range blk.Txs {
 		result, err := applyTxFunc(snap, tx, core.BlockGasLimit-totalGas, e.execVM, baseFee)
 		if err != nil {
 			return fmt.Errorf("transaction execution failed (%s): %w", crypto.ToHex(tx.Hash), err)
 		}
+		txResults[i] = result
 		totalGas += result.GasUsed
 		totalBurned += result.BurnedFee
 		totalTip += result.ValidatorTip
@@ -351,6 +416,7 @@ func (e *Engine) ProcessProposal(blk *core.Block) error {
 
 	e.proposal = blk
 	e.proposalState = snap
+	e.proposalResults = txResults
 	e.step = StepPrevote
 	e.castVoteLocked(VotePrevote, height, blk.Hash)
 	return nil
@@ -377,7 +443,7 @@ func (e *Engine) ProcessVote(v *Vote) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	height := uint64(len(e.chain))
+	height := e.heightLocked()
 	if v.Height != height {
 		return nil
 	}
@@ -622,17 +688,19 @@ func (e *Engine) checkPrecommitQuorumLocked(height uint64, round uint32, hash [c
 	log.Printf("[consensus] Quorum reached for block %d. Committing.", height)
 
 	stateToCommit := e.proposalState
+	resultsToCommit := e.proposalResults
 	if stateToCommit == nil {
-		replayed, err := e.replayProposalStateLocked(e.proposal)
+		replayed, replayedRes, err := e.replayProposalStateWithResultsLocked(e.proposal)
 		if err != nil {
 			log.Printf("[consensus] precommit quorum replay failed: %v", err)
 			return
 		}
 		stateToCommit = replayed
+		resultsToCommit = replayedRes
 	}
 
 	if stateToCommit != nil {
-		if err := commitFunc(e, e.proposal, stateToCommit); err != nil {
+		if err := e.commitWithResultsLocked(e.proposal, stateToCommit, resultsToCommit); err != nil {
 			log.Printf("[consensus] commit failed: %v", err)
 		}
 	}
@@ -643,6 +711,7 @@ func (e *Engine) checkPrecommitQuorumLocked(height uint64, round uint32, hash [c
 	e.roundStartedAt = time.Now()
 	e.proposal = nil
 	e.proposalState = nil
+	e.proposalResults = nil
 	e.lockedRound = -1
 	e.lockedBlock = nil
 	e.validRound = -1
@@ -673,58 +742,72 @@ func (e *Engine) advanceRoundLocked() {
 	e.roundStartedAt = time.Now()
 	e.proposal = nil
 	e.proposalState = nil
+	e.proposalResults = nil
 }
 
-func (e *Engine) replayProposalStateLocked(blk *core.Block) (*state.DB, error) {
-	if blk == nil || blk.Header.Height == 0 || blk.Header.Height > uint64(len(e.chain)) {
-		return nil, fmt.Errorf("invalid proposal block for replay")
+func (e *Engine) replayProposalStateWithResultsLocked(blk *core.Block) (*state.DB, []*state.TxResult, error) {
+	if blk == nil || blk.Header.Height == 0 || blk.Header.Height > e.heightLocked() {
+		return nil, nil, fmt.Errorf("invalid proposal block for replay")
 	}
-	prev := e.chain[blk.Header.Height-1]
+	prev := e.blockByHeightLocked(blk.Header.Height - 1)
+	if prev == nil {
+		return nil, nil, fmt.Errorf("missing parent block at height %d", blk.Header.Height-1)
+	}
 	snap := e.state.Snapshot()
 	baseFee := prev.Header.BaseFee
 	var totalGas, totalTip uint64
-	for _, tx := range blk.Txs {
+	results := make([]*state.TxResult, len(blk.Txs))
+	for i, tx := range blk.Txs {
 		result, err := applyTxFunc(snap, tx, core.BlockGasLimit-totalGas, e.execVM, baseFee)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		results[i] = result
 		totalGas += result.GasUsed
 		totalTip += result.ValidatorTip
 		if totalGas > core.BlockGasLimit {
-			return nil, fmt.Errorf("block gas limit exceeded")
+			return nil, nil, fmt.Errorf("block gas limit exceeded")
 		}
 	}
 	reward := core.BlockReward(blk.Header.Height)
 	income, carry := bits.Add64(totalTip, reward, 0)
 	if carry != 0 {
-		return nil, fmt.Errorf("validator income overflow")
+		return nil, nil, fmt.Errorf("validator income overflow")
 	}
 	if income > 0 {
 		valAcc := snap.GetAccount(blk.Header.ValidatorAddr)
 		newBal, c2 := bits.Add64(valAcc.Balance, income, 0)
 		if c2 != 0 {
-			return nil, fmt.Errorf("validator balance overflow")
+			return nil, nil, fmt.Errorf("validator balance overflow")
 		}
 		valAcc.Balance = newBal
 		snap.SetAccount(blk.Header.ValidatorAddr, valAcc)
 	}
 	applyEvidenceSlashing(snap, blk.Evidence)
 	if snap.PreviewRoot() != blk.Header.StateRoot {
-		return nil, fmt.Errorf("replayed state root mismatch")
+		return nil, nil, fmt.Errorf("replayed state root mismatch")
 	}
-	return snap, nil
+	return snap, results, nil
 }
 
-// buildBlock assembles a new block on a read-only state snapshot.
-// Fee model: baseFee is burned; only priorityTip + blockReward go to validator.
 func (e *Engine) buildBlock(height uint64) (*core.Block, *state.DB, error) {
-	prev := e.chain[height-1]
+	blk, snap, _, err := e.buildBlockWithResults(height)
+	return blk, snap, err
+}
+
+// buildBlockWithResults assembles a new block on a read-only state snapshot and returns tx results.
+func (e *Engine) buildBlockWithResults(height uint64) (*core.Block, *state.DB, []*state.TxResult, error) {
+	prev := e.blockByHeightLocked(height - 1)
+	if prev == nil {
+		return nil, nil, nil, fmt.Errorf("missing parent block at height %d", height-1)
+	}
 	prevHash := prev.Hash
 	baseFee := prev.Header.BaseFee
 	snap := e.state.Snapshot()
 
 	pending := e.pool.Pending(MaxTxPerBlock)
 	var included []*core.Transaction
+	var includedResults []*state.TxResult
 	var totalGas, totalBurned, totalTip uint64
 
 	for _, tx := range pending {
@@ -743,6 +826,7 @@ func (e *Engine) buildBlock(height uint64) (*core.Block, *state.DB, error) {
 		totalBurned += result.BurnedFee
 		totalTip += result.ValidatorTip
 		included = append(included, tx)
+		includedResults = append(includedResults, result)
 		if totalGas >= core.BlockGasLimit {
 			break
 		}
@@ -751,13 +835,13 @@ func (e *Engine) buildBlock(height uint64) (*core.Block, *state.DB, error) {
 	reward := core.BlockReward(height)
 	income, carry := bits.Add64(totalTip, reward, 0)
 	if carry != 0 {
-		return nil, nil, fmt.Errorf("validator income overflow")
+		return nil, nil, nil, fmt.Errorf("validator income overflow")
 	}
 	if income > 0 {
 		validator := snap.GetAccount(e.validatorAddr)
 		newBal, c2 := bits.Add64(validator.Balance, income, 0)
 		if c2 != 0 {
-			return nil, nil, fmt.Errorf("validator balance overflow")
+			return nil, nil, nil, fmt.Errorf("validator balance overflow")
 		}
 		validator.Balance = newBal
 		snap.SetAccount(e.validatorAddr, validator)
@@ -775,7 +859,7 @@ func (e *Engine) buildBlock(height uint64) (*core.Block, *state.DB, error) {
 		e.validatorAddr, included, totalGas, nextBaseFee, totalBurned,
 	)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if len(evidence) > 0 {
 		blk.Evidence = evidence
@@ -784,18 +868,21 @@ func (e *Engine) buildBlock(height uint64) (*core.Block, *state.DB, error) {
 
 	if e.signer != nil {
 		if err := e.signer.SignBlock(blk); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	} else {
 		if err := blk.SignHeader(e.validatorPriv); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
-	return blk, snap, nil
+	return blk, snap, includedResults, nil
 }
 
-// commit finalizes a block: applies state, slashes committed equivocators, purges mempool, appends to chain.
 func (e *Engine) commit(blk *core.Block, snap *state.DB) error {
+	return e.commitWithResultsLocked(blk, snap, nil)
+}
+
+func (e *Engine) commitWithResultsLocked(blk *core.Block, snap *state.DB, results []*state.TxResult) error {
 	e.state.Apply(snap)
 
 	for _, ev := range blk.Evidence {
@@ -807,8 +894,14 @@ func (e *Engine) commit(blk *core.Block, snap *state.DB) error {
 		}
 	}
 
+	if e.OnBlockCommitted != nil {
+		if err := e.OnBlockCommitted(blk, results); err != nil {
+			return err
+		}
+	}
+
 	e.pool.PurgeCommitted(blk.Txs)
-	e.chain = append(e.chain, blk)
+	e.appendChainLocked(blk)
 
 	reward := core.BlockReward(blk.Header.Height)
 	log.Printf("[consensus] block height=%d hash=%s txs=%d gas=%d baseFee=%d burned=%d nano-ONXC reward=%d ONXC",
@@ -839,20 +932,14 @@ func (e *Engine) CommitCh() <-chan *core.Block { return e.commitCh }
 func (e *Engine) InjectBlock(blk *core.Block) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for uint64(len(e.chain)) <= blk.Header.Height {
-		e.chain = append(e.chain, nil)
-	}
-	e.chain[blk.Header.Height] = blk
+	e.appendChainLocked(blk)
 }
 
 // BlockByHeight returns the block at the given height or nil.
 func (e *Engine) BlockByHeight(h uint64) *core.Block {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if h >= uint64(len(e.chain)) {
-		return nil
-	}
-	return e.chain[h]
+	return e.blockByHeightLocked(h)
 }
 
 // BlockByHash returns the block with the matching hash or nil.
@@ -864,6 +951,11 @@ func (e *Engine) BlockByHash(hash [crypto.HashSize]byte) *core.Block {
 			return blk
 		}
 	}
+	if e.blockByHashFn != nil {
+		if blk, err := e.blockByHashFn(hash); err == nil && blk != nil {
+			return blk
+		}
+	}
 	return nil
 }
 
@@ -871,7 +963,7 @@ func (e *Engine) BlockByHash(hash [crypto.HashSize]byte) *core.Block {
 func (e *Engine) Height() uint64 {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return uint64(len(e.chain))
+	return e.heightLocked()
 }
 
 // AcceptVote processes an incoming vote received from a peer validator.
