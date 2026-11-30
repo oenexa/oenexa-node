@@ -18,6 +18,10 @@ env:
 jobs:
   quality-and-tests:
     runs-on: [self-hosted, linux]
+    env:
+      # Production binaries are pure Go; keep build/vet/security scans CGO-free.
+      # The race-detector step overrides this to 1 (it requires cgo).
+      CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@v4
 
@@ -62,6 +66,9 @@ jobs:
           fi
 
       - name: Run Go Tests with Race Detector
+        env:
+          # The race detector is implemented with cgo, so this step needs a C compiler.
+          CGO_ENABLED: "1"
         run: |
           go test -mod=readonly -race -count=1 -timeout 5m ./...
           (cd deploy/extractions/oenexa-identity && go test -mod=readonly -race -count=1 ./...)
