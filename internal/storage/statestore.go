@@ -99,6 +99,13 @@ type StateStore struct{ db *DB }
 // NewStateStore wraps db in a StateStore.
 func NewStateStore(db *DB) *StateStore { return &StateStore{db: db} }
 
+func checkedUint32Index(i int) (uint32, error) {
+	if i < 0 || i > math.MaxUint32 {
+		return 0, fmt.Errorf("index %d out of uint32 range", i)
+	}
+	return uint32(i), nil // #nosec G115 -- bounds checked above
+}
+
 // DB returns the underlying storage handle.
 func (s *StateStore) DB() *DB { return s.db }
 
@@ -321,7 +328,11 @@ func (s *StateStore) LoadState() (*state.DB, error) {
 	sort.Slice(commitItems, func(i, j int) bool { return commitItems[i].idx < commitItems[j].idx })
 	commitments := make([][32]byte, len(commitItems))
 	for i, item := range commitItems {
-		if uint32(i) != item.idx { // #nosec G115 -- loop index i bounded by commitItems
+		idx, err := checkedUint32Index(i)
+		if err != nil {
+			return nil, fmt.Errorf("state store commitment index overflow: %w", err)
+		}
+		if idx != item.idx {
 			return nil, fmt.Errorf("corrupt shielded commitment index gap: want %d, got %d", i, item.idx)
 		}
 		commitments[i] = item.cm

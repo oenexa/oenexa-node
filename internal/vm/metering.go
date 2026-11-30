@@ -511,9 +511,12 @@ func instrumentFuncBody(body []byte, numFuncImports, gasFuncIdx uint32) ([]byte,
 			cost = 1
 		}
 		if cost > 0 {
+			if cost > math.MaxInt64 {
+				cost = math.MaxInt64
+			}
 			var prefix []byte
 			prefix = append(prefix, 0x42) // i64.const
-			prefix = appendSLEB128(prefix, int64(cost))
+			prefix = appendSLEB128(prefix, int64(cost)) // #nosec G115 -- cost clamped to MaxInt64 above
 			prefix = append(prefix, 0x10) // call
 			prefix = appendULEB128(prefix, gasFuncIdx)
 			cur.buf = append(prefix, cur.buf...)
@@ -824,9 +827,6 @@ func readSLEB12864(b []byte) (int64, int, error) {
 func appendSLEB128(dst []byte, v int64) []byte {
 	if v < 0 {
 		v = 0
-	}
-	if uint64(v) > math.MaxInt64 {
-		v = math.MaxInt64
 	}
 	for {
 		b := byte(v & 0x7f)
