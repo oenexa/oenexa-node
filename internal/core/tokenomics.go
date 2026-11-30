@@ -114,7 +114,8 @@ func TotalEmissionAt(height uint64) uint64 {
 	return total
 }
 
-// CirculatingSupply returns the aggregate ONXC in existence at `height`.
+// CirculatingSupply returns the aggregate gross ONXC minted up to `height`.
+// Use NetCirculatingSupply when cumulative burned base fees are tracked.
 //
 // PROOF OF SUPPLY CONSERVATION:
 //   CirculatingSupply(h) = GenesisPremine + TotalEmissionAt(h).
@@ -122,6 +123,15 @@ func TotalEmissionAt(height uint64) uint64 {
 //   CirculatingSupply(h) <= 100,000,000 ONXC holds for all h >= 0.
 func CirculatingSupply(height uint64) uint64 {
 	return GenesisPremine + TotalEmissionAt(height)
+}
+
+// NetCirculatingSupply returns aggregate ONXC minted minus cumulative EIP-1559 burned fees.
+func NetCirculatingSupply(height, cumulativeBurned uint64) uint64 {
+	gross := CirculatingSupply(height)
+	if cumulativeBurned >= gross {
+		return 0
+	}
+	return gross - cumulativeBurned
 }
 
 // HalvingCountdown returns the remaining blocks until the next halving era boundary.

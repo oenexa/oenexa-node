@@ -2,8 +2,10 @@ package core
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 
 	"github.com/oenexa/oenexa/internal/crypto"
@@ -46,26 +48,54 @@ type SolvencySumTree struct {
 	layers [][]*SumTreeNode
 }
 
-// HashLiabilityLeaf computes the domain-separated cryptographic digest of a client balance leaf.
-func HashLiabilityLeaf(accountID string, balance *big.Int) [crypto.HashSize]byte {
-	prefix := []byte("OENEXA_SOLVENCY_LEAF_V1:")
-	payload := append(prefix, []byte(accountID)...)
-	payload = append(payload, balance.Bytes()...)
-	return crypto.Hash256(payload)
+func writeLenPrefixed(buf *bytes.Buffer, b []byte) {
+	var b4 [4]byte
+	n := len(b)
+	if n > math.MaxUint32 {
+		n = math.MaxUint32
+	}
+	binary.BigEndian.PutUint32(b4[:], uint32(n)) // #nosec G115 -- clamped to MaxUint32
+	buf.Write(b4[:])
+	buf.Write(b[:n])
 }
 
-// HashSumNodes computes the parent node digest combining left and right subtrees with their liabilities.
-func HashSumNodes(leftHash [crypto.HashSize]byte, leftSum *big.Int, rightHash [crypto.HashSize]byte, rightSum *big.Int) [crypto.HashSize]byte {
+// HashLiabilityLeaf computes the domain-separated, length-delimited cryptographic digest of a client balance leaf.
+func HashLiabilityLeaf(accountID string, balance *big.Int) [crypto.HashSize]byte {
 	var buf bytes.Buffer
-	buf.WriteString("OENEXA_SOLVENCY_NODE_V1:")
-	buf.Write(leftHash[:])
-	buf.Write(leftSum.Bytes())
-	buf.Write(rightHash[:])
-	buf.Write(rightSum.Bytes())
+	buf.WriteString("OENEXA_SOLVENCY_LEAF_V2:")
+	writeLenPrefixed(&buf, []byte(accountID))
+	if balance != nil {
+		writeLenPrefixed(&buf, balance.Bytes())
+	} else {
+		writeLenPrefixed(&buf, nil)
+	}
 	return crypto.Hash256(buf.Bytes())
 }
 
+// HashSumNodes computes the domain-separated, length-delimited parent node digest.
+func HashSumNodes(leftHash [crypto.HashSize]byte, leftSum *big.Int, rightHash [crypto.HashSize]byte, rightSum *big.Int) [crypto.HashSize]byte {
+	var buf bytes.Buffer
+	buf.WriteString("OENEXA_SOLVENCY_NODE_V2:")
+	buf.Write(leftHash[:])
+	if leftSum != nil {
+		writeLenPrefixed(&buf, leftSum.Bytes())
+	} else {
+		writeLenPrefixed(&buf, nil)
+	}
+	buf.Write(rightHash[:])
+	if rightSum != nil {
+		writeLenPrefixed(&buf, rightSum.Bytes())
+	} else {
+		writeLenPrefixed(&buf, nil)
+	}
+	return crypto.Hash256(buf.Bytes())
+}
+
+var emptySolvencyPadHash = crypto.Hash256([]byte("OENEXA_SOLVENCY_EMPTY_PAD_V2"))
+
 // NewSolvencySumTree constructs a Merkle Sum Tree over the provided client liability leaves.
+// Odd layers pair a solitary node with a zero-sum canonical padding sibling so aggregate
+// liabilities remain exact without duplicating balances.
 func NewSolvencySumTree(leaves []ClientLiabilityLeaf) (*SolvencySumTree, error) {
 	if len(leaves) == 0 {
 		return &SolvencySumTree{
@@ -95,17 +125,16 @@ func NewSolvencySumTree(leaves []ClientLiabilityLeaf) (*SolvencySumTree, error) 
 	for len(current) > 1 {
 		var next []*SumTreeNode
 		for i := 0; i < len(current); i += 2 {
+			left := current[i]
 			if i+1 < len(current) {
-				left := current[i]
 				right := current[i+1]
 				parentSum := new(big.Int).Add(left.Sum, right.Sum)
 				parentHash := HashSumNodes(left.Hash, left.Sum, right.Hash, right.Sum)
 				next = append(next, &SumTreeNode{Hash: parentHash, Sum: parentSum})
 			} else {
-				// Duplicate solitary node for odd length to maintain balanced binary tree
-				left := current[i]
-				parentSum := new(big.Int).Add(left.Sum, left.Sum)
-				parentHash := HashSumNodes(left.Hash, left.Sum, left.Hash, left.Sum)
+				zeroSum := big.NewInt(0)
+				parentSum := new(big.Int).Set(left.Sum)
+				parentHash := HashSumNodes(left.Hash, left.Sum, emptySolvencyPadHash, zeroSum)
 				next = append(next, &SumTreeNode{Hash: parentHash, Sum: parentSum})
 			}
 		}
@@ -122,6 +151,9 @@ func NewSolvencySumTree(leaves []ClientLiabilityLeaf) (*SolvencySumTree, error) 
 
 // GenerateProof creates a Merkle inclusion proof for a specified account ID.
 func (tree *SolvencySumTree) GenerateProof(accountID string) (*SolvencySumProof, error) {
+	if tree == nil {
+		return nil, fmt.Errorf("%w: nil tree", ErrLeafNotFound)
+	}
 	idx := -1
 	for i, leaf := range tree.leaves {
 		if leaf.AccountID == accountID {
@@ -143,24 +175,21 @@ func (tree *SolvencySumTree) GenerateProof(accountID string) (*SolvencySumProof,
 	currIdx := idx
 	for layerIdx := 0; layerIdx < len(tree.layers)-1; layerIdx++ {
 		layer := tree.layers[layerIdx]
-		var siblingIdx int
+		var siblingNode *SumTreeNode
 		var isLeft bool
 
 		if currIdx%2 == 0 {
-			// Sibling is on right
 			if currIdx+1 < len(layer) {
-				siblingIdx = currIdx + 1
+				siblingNode = layer[currIdx+1]
 			} else {
-				siblingIdx = currIdx // duplicated odd node
+				siblingNode = &SumTreeNode{Hash: emptySolvencyPadHash, Sum: big.NewInt(0)}
 			}
 			isLeft = false
 		} else {
-			// Sibling is on left
-			siblingIdx = currIdx - 1
+			siblingNode = layer[currIdx-1]
 			isLeft = true
 		}
 
-		siblingNode := layer[siblingIdx]
 		proof.Siblings = append(proof.Siblings, SumTreeNode{
 			Hash: siblingNode.Hash,
 			Sum:  new(big.Int).Set(siblingNode.Sum),
@@ -172,13 +201,19 @@ func (tree *SolvencySumTree) GenerateProof(accountID string) (*SolvencySumProof,
 	return proof, nil
 }
 
-// VerifySolvencyProof checks if a given inclusion proof matches the published root.
+// VerifySolvencyProof checks if a given inclusion proof matches the published root hash and sum.
 func VerifySolvencyProof(root *SumTreeNode, proof *SolvencySumProof) (bool, error) {
-	if root == nil || proof == nil {
+	if root == nil || root.Sum == nil || proof == nil {
 		return false, ErrInvalidProof
+	}
+	if root.Sum.Sign() < 0 {
+		return false, ErrNegativeBalanceProhibited
 	}
 	if proof.Balance == nil || proof.Balance.Sign() < 0 {
 		return false, ErrNegativeBalanceProhibited
+	}
+	if len(proof.Siblings) != len(proof.IsLeft) {
+		return false, fmt.Errorf("%w: siblings/direction length mismatch", ErrInvalidProof)
 	}
 
 	currHash := HashLiabilityLeaf(proof.AccountID, proof.Balance)
@@ -202,6 +237,9 @@ func VerifySolvencyProof(root *SumTreeNode, proof *SolvencySumProof) (bool, erro
 
 	if currHash != root.Hash {
 		return false, fmt.Errorf("%w: root hash mismatch", ErrInvalidProof)
+	}
+	if currSum.Cmp(root.Sum) != 0 {
+		return false, fmt.Errorf("%w: root sum mismatch", ErrInvalidProof)
 	}
 	return true, nil
 }

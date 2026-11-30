@@ -31,6 +31,7 @@ func signedTx(t *testing.T, w *crypto.Wallet, to [crypto.AddressSize]byte, nonce
 	t.Helper()
 	tx := &core.Transaction{
 		Version:   1,
+		ChainID:   core.ChainID,
 		Type:      core.TxTransfer,
 		Nonce:     nonce,
 		From:      w.Address,

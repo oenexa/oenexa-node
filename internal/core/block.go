@@ -3,9 +3,25 @@ package core
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"math"
 
 	"github.com/oenexa/oenexa/internal/crypto"
 )
+
+// EquivocationEvidence proves that a validator signed two conflicting votes
+// for different block hashes at the same height, round, and vote type.
+type EquivocationEvidence struct {
+	Height    uint64
+	Round     uint32
+	VoteType  uint8
+	Voter     [crypto.AddressSize]byte
+	PublicKey []byte
+	HashA     [crypto.HashSize]byte
+	SigA      []byte
+	HashB     [crypto.HashSize]byte
+	SigB      []byte
+}
 
 // BlockHeader contains all consensus-critical header fields.
 type BlockHeader struct {
@@ -22,11 +38,12 @@ type BlockHeader struct {
 	BurnedFees    uint64 // total nano-ONXC burned in this block (BaseFee × GasUsed)
 }
 
-// Block is a header plus its transactions and validator signature.
+// Block is a header plus its transactions, equivocation evidence, and validator signature.
 type Block struct {
 	Header    BlockHeader
 	Txs       []*Transaction
-	Signature []byte // ML-DSA-65 signature over Encode()
+	Evidence  []EquivocationEvidence
+	Signature []byte // ML-DSA-65 signature over signingBytes()
 	Hash      [crypto.HashSize]byte
 }
 
@@ -43,11 +60,8 @@ func (h *BlockHeader) Encode() []byte {
 	buf = append(buf, h.PrevHash[:]...)
 	buf = append(buf, h.MerkleRoot[:]...)
 	buf = append(buf, h.StateRoot[:]...)
-	var ts uint64
-	if h.Timestamp > 0 {
-		ts = uint64(h.Timestamp) // #nosec G115 -- guarded by h.Timestamp > 0
-	}
-	binary.BigEndian.PutUint64(b8, ts)
+	// #nosec G115 -- canonical 64-bit two's-complement bit representation prevents negative/zero collisions
+	binary.BigEndian.PutUint64(b8, uint64(h.Timestamp))
 	buf = append(buf, b8...)
 	buf = append(buf, h.ValidatorAddr[:]...)
 	binary.BigEndian.PutUint64(b8, h.GasUsed)
@@ -61,14 +75,82 @@ func (h *BlockHeader) Encode() []byte {
 	return buf
 }
 
-// ComputeHash returns SHA-3-256 of the encoded header.
-func (b *Block) ComputeHash() [crypto.HashSize]byte {
-	return crypto.Hash256(b.Header.Encode())
+func u32LenChecked(n int) uint32 {
+	if n <= 0 {
+		return 0
+	}
+	if n > math.MaxUint32 {
+		return math.MaxUint32
+	}
+	return uint32(n) // #nosec G115 -- clamped to [0, MaxUint32]
 }
 
-// SignHeader signs the encoded header with the validator's ML-DSA-65 private key.
+// signingBytes returns the canonical block payload covered by ComputeHash and validator signatures.
+func (b *Block) signingBytes() []byte {
+	hdrBytes := b.Header.Encode()
+	if len(b.Evidence) == 0 {
+		return hdrBytes
+	}
+	buf := make([]byte, 0, len(hdrBytes)+16+len(b.Evidence)*256)
+	buf = append(buf, hdrBytes...)
+	buf = append(buf, []byte("OENEXA_BLK_EVIDENCE_V1")...)
+	b4 := make([]byte, 4)
+	b8 := make([]byte, 8)
+	binary.BigEndian.PutUint32(b4, u32LenChecked(len(b.Evidence)))
+	buf = append(buf, b4...)
+	for _, ev := range b.Evidence {
+		binary.BigEndian.PutUint64(b8, ev.Height)
+		buf = append(buf, b8...)
+		binary.BigEndian.PutUint32(b4, ev.Round)
+		buf = append(buf, b4...)
+		buf = append(buf, ev.VoteType)
+		buf = append(buf, ev.Voter[:]...)
+		binary.BigEndian.PutUint32(b4, u32LenChecked(len(ev.PublicKey)))
+		buf = append(buf, b4...)
+		buf = append(buf, ev.PublicKey...)
+		buf = append(buf, ev.HashA[:]...)
+		binary.BigEndian.PutUint32(b4, u32LenChecked(len(ev.SigA)))
+		buf = append(buf, b4...)
+		buf = append(buf, ev.SigA...)
+		buf = append(buf, ev.HashB[:]...)
+		binary.BigEndian.PutUint32(b4, u32LenChecked(len(ev.SigB)))
+		buf = append(buf, b4...)
+		buf = append(buf, ev.SigB...)
+	}
+	return buf
+}
+
+// ComputeHash returns SHA-3-256 of the canonical block signing payload.
+func (b *Block) ComputeHash() [crypto.HashSize]byte {
+	return crypto.Hash256(b.signingBytes())
+}
+
+// ValidateBasic verifies stateless structural invariants of the block header and hash.
+func (b *Block) ValidateBasic() error {
+	if b == nil {
+		return errors.New("nil block")
+	}
+	if b.Header.Version != ProtocolVersion {
+		return fmt.Errorf("unsupported block version %d (expected %d)", b.Header.Version, ProtocolVersion)
+	}
+	if b.Header.GasLimit != BlockGasLimit {
+		return fmt.Errorf("invalid block gas limit %d (expected %d)", b.Header.GasLimit, BlockGasLimit)
+	}
+	if b.Header.GasUsed > b.Header.GasLimit {
+		return fmt.Errorf("block gas used %d exceeds gas limit %d", b.Header.GasUsed, b.Header.GasLimit)
+	}
+	if b.Header.BaseFee < MinBaseFee {
+		return fmt.Errorf("block base fee %d below minimum %d", b.Header.BaseFee, MinBaseFee)
+	}
+	if b.Hash != b.ComputeHash() {
+		return errors.New("block hash does not match header contents")
+	}
+	return nil
+}
+
+// SignHeader signs the canonical header with the validator's ML-DSA-65 private key.
 func (b *Block) SignHeader(privKeyBytes []byte) error {
-	sig, err := crypto.Sign(privKeyBytes, b.Header.Encode())
+	sig, err := crypto.Sign(privKeyBytes, b.signingBytes())
 	if err != nil {
 		return err
 	}
@@ -79,7 +161,7 @@ func (b *Block) SignHeader(privKeyBytes []byte) error {
 
 // VerifyValidatorSig verifies the block's validator signature.
 func (b *Block) VerifyValidatorSig(pubKeyBytes []byte) error {
-	ok, err := crypto.Verify(pubKeyBytes, b.Header.Encode(), b.Signature)
+	ok, err := crypto.Verify(pubKeyBytes, b.signingBytes(), b.Signature)
 	if err != nil {
 		return err
 	}

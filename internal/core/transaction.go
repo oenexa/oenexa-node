@@ -3,7 +3,9 @@ package core
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
+	"math/bits"
 	"time"
 
 	"github.com/oenexa/oenexa/internal/crypto"
@@ -81,6 +83,7 @@ import (
 // Transaction represents a signed OENEXA transaction.
 type Transaction struct {
 	Version   uint8
+	ChainID   uint64
 	Type      TxType
 	Nonce     uint64
 	From      [crypto.AddressSize]byte
@@ -97,9 +100,11 @@ type Transaction struct {
 
 // signingPayload returns the canonical bytes that are signed.
 func (tx *Transaction) signingPayload() []byte {
-	buf := make([]byte, 0, 256+len(tx.Data)+len(tx.PublicKey))
+	buf := make([]byte, 0, 264+len(tx.Data)+len(tx.PublicKey))
 	buf = append(buf, tx.Version, uint8(tx.Type))
 	b8 := make([]byte, 8)
+	binary.BigEndian.PutUint64(b8, tx.ChainID)
+	buf = append(buf, b8...)
 	binary.BigEndian.PutUint64(b8, tx.Nonce)
 	buf = append(buf, b8...)
 	buf = append(buf, tx.From[:]...)
@@ -110,11 +115,8 @@ func (tx *Transaction) signingPayload() []byte {
 	buf = append(buf, b8...)
 	binary.BigEndian.PutUint64(b8, tx.GasPrice)
 	buf = append(buf, b8...)
-	var ts uint64
-	if tx.Timestamp > 0 {
-		ts = uint64(tx.Timestamp) // #nosec G115 -- guarded by tx.Timestamp > 0
-	}
-	binary.BigEndian.PutUint64(b8, ts)
+	// #nosec G115 -- canonical 64-bit two's-complement bit representation prevents negative/zero collisions
+	binary.BigEndian.PutUint64(b8, uint64(tx.Timestamp))
 	buf = append(buf, b8...)
 	b4 := make([]byte, 4)
 	dataLen := len(tx.Data)
@@ -168,16 +170,43 @@ func (tx *Transaction) ComputeHash() [crypto.HashSize]byte {
 	return crypto.HashMany(tx.signingPayload(), tx.Signature)
 }
 
+// ValidateForChain performs stateless validation and enforces that tx.ChainID
+// matches expectedChainID to prevent cross-network replay attacks.
+func (tx *Transaction) ValidateForChain(expectedChainID uint64) error {
+	if err := tx.BasicValidate(); err != nil {
+		return err
+	}
+	if tx.ChainID != expectedChainID {
+		return fmt.Errorf("chain id mismatch: tx has %d, expected %d", tx.ChainID, expectedChainID)
+	}
+	return nil
+}
+
 // BasicValidate performs stateless validation.
 func (tx *Transaction) BasicValidate() error {
+	if tx == nil {
+		return errors.New("nil transaction")
+	}
 	if tx.Version != 1 {
 		return errors.New("unsupported tx version")
+	}
+	if tx.ChainID == 0 {
+		return errors.New("invalid chain id: must be > 0")
+	}
+	if !IsValidTxType(tx.Type) {
+		return fmt.Errorf("unsupported tx type: 0x%02x", tx.Type)
+	}
+	if len(tx.Data) > MaxTxDataSize {
+		return errors.New("tx data exceeds maximum size")
 	}
 	if tx.GasLimit == 0 {
 		return errors.New("gas limit must be > 0")
 	}
 	if tx.GasPrice < MinGasPrice {
 		return errors.New("gas price below a minimum")
+	}
+	if hi, _ := bits.Mul64(tx.GasLimit, tx.GasPrice); hi != 0 {
+		return errors.New("gas cost overflows uint64")
 	}
 	if tx.Timestamp <= 0 {
 		return errors.New("invalid timestamp")
@@ -205,6 +234,7 @@ func NewTransfer(from [crypto.AddressSize]byte, to [crypto.AddressSize]byte,
 	pubKey []byte, nonce, amount, gasPrice uint64) *Transaction {
 	return &Transaction{
 		Version:   1,
+		ChainID:   ChainID,
 		Type:      TxTransfer,
 		Nonce:     nonce,
 		From:      from,
@@ -224,6 +254,7 @@ func NewShield(from [crypto.AddressSize]byte, pubKey []byte, nonce, amount, gasP
 	data = append(data, encryptedNote...)
 	return &Transaction{
 		Version:   1,
+		ChainID:   ChainID,
 		Type:      TxShield,
 		Nonce:     nonce,
 		From:      from,
@@ -244,6 +275,7 @@ func NewUnshield(to [crypto.AddressSize]byte, pubKey []byte, nonce, amount, gasP
 	data = append(data, proof...)
 	return &Transaction{
 		Version:   1,
+		ChainID:   ChainID,
 		Type:      TxUnshield,
 		Nonce:     nonce,
 		From:      crypto.DeriveAddress(pubKey),
