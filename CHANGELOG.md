@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Upgraded direct dependencies: `circl`, `go-libp2p`, `go-libp2p-pubsub`, `ginkgo/v2`, `gomega`, `prometheus/client_golang`, `wazero`, and `golang.org/x/crypto` (plus their transitive graph). `go-libp2p-pubsub` is pinned to `v0.18.0`.
-- Raised the Go toolchain requirement to `go 1.26.11` in the root module and `deploy/extractions/oenexa-identity`, and updated transitive dependencies to clear `govulncheck` advisories.
+- Raised the Go toolchain requirement to `go 1.27.4` in the root module and `deploy/extractions/oenexa-identity` (matching the builder image `golang:1.27.4-alpine3.23`), and updated transitive dependencies to clear `govulncheck` advisories.
 - Migrated `.golangci.yml` to golangci-lint v2 and fixed staticcheck/gosec findings across `cmd/` and `internal/`.
 - Hardened `.github/workflows/ci.yml` with `CGO_ENABLED=0` builds/vet/security scans, `CGO_ENABLED=1 -race` tests, fuzz smoke runs, `gosec`, `govulncheck`, and tracked-secret gates.
 

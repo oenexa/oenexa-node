@@ -2,6 +2,7 @@ package upgrade
 
 import (
 	"context"
+	"crypto/sha3"
 	"encoding/hex"
 	"errors"
 	"net/http"
@@ -12,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/oenexa/oenexa/internal/crypto"
-	"golang.org/x/crypto/sha3"
 )
 
 func TestDownload_RequiresChecksum(t *testing.T) {

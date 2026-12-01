@@ -26,7 +26,7 @@ OENEXA uses standard reviewed Go and Cloudflare CIRCL libraries with zero custom
 
 - **Digital Signatures:** `ML-DSA-65` (FIPS 204 via `github.com/cloudflare/circl/sign/mldsa/mldsa65`)
   - `PublicKeySize = 1952` bytes, `PrivateKeySize = 4032` bytes, `SignatureSize = 3309` bytes, `SeedSize = 32` bytes (`internal/crypto/wallet.go`)
-- **Hash Function:** `SHA-3-256` (FIPS 202 via `golang.org/x/crypto/sha3`), `32`-byte digests and addresses (`Address = SHA3-256(PublicKey)`)
+- **Hash Function:** `SHA-3-256` (FIPS 202 via `crypto/sha3`), `32`-byte digests and addresses (`Address = SHA3-256(PublicKey)`)
 - **Shielded Note Encryption:** `ML-KEM-768` (FIPS 203 via `github.com/cloudflare/circl/kem/mlkem/mlkem768`) paired with `AES-256-GCM` (`internal/shielded/note.go`)
 - **Backup & Keystore KDF:**
   - Recoverable backups (`GenerateRecoverableWallet` / `RecoverWalletFromBackup`) bind a `32`-byte entropy seed with a `4`-byte SHA-3-256 checksum and derive the ML-DSA-65 seed via `HKDF-SHA3-256` (`golang.org/x/crypto/hkdf`).

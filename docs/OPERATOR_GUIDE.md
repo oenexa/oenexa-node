@@ -6,7 +6,7 @@ This guide covers building `oenexa-node` and `oenexa-cli` from a clean checkout,
 
 ## 1. Prerequisites & Clean-Checkout Build
 
-- **Go:** `1.26.11` or newer (matching `go.mod`)
+- **Go:** `1.27.4` or newer (matching `go.mod`)
 - **Pure-Go Builds (`CGO_ENABLED=0`):** Required binaries build statically with no C compiler required (`GOWORK=off` isolates the build if a parent `go.work` exists).
 
 ```bash
