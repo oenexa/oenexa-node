@@ -5,25 +5,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Added
+- Multi-node integration harness (`test/cluster_test.go`) testing 4-validator P2P BFT consensus, genesis-to-tip observer sync, view-change round recovery, crash/DB-restart catch-up, and invalid block/transaction rejection.
+- Burst load and sustained pipeline soak suite (`test/soak_load_test.go`) validating concurrent signed tx admission, EIP-1559 fee elasticity, exact supply conservation, DB integrity, and bounded goroutines.
+- Parser and network fuzz targets across core, storage (`ONXBLK02`/legacy/receipt), P2P framed JSON streams, JSON-RPC/Rosetta HTTP dispatch, and WASM gas instrumentation.
+- Deterministic wallet backup recovery (`GenerateRecoverableWallet` / `RecoverWalletFromBackup` with SHA-3-256 checksums + HKDF-SHA3-256) and `WalletFromSeed`.
+- Optional RPC Bearer authentication, `/livez` and `/readyz` Kubernetes probes, indexed `O(1)` transaction/receipt lookups, `db {backup,restore,verify,reindex}` CLI subcommands, structured `log/slog` JSON logging, and detached `ML-DSA-65` `.sig` release verification (`trusted_release_pubkeys`).
+- Documentation suite: [`docs/PROTOCOL.md`](docs/PROTOCOL.md), [`docs/OPERATOR_GUIDE.md`](docs/OPERATOR_GUIDE.md), [`docs/API.md`](docs/API.md), and [`docs/RELEASE_CHECKLIST.md`](docs/RELEASE_CHECKLIST.md).
+
 ### Fixed
-- Mempool eviction now requires a strictly higher gas price; equal-fee transactions can no longer churn a full pool via timestamp/hash tie-breakers.
-- Deferred (too-new) P2P blocks are no longer marked as seen or rewarded, so they can be retried after local catch-up.
-- Upgrade votes are keyed by version **and** activation height, and validators may no longer vote for two heights of the same version.
-- The production scheduler now enforces the configured governance timelock (default ~48h) and invokes the manager when a scheduled version activates; only a release matching the scheduled version is applied.
-- Upgrade downloads retry after transient failures instead of being disabled for the whole process by `sync.Once`.
-- Release checksums accept upper/lowercase and optional `0x` prefixes, and a failed checksum-asset fetch now fails closed.
-- `release_url = ""` now disables upgrade polling instead of silently using the public release endpoint.
+- Mempool eviction now requires a strictly higher gas price; equal-fee transactions can no longer churn a full pool via timestamp/hash tie-breakers. Dual min/max heaps enforce `O(log N)` eviction and `64 MiB` memory bounds.
+- Chain ID replay protection (`ValidateForChain`) is now enforced end-to-end across RPC, P2P gossip, mempool admission, consensus proposals, and block sync.
+- Deferred (too-new) or valid wrong-round P2P validator blocks no longer trigger false reputation bans, and non-validator observer nodes no longer cast/broadcast unauthorized BFT votes (`castVoteLocked`).
+- Local loopback P2P nodes (`127.0.0.1`) bind strictly to loopback without multicast LAN mDNS cross-contamination, prioritize loopback multiaddrs, and close mDNS handles cleanly on shutdown.
+- `Node.Start` / `Node.shutdown` now stop the HTTP RPC server and wait on tracked background goroutines (`sync.WaitGroup`) before closing VM and LevelDB handles.
+- Upgrade downloads enforce HTTP client timeouts, `256 MiB` binary size limits, mandatory SHA-3-256 checksums (`ErrMissingChecksum`), validator-only proposal authorization (`SetValidatorChecker`), configured quorum count (`len(validators)`), governance timelocks, and retry recovery after transient failures.
+- State persistence preserves WASM contract bytecode and `StorageRoot` across node restarts (`StateDB.MarkCommitted` synchronization) and executes WASM with deterministic bytecode fuel metering (`InstrumentGas`).
+- Shielded pool verification fails closed unless an explicit verifier is configured; CLI fixed-point parser (`parseONXCToNano`) eliminates `float64` precision loss; Kubernetes manifests no longer embed plaintext `Secret` credentials or wildcard CORS.
 - Missing execution results no longer produce fabricated `status=0x1` transaction receipts.
-- Storage fuzz seeds use the real `TxReceipt` fields; integration tests now persist blocks/receipts when verifying RPC receipts.
+- Storage fuzz seeds use real `TxReceipt` fields; integration tests persist blocks and receipts when verifying RPC receipts.
 
 ### Changed
-- Upgraded direct dependencies: `circl`, `go-libp2p`, `go-libp2p-pubsub`, `ginkgo/v2`, `gomega`, `prometheus/client_golang`, `wazero`, and `golang.org/x/crypto` (plus their transitive graph). `go-libp2p-pubsub` is pinned to v0.18.0, the newest release compatible with the Go 1.26.2 toolchain.
-- Raised the Go toolchain requirement to `go 1.26.11` in the root module and `deploy/extractions/oenexa-identity`, and bumped `gorilla/websocket`, `pion/dtls/v3`, `pion/stun/v3`, and `pion/transport/v4` to clear `govulncheck` advisories. Local `govulncheck ./...` now reports no reachable vulnerabilities, and the Docker builder image is `golang:1.26.11-alpine3.21`.
-- Migrated `.golangci.yml` to the golangci-lint v2 schema, which v2.1.6 requires in CI, and fixed the staticcheck findings it then surfaced in `cmd/loadtest`, `internal/config`, `internal/consensus`, `internal/rpc`, and `internal/vm`. `golangci-lint run ./...` now reports 0 issues.
-- CI now pins `CGO_ENABLED=0` for build, vet, and security steps and `CGO_ENABLED=1` only for the race-detector step, which needs a C compiler; the self-hosted runner has `gcc`/`libc6-dev` installed. The tracked-secret gate ignores `.env` templates (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`) while still rejecting real `.env` files and key material.
+- Upgraded direct dependencies: `circl`, `go-libp2p`, `go-libp2p-pubsub`, `ginkgo/v2`, `gomega`, `prometheus/client_golang`, `wazero`, and `golang.org/x/crypto` (plus their transitive graph). `go-libp2p-pubsub` is pinned to `v0.18.0`.
+- Raised the Go toolchain requirement to `go 1.26.11` in the root module and `deploy/extractions/oenexa-identity`, and updated transitive dependencies to clear `govulncheck` advisories.
+- Migrated `.golangci.yml` to golangci-lint v2 and fixed staticcheck/gosec findings across `cmd/` and `internal/`.
+- Hardened `.github/workflows/ci.yml` with `CGO_ENABLED=0` builds/vet/security scans, `CGO_ENABLED=1 -race` tests, fuzz smoke runs, `gosec`, `govulncheck`, and tracked-secret gates.
 
 ## [1.0.0] - 2026-11-15
 ### Added
-- Enterprise repository template alignment and standardized directory layout.
-- Formalized ADR, Security, Deployment, Operations, and Runbook specifications.
-- Baseline API contract and CloudEvents schema definitions.
+- Baseline OENEXA Layer-1 node architecture, post-quantum cryptography, BFT consensus, Sparse Merkle Trie storage, WASM VM, JSON-RPC 2.0, Rosetta v1.4.14, and deployment manifests.
