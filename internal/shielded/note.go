@@ -5,15 +5,16 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha3"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"math"
 
 	"github.com/cloudflare/circl/kem/mlkem/mlkem768"
 	"golang.org/x/crypto/hkdf"
-	"golang.org/x/crypto/sha3"
 )
 
 var kemScheme = mlkem768.Scheme()
@@ -26,7 +27,7 @@ func DeriveKEMKeypair(mlDsaPrivKey []byte) (pubBytes, privBytes []byte, err erro
 	}
 	seed := make([]byte, kemScheme.SeedSize())
 	defer clear(seed)
-	r := hkdf.New(sha3.New256, mlDsaPrivKey, []byte("OENEXA_MLKEM768_SHIELD_V1"), nil)
+	r := hkdf.New(func() hash.Hash { return sha3.New256() }, mlDsaPrivKey, []byte("OENEXA_MLKEM768_SHIELD_V1"), nil)
 	if _, err := io.ReadFull(r, seed); err != nil {
 		return nil, nil, fmt.Errorf("shielded: derive KEM seed: %w", err)
 	}
@@ -76,13 +77,13 @@ func NewNote(recipientPK []byte, value uint64, memo []byte) (*Note, error) {
 // cm = SHA-3-256("OENEXA_NOTE_CM" || value || RecipientPK || Rho || Rcm)
 func (n *Note) Commitment() [32]byte {
 	h := sha3.New256()
-	h.Write([]byte("OENEXA_NOTE_CM"))
+	_, _ = h.Write([]byte("OENEXA_NOTE_CM"))
 	var b8 [8]byte
 	binary.BigEndian.PutUint64(b8[:], n.Value)
-	h.Write(b8[:])
-	h.Write(n.RecipientPK)
-	h.Write(n.Rho[:])
-	h.Write(n.Rcm[:])
+	_, _ = h.Write(b8[:])
+	_, _ = h.Write(n.RecipientPK)
+	_, _ = h.Write(n.Rho[:])
+	_, _ = h.Write(n.Rcm[:])
 	var cm [32]byte
 	copy(cm[:], h.Sum(nil))
 	return cm

@@ -1,11 +1,10 @@
 package shielded
 
 import (
+	"crypto/sha3"
 	"errors"
 	"fmt"
 	"sync"
-
-	"golang.org/x/crypto/sha3"
 )
 
 const TreeDepth = 32
@@ -24,9 +23,9 @@ func init() {
 
 func hashNodes(left, right [32]byte) [32]byte {
 	h := sha3.New256()
-	h.Write([]byte("OENEXA_TREE_NODE"))
-	h.Write(left[:])
-	h.Write(right[:])
+	_, _ = h.Write([]byte("OENEXA_TREE_NODE"))
+	_, _ = h.Write(left[:])
+	_, _ = h.Write(right[:])
 	var out [32]byte
 	copy(out[:], h.Sum(nil))
 	return out

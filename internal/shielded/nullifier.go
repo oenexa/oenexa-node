@@ -1,20 +1,19 @@
 package shielded
 
 import (
+	"crypto/sha3"
 	"errors"
 	"sync"
-
-	"golang.org/x/crypto/sha3"
 )
 
 // ComputeNullifier derives a unique, deterministic nullifier for spending a note:
 // nf = SHA-3-256("OENEXA_NULLIFIER" || spendingKey || rho || commitment)
 func ComputeNullifier(spendingKey []byte, rho [32]byte, commitment [32]byte) [32]byte {
 	h := sha3.New256()
-	h.Write([]byte("OENEXA_NULLIFIER"))
-	h.Write(spendingKey)
-	h.Write(rho[:])
-	h.Write(commitment[:])
+	_, _ = h.Write([]byte("OENEXA_NULLIFIER"))
+	_, _ = h.Write(spendingKey)
+	_, _ = h.Write(rho[:])
+	_, _ = h.Write(commitment[:])
 	var nf [32]byte
 	copy(nf[:], h.Sum(nil))
 	return nf

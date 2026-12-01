@@ -2,10 +2,9 @@ package shielded
 
 import (
 	"bytes"
+	"crypto/sha3"
 	"encoding/binary"
 	"errors"
-
-	"golang.org/x/crypto/sha3"
 )
 
 // ViewingKey represents a read-only audit key that allows selective inspection of notes.
@@ -15,8 +14,8 @@ type ViewingKey [32]byte
 // vk = SHA-3-256("OENEXA_VIEWING_KEY" || spendingKey)
 func DeriveViewingKey(spendingKey []byte) ViewingKey {
 	h := sha3.New256()
-	h.Write([]byte("OENEXA_VIEWING_KEY"))
-	h.Write(spendingKey)
+	_, _ = h.Write([]byte("OENEXA_VIEWING_KEY"))
+	_, _ = h.Write(spendingKey)
 	var vk ViewingKey
 	copy(vk[:], h.Sum(nil))
 	return vk
@@ -44,13 +43,13 @@ func CreatePaymentProof(note *Note, spendingKey []byte, txHash [32]byte) (*Payme
 	cm := note.Commitment()
 
 	h := sha3.New256()
-	h.Write([]byte("OENEXA_PAYMENT_PROOF"))
-	h.Write(vk[:])
-	h.Write(txHash[:])
-	h.Write(cm[:])
+	_, _ = h.Write([]byte("OENEXA_PAYMENT_PROOF"))
+	_, _ = h.Write(vk[:])
+	_, _ = h.Write(txHash[:])
+	_, _ = h.Write(cm[:])
 	var b8 [8]byte
 	binary.BigEndian.PutUint64(b8[:], note.Value)
-	h.Write(b8[:])
+	_, _ = h.Write(b8[:])
 	var proofSig [32]byte
 	copy(proofSig[:], h.Sum(nil))
 
@@ -79,13 +78,13 @@ func VerifyPaymentProof(proof *PaymentDisclosureProof, vk ViewingKey, expectedTx
 	}
 
 	h := sha3.New256()
-	h.Write([]byte("OENEXA_PAYMENT_PROOF"))
-	h.Write(vk[:])
-	h.Write(expectedTxHash[:])
-	h.Write(proof.Commitment[:])
+	_, _ = h.Write([]byte("OENEXA_PAYMENT_PROOF"))
+	_, _ = h.Write(vk[:])
+	_, _ = h.Write(expectedTxHash[:])
+	_, _ = h.Write(proof.Commitment[:])
 	var b8 [8]byte
 	binary.BigEndian.PutUint64(b8[:], expectedValue)
-	h.Write(b8[:])
+	_, _ = h.Write(b8[:])
 	var expectedSig [32]byte
 	copy(expectedSig[:], h.Sum(nil))
 

@@ -2,6 +2,7 @@ package upgrade
 
 import (
 	"context"
+	"crypto/sha3"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,8 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
-
-	"golang.org/x/crypto/sha3"
 
 	"github.com/oenexa/oenexa/internal/crypto"
 )

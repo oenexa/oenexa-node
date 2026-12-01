@@ -2,16 +2,17 @@ package crypto
 
 import (
 	"crypto/rand"
+	"crypto/sha3"
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"strings"
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 	"golang.org/x/crypto/hkdf"
-	"golang.org/x/crypto/sha3"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -111,7 +112,7 @@ func backupChecksum(entropy []byte) [4]byte {
 
 func deriveBackupKeySeed(entropy []byte, passphrase string) ([SeedSize]byte, error) {
 	var seed [SeedSize]byte
-	r := hkdf.New(sha3.New256, entropy, []byte("OENEXA_WALLET_HKDF_V1"), []byte(passphrase))
+	r := hkdf.New(func() hash.Hash { return sha3.New256() }, entropy, []byte("OENEXA_WALLET_HKDF_V1"), []byte(passphrase))
 	if _, err := io.ReadFull(r, seed[:]); err != nil {
 		return seed, fmt.Errorf("hkdf expand wallet seed: %w", err)
 	}

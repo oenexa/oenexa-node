@@ -2,6 +2,7 @@ package upgrade
 
 import (
 	"context"
+	"crypto/sha3"
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
@@ -14,7 +15,6 @@ import (
 	"time"
 
 	"github.com/oenexa/oenexa/internal/crypto"
-	"golang.org/x/crypto/sha3"
 )
 
 const (

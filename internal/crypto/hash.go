@@ -1,11 +1,10 @@
 package crypto
 
 import (
+	"crypto/sha3"
 	"encoding/hex"
 	"fmt"
 	"strings"
-
-	"golang.org/x/crypto/sha3"
 )
 
 const HashSize = 32
@@ -19,7 +18,7 @@ func Hash256(data []byte) [HashSize]byte {
 func HashMany(parts ...[]byte) [HashSize]byte {
 	h := sha3.New256()
 	for _, p := range parts {
-		h.Write(p)
+		_, _ = h.Write(p)
 	}
 	var out [HashSize]byte
 	h.Sum(out[:0])
