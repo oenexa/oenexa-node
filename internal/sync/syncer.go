@@ -40,6 +40,7 @@ type Syncer struct {
 
 	mu          sync.Mutex
 	peerHeights map[string]uint64 // peerID string → last seen height from peer
+	chainID     uint64
 }
 
 // New creates a Syncer. execVM may be nil if smart-contract replay is not needed.
@@ -81,6 +82,26 @@ func (s *Syncer) SetStateStore(ss *storage.StateStore) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stateStore = ss
+}
+
+// SetChainID configures the expected network ChainID enforced on synced blocks.
+func (s *Syncer) SetChainID(chainID uint64) {
+	if s == nil || chainID == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.chainID = chainID
+}
+
+func (s *Syncer) effectiveChainID() uint64 {
+	s.mu.Lock()
+	id := s.chainID
+	s.mu.Unlock()
+	if id == 0 {
+		return core.ChainID
+	}
+	return id
 }
 
 // ObservePeerHeight records the latest height advertised by a peer.
@@ -239,6 +260,7 @@ func (s *Syncer) ApplyBlocks(blocks []*core.Block) {
 		}
 
 		// Verify transaction signatures, hashes, and Merkle root before execution.
+		expectedChainID := s.effectiveChainID()
 		txHashes := make([][crypto.HashSize]byte, len(blk.Txs))
 		invalidTx := false
 		for i, tx := range blk.Txs {
@@ -246,7 +268,7 @@ func (s *Syncer) ApplyBlocks(blocks []*core.Block) {
 				invalidTx = true
 				break
 			}
-			if err := tx.BasicValidate(); err != nil {
+			if err := tx.ValidateForChain(expectedChainID); err != nil {
 				log.Printf("[sync] invalid tx at h=%d idx=%d: %v", blk.Header.Height, i, err)
 				invalidTx = true
 				break

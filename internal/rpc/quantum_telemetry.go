@@ -3,7 +3,6 @@ package rpc
 import (
 	"fmt"
 
-	"github.com/oenexa/oenexa/internal/core"
 	"github.com/oenexa/oenexa/internal/crypto"
 	"github.com/oenexa/oenexa/internal/mempool"
 )
@@ -27,9 +26,10 @@ func (a *API) getQuantumSecurityReport(req *Request) *Response {
 	}
 	shieldedActive := a.st != nil && a.st.ShieldedVerifier() != nil
 
+	chainID := a.effectiveChainID()
 	report := &QuantumSecurityReport{
-		Network:                 fmt.Sprintf("oenexa-%s-%d", netLabel, core.ChainID),
-		ChainID:                 core.ChainID,
+		Network:                 fmt.Sprintf("oenexa-%s-%d", netLabel, chainID),
+		ChainID:                 a.effectiveChainIDU32(),
 		Height:                  height,
 		QuantumSecurityLevel:    "NIST-Category-3 (FIPS 204 ML-DSA-65, FIPS 203 ML-KEM-768, SHA-3-256)",
 		SupportedAlgorithms:     []string{"ML-DSA-65", "ML-KEM-768", "SHA3-256", "AES-256-GCM"},

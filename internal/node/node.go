@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -329,6 +330,12 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 	n.engine = consensus.NewEngineWithSigner(
 		signer, vs, n.st, n.pool, chain[0], n.execVM, n.upgradeMgr,
 	)
+	chainID := uint64(cfg.Chain.NetworkID)
+	if chainID == 0 {
+		chainID = core.ChainID
+	}
+	n.pool.SetChainID(chainID)
+	n.engine.SetChainID(chainID)
 	n.engine.SetBlockLoaders(n.blockStore.GetBlockByHeight, n.blockStore.GetBlock)
 	n.engine.OnBlockCommitted = func(blk *core.Block, results []*state.TxResult) error {
 		receipts := BuildReceipts(blk, results)
@@ -375,6 +382,7 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 		log.Printf("[node] P2P init failed (single-node mode): %v", p2pErr)
 	} else {
 		n.p2pNode = p2pNode
+		n.p2pNode.SetChainID(chainID)
 		if n.engine != nil {
 			n.engine.OnVoteBroadcast = func(v *consensus.Vote) {
 				if data, err := json.Marshal(v); err == nil {
@@ -414,7 +422,11 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 					// as accepted here would mark it seen and permanently drop it.
 					return p2p.ErrBlockDeferred
 				}
-				return n.engine.ProcessProposal(blk)
+				err := n.engine.ProcessProposal(blk)
+				if errors.Is(err, consensus.ErrWrongRoundProposer) {
+					return p2p.ErrBlockDeferred
+				}
+				return err
 			}
 			return nil
 		}
@@ -464,6 +476,7 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 	// ── 8. Syncer ─────────────────────────────────────────────────────────
 	if n.p2pNode != nil {
 		n.syncer = chainsync.New(n.engine, n.st, n.blockStore, n.p2pNode, n.execVM, wallet.PublicKey)
+		n.syncer.SetChainID(chainID)
 		n.syncer.SetValidatorSet(vs)
 		n.syncer.SetMempool(n.pool)
 		n.syncer.SetStateStore(n.stateStore)
@@ -476,6 +489,7 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 			peersFn = n.p2pNode.PeerCount
 		}
 		api := rpc.NewAPI(n.engine, n.st, n.pool, n.execVM, peersFn, upgrade.Current().String())
+		api.SetChainID(chainID)
 		api.SetBlockStore(n.blockStore)
 		netName := "mainnet"
 		if cfg.Chain.NetworkID == 2 {

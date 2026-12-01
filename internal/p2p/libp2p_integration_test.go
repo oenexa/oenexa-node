@@ -15,23 +15,25 @@ func TestLibp2pNode_TxGossip(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	// 1. Create two identities
+	// 1. Create two identities bound strictly to loopback to isolate from parallel test mDNS.
 	w1, _ := crypto.NewWallet()
-	id1 := p2p.NewIdentity(w1.PublicKey, w1.PrivateKey, "")
-	
+	id1 := p2p.NewIdentity(w1.PublicKey, w1.PrivateKey, "127.0.0.1:0")
+
 	w2, _ := crypto.NewWallet()
-	id2 := p2p.NewIdentity(w2.PublicKey, w2.PrivateKey, "")
+	id2 := p2p.NewIdentity(w2.PublicKey, w2.PrivateKey, "127.0.0.1:0")
 
 	// 2. Start two libp2p nodes
 	node1, err := p2p.NewNode(id1, 0)
 	if err != nil {
 		t.Fatalf("failed to create node1: %v", err)
 	}
-	
+	defer func() { _ = node1.Close() }()
+
 	node2, err := p2p.NewNode(id2, 0)
 	if err != nil {
 		t.Fatalf("failed to create node2: %v", err)
 	}
+	defer func() { _ = node2.Close() }()
 
 	// 3. Setup hooks
 	txChan := make(chan *core.Transaction, 1)
