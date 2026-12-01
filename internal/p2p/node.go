@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -163,8 +164,12 @@ type Node struct {
 	OnSyncReq       func(SyncReq)
 	OnSyncRes       func(SyncRes)
 
-	syncMu        sync.RWMutex
-	syncResponder func(SyncReq) SyncRes
+	syncMu          sync.RWMutex
+	syncResponder   func(SyncReq) SyncRes
+	expectedChainID uint64
+	loopbackOnly    bool
+	mdnsDisabled    bool
+	mdnsService     io.Closer
 
 	rm *ReputationManager
 }
@@ -200,7 +205,17 @@ func NewNode(local *Identity, listenPort int) (*Node, error) {
 		return nil, fmt.Errorf("failed to generate libp2p key: %w", err)
 	}
 
-	listenAddr := fmt.Sprintf("/ip4/0.0.0.0/tcp/%d", listenPort)
+	listenHost := "0.0.0.0"
+	loopbackOnly := false
+	if local != nil {
+		trimmed := strings.TrimSpace(local.ListenAddr)
+		if strings.HasPrefix(trimmed, "127.0.0.1:") || trimmed == "127.0.0.1" ||
+			strings.HasPrefix(trimmed, "localhost:") || trimmed == "localhost" {
+			listenHost = "127.0.0.1"
+			loopbackOnly = true
+		}
+	}
+	listenAddr := fmt.Sprintf("/ip4/%s/tcp/%d", listenHost, listenPort)
 
 	cm, err := connmgr.NewConnManager(50, 200, connmgr.WithGracePeriod(time.Minute))
 	if err != nil {
@@ -208,9 +223,10 @@ func NewNode(local *Identity, listenPort int) (*Node, error) {
 	}
 
 	n := &Node{
-		identity:   local,
-		seenTxs:    make(map[[oenexaCrypto.HashSize]byte]time.Time),
-		seenBlocks: make(map[[oenexaCrypto.HashSize]byte]time.Time),
+		identity:     local,
+		loopbackOnly: loopbackOnly,
+		seenTxs:      make(map[[oenexaCrypto.HashSize]byte]time.Time),
+		seenBlocks:   make(map[[oenexaCrypto.HashSize]byte]time.Time),
 		txChan: make(chan struct {
 			pid peer.ID
 			tx  *core.Transaction
@@ -255,6 +271,36 @@ func (n *Node) SetSyncResponder(fn func(SyncReq) SyncRes) {
 	n.syncResponder = fn
 }
 
+// SetChainID configures the expected transaction ChainID validated on incoming gossip.
+func (n *Node) SetChainID(chainID uint64) {
+	if n == nil || chainID == 0 {
+		return
+	}
+	n.syncMu.Lock()
+	defer n.syncMu.Unlock()
+	n.expectedChainID = chainID
+}
+
+func (n *Node) effectiveChainID() uint64 {
+	n.syncMu.RLock()
+	id := n.expectedChainID
+	n.syncMu.RUnlock()
+	if id == 0 {
+		return core.ChainID
+	}
+	return id
+}
+
+// SetMDNSDisabled toggles multicast LAN peer discovery (useful when binding local test clusters).
+func (n *Node) SetMDNSDisabled(disabled bool) {
+	if n == nil {
+		return
+	}
+	n.syncMu.Lock()
+	defer n.syncMu.Unlock()
+	n.mdnsDisabled = disabled
+}
+
 // Start begins stream handlers, peer discovery, and GossipSub loops.
 func (n *Node) Start(ctx context.Context) error {
 	log.Printf("[p2p] libp2p node started. ID: %s", n.host.ID())
@@ -289,10 +335,19 @@ func (n *Node) Start(ctx context.Context) error {
 		}()
 	}
 
-	// Setup local LAN mDNS discovery.
-	mdnsService := mdns.NewMdnsService(n.host, DiscoveryServiceTag, &mdnsNotifee{h: n.host, rm: n.rm})
-	if err := mdnsService.Start(); err != nil {
-		log.Printf("[p2p] warning: mDNS discovery failed to start: %v", err)
+	// Setup local LAN mDNS discovery unless running strictly on loopback or explicitly disabled.
+	n.syncMu.RLock()
+	skipMDNS := n.loopbackOnly || n.mdnsDisabled
+	n.syncMu.RUnlock()
+	if !skipMDNS {
+		mdnsService := mdns.NewMdnsService(n.host, DiscoveryServiceTag, &mdnsNotifee{h: n.host, rm: n.rm})
+		if err := mdnsService.Start(); err != nil {
+			log.Printf("[p2p] warning: mDNS discovery failed to start: %v", err)
+		} else {
+			n.syncMu.Lock()
+			n.mdnsService = mdnsService
+			n.syncMu.Unlock()
+		}
 	}
 
 	var err error
@@ -580,13 +635,18 @@ func (n *Node) PeerCount() int {
 	return len(n.host.Network().Peers())
 }
 
-// ListenAddrs returns the node's listening multiaddresses.
+// ListenAddrs returns the node's listening multiaddresses, prioritizing loopback.
 func (n *Node) ListenAddrs() []string {
-	var addrs []string
+	var loopback, other []string
 	for _, addr := range n.host.Addrs() {
-		addrs = append(addrs, fmt.Sprintf("%s/p2p/%s", addr.String(), n.host.ID().String()))
+		full := fmt.Sprintf("%s/p2p/%s", addr.String(), n.host.ID().String())
+		if strings.HasPrefix(addr.String(), "/ip4/127.0.0.1/") {
+			loopback = append(loopback, full)
+		} else {
+			other = append(other, full)
+		}
 	}
-	return addrs
+	return append(loopback, other...)
 }
 
 // BroadcastTx gossips a transaction to the network.
@@ -774,7 +834,7 @@ func (n *Node) handleTxSub(ctx context.Context) {
 		if n.hasSeenTx(tx.Hash) {
 			continue
 		}
-		if err := tx.BasicValidate(); err != nil {
+		if err := tx.ValidateForChain(n.effectiveChainID()); err != nil {
 			if n.rm != nil {
 				n.rm.Penalize(msg.ReceivedFrom, PenaltyInvalidSignature, err.Error())
 			}
@@ -922,9 +982,19 @@ func (n *Node) handleSyncResSub(ctx context.Context) {
 	}
 }
 
-// Close shuts down the underlying libp2p host and releases sockets.
+// Close shuts down mDNS discovery and the underlying libp2p host, releasing sockets.
 func (n *Node) Close() error {
-	if n != nil && n.host != nil {
+	if n == nil {
+		return nil
+	}
+	n.syncMu.Lock()
+	m := n.mdnsService
+	n.mdnsService = nil
+	n.syncMu.Unlock()
+	if m != nil {
+		_ = m.Close()
+	}
+	if n.host != nil {
 		return n.host.Close()
 	}
 	return nil

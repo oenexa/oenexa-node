@@ -1,57 +1,34 @@
 ﻿# RB-001: Mitigating Service Degradation on oenexa-node
 
 ## Symptoms
-- Alert \High5xxRate\ or \HighLatency\ firing.
-- Influx of HTTP 502/503 errors on the Ingress Gateway.
+
+- Elevated HTTP `429` / `5xx` error rates or slow JSON-RPC responses on `:8545`.
+- Failing Kubernetes `/readyz` (`503 not ready`) or `/livez` probes.
+- Falling behind peers (`onxc_chain_height` flat while `onxc_peer_count` drops).
 
 ## Immediate Triage Steps
-1. **Verify Pod Status:** \kubectl get pods -n oenexa-production -l app=oenexa-node\
-2. **Inspect Memory/CPU:** \kubectl top pods -n oenexa-production -l app=oenexa-node\
-3. **Check Downstream Connectivity:** Verify database connectivity and Redis cache response time.
-4. **Trigger Pod Restart (if stuck):** \kubectl rollout restart deployment/oenexa-node -n oenexa-production\
-5. **Rollback (if post-deployment):** \rgocd app rollback oenexa-prod-oenexa-node\
-"@
 
-# 7. GitOps K8s Manifests
-Write-IfMissing "deploy/base/deployment.yaml" @"
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: oenexa-node
-  labels:
-    app.kubernetes.io/name: oenexa-node
-    app.kubernetes.io/part-of: oenexa
-spec:
-  replicas: 2
-  selector:
-    matchLabels:
-      app: oenexa-node
-  template:
-    metadata:
-      labels:
-        app: oenexa-node
-    spec:
-      containers:
-        - name: oenexa-node
-          image: oenexa/
-          ports:
-            - containerPort: 8080
-          readinessProbe:
-            httpGet:
-              path: /api/health/ready
-              port: 8080
-            initialDelaySeconds: 5
-            periodSeconds: 10
-          livenessProbe:
-            httpGet:
-              path: /api/health/live
-              port: 8080
-            initialDelaySeconds: 15
-            periodSeconds: 20
-          resources:
-            requests:
-              cpu: 100m
-              memory: 128Mi
-            limits:
-              cpu: 500m
-              memory: 512Mi
+1. **Verify Pod or Service Status:**
+   ```bash
+   kubectl get pods -n oenexa-network -l app=oenexa-node
+   ```
+   Or for bare-metal `systemd`:
+   ```bash
+   systemctl status oenexa-node
+   journalctl -u oenexa-node -n 100 --no-pager
+   ```
+2. **Inspect Probes & Metrics:**
+   ```bash
+   curl -fsS http://127.0.0.1:8545/livez
+   curl -i http://127.0.0.1:8545/readyz
+   curl -fsS http://127.0.0.1:9090/metrics | grep -E 'onxc_chain_height|onxc_peer_count|onxc_mempool_size'
+   ```
+3. **Inspect Resource Pressure & Logs:**
+   ```bash
+   kubectl top pods -n oenexa-network -l app=oenexa-node
+   ```
+4. **Restart or Roll Back Safely:**
+   ```bash
+   kubectl rollout restart deployment/oenexa-node -n oenexa-network
+   ```
+   If degradation began after an upgrade, stop the node, restore the previous binary and pre-upgrade database backup (`oenexa-node db restore --datadir <dir> --from <backup>`), and start again. See [`docs/OPERATOR_GUIDE.md`](../docs/OPERATOR_GUIDE.md).

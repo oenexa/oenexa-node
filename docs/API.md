@@ -1,0 +1,109 @@
+# OENEXA Node API Reference (`v1`)
+
+`oenexa-node` exposes a single HTTP server (default `127.0.0.1:8545`) hosting:
+
+1. **JSON-RPC 2.0** (`POST /`) — `onxc_*` native methods plus `eth_*`, `net_*`, `web3_*` aliases
+2. **Coinbase Rosetta v1.4.14** Data & Construction APIs
+3. **Operational Probes & Telemetry** (`GET /healthz`, `GET /livez`, `GET /readyz`, `GET /api/status`)
+
+---
+
+## Authentication, Security Headers & Rate Limits
+
+- **Bearer Auth (`rpc.auth_token`):** When configured, every endpoint except unauthenticated probes (`/healthz`, `/livez`, `/readyz`) requires:
+  ```http
+  Authorization: Bearer <token>
+  ```
+  Verified in constant time (`subtle.ConstantTimeCompare`). Missing or invalid tokens return HTTP `401 Unauthorized`.
+- **Rate Limiting:** Default per-IP token bucket of `100` RPS with burst `250` (`429 Too Many Requests` when exceeded; probes exempted).
+- **CORS & Security Headers:** Responses set `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Cache-Control: no-store`. Origins not matching `rpc.cors_origins` are not granted `Access-Control-Allow-Origin`.
+- **Request Caps:** Bodies larger than `1 MiB` (`maxBodySize`) are rejected.
+
+---
+
+## Health & Status Endpoints
+
+| Method & Path | Auth | Success Response | Notes |
+|:---|:---|:---|:---|
+| `GET /healthz` | None | `200 OK` (`ok`) | Process HTTP liveness check |
+| `GET /livez` | None | `200 OK` (`alive`) | Kubernetes `livenessProbe` endpoint |
+| `GET /readyz` | None | `200 OK` (`ready`) | Returns `503 Service Unavailable` until chain + LevelDB stores are ready |
+| `GET /api/status` | Bearer (if set) | JSON telemetry object | Returns chain height, base fee, peers, mempool size, and node metrics |
+
+---
+
+## JSON-RPC 2.0 Methods (`POST /`)
+
+Implemented in `internal/rpc/api.go` and `internal/rpc/quantum_telemetry.go`. Both single requests and JSON-RPC batch arrays are supported.
+
+### Chain & Telemetry
+
+- **`onxc_chainInfo`**: Returns `chain_id`, `chainId`, `network_id`, `height`, `tip_hash`, `tipHash`, `peer_count`, `mempool_len`, `validators`, `validator_addr`, `round`, `base_fee`, `gas_limit`, `circulating_supply`, `burned_supply`, `version`.
+- **`onxc_blockHeight` / `eth_blockNumber`**: Returns next chain height (`uint64`).
+- **`eth_chainId`**: Returns hex chain ID (`"0x1"` on mainnet, matching `chain.network_id`).
+- **`net_version`**: Returns decimal chain ID string (`"1"` on mainnet).
+- **`web3_clientVersion`**: Returns `"Oenexa/v<version>"`.
+- **`onxc_getQuantumSecurityReport` / `onxc_getConsensusStatus`**: Reports NIST Category-3 PQC primitives (`ML-DSA-65`, `ML-KEM-768`, `SHA3-256`, `AES-256-GCM`), validator consensus state, `active_validators`, and `shielded_verifier_configured`.
+
+### Blocks & Transactions
+
+- **`onxc_recentBlocks` / `onxc_getLatestBlocks`**: `[count]` -> latest blocks (capped).
+- **`onxc_blockByHeight` / `eth_getBlockByNumber`**: `[height]` -> block header, hash, tx count, and transaction summary.
+- **`onxc_blockByHash`**: `[hashHex]` -> block by `32`-byte SHA-3-256 hex hash (requires indexed `BlockStore` for historical lookups beyond RAM window).
+- **`onxc_getTransactionByHash` / `eth_getTransactionByHash`**: `[txHashHex]` -> persisted transaction details (`BlockHeight` / sender / amount / nonce / status).
+- **`onxc_getTransactionReceipt` / `eth_getTransactionReceipt`**: `[txHashHex]` -> indexed execution receipt (`gasUsed`, `effectiveGasPrice`, `status`, `error`). Fails closed when a block lacks receipt execution metadata instead of fabricating success.
+- **`onxc_sendRawTransaction` / `eth_sendRawTransaction`**: `[rawGobHex]` -> validates `ChainID`, signature, state nonce/balance/baseFee (`ValidateTxState`), inserts into mempool, and broadcasts via P2P. Returns `{"tx_hash": "..."}`.
+
+### Accounts, Staking, Fees & Shielded Status
+
+- **`onxc_getBalance` / `eth_getBalance`**: `[addressHex]` -> `{ "address", "balance_nano_onxc", "balance_onxc" }`.
+- **`onxc_getTransactionCount` / `eth_getTransactionCount`**: `[addressHex]` -> `{ "address", "nonce" }`.
+- **`onxc_call` / `eth_call`**: `[{ "to": "<contractHex>", "data": "<hex>", "from": "<callerHex>", "gasLimit": 500000 }]` -> read-only WASM VM execution on state snapshot (no persistent mutation).
+- **`onxc_feeEstimate`**: Returns `low`, `standard`, and `fast` fee suggestions derived from current tip `base_fee`.
+- **`onxc_gasPrice` / `eth_gasPrice`**: Returns current `base_fee` and suggested tip.
+- **`onxc_getCirculatingSupply` / `eth_circulatingSupply`**, **`onxc_getTotalSupply` / `eth_totalSupply`**, **`onxc_getTokenomics`**: Real-time minted, burned, net circulating, and max supply figures.
+- **`onxc_getShieldedBalance`**: Returns total shielded pool reserve (`total_shielded_nano_onxc`).
+- **`onxc_getTurnstileStatus`**: Reports transparent sum, shielded pool, burned fees, and Turnstile conservation invariant status.
+- **`onxc_getStakingInfo`**, **`onxc_getDelegations`**, **`onxc_getTotalDelegated`**: Query validator delegation registry when attached.
+
+### Example Requests
+
+```bash
+# Check chain status (with optional Bearer token)
+curl -s -X POST http://127.0.0.1:8545 \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer ${ONXC_RPC_TOKEN}" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"onxc_chainInfo","params":[]}'
+
+# Check account balance
+curl -s -X POST http://127.0.0.1:8545 \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"onxc_getBalance","params":["0x<64-hex-address>"]}'
+```
+
+---
+
+## Coinbase Rosetta v1.4.14 Endpoints
+
+Registered by `internal/rosetta/handler.go`:
+
+- **Data API:**
+  - `POST /network/list`
+  - `POST /network/status`
+  - `POST /network/options` (note `HistoricalBalanceLookup` is `false`; `/account/balance` validates tip height/hash cleanly)
+  - `POST /account/balance`
+  - `POST /block`
+  - `POST /block/transaction`
+  - `POST /mempool`
+  - `POST /mempool/transaction`
+- **Construction API:**
+  - `POST /construction/derive` (SHA-3-256 address from `1952`-byte ML-DSA-65 public key)
+  - `POST /construction/preprocess`
+  - `POST /construction/metadata` (fetches live sender nonce + tip `BaseFee`)
+  - `POST /construction/payloads` (generates unsigned transaction + `SigningPayload` bytes)
+  - `POST /construction/parse`
+  - `POST /construction/combine` (attaches signature and verifies `tx.BasicValidate()` before returning signed blob)
+  - `POST /construction/hash`
+  - `POST /construction/submit`
+
+The machine-readable schema summary is maintained in [`api/v1/openapi.json`](../api/v1/openapi.json).

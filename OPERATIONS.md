@@ -1,11 +1,11 @@
 ﻿# Operations Guide: oenexa-node
 
-## Service Level Objectives (SLOs)
-- **Availability:** 99.99% uptime.
-- **Latency:** P95 < 50ms, P99 < 150ms.
-- **Error Budget:** <= 0.01% 5xx responses per 30-day window.
+For the complete production operator handbook — covering clean builds, `config.toml`, `systemd`/Docker/Kubernetes deployment, keystores, LevelDB `db backup/restore/verify/reindex`, upgrades, rollback, and monitoring — see [`docs/OPERATOR_GUIDE.md`](docs/OPERATOR_GUIDE.md).
 
-## Health Endpoints
-- **Liveness:** \GET /api/health/live\ -> 200 OK
-- **Readiness:** \GET /api/health/ready\ -> 200 OK
-- **Metrics:** \GET /metrics\ -> Prometheus format
+## Health & Metrics Endpoints
+
+- **RPC Liveness (`8545`):** `GET /livez` -> `200 OK` (`alive`)
+- **RPC Readiness (`8545`):** `GET /readyz` -> `200 OK` (`ready`) or `503 Service Unavailable`
+- **RPC Legacy Health (`8545`):** `GET /healthz` -> `200 OK` (`ok`)
+- **Prometheus Metrics (`9090`):** `GET /metrics` (Prometheus exposition format), `GET /healthz`, `GET /livez`
+- **Status Telemetry (`8545`):** `GET /api/status` (requires Bearer auth when `rpc.auth_token` is set)

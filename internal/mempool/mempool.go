@@ -27,6 +27,7 @@ type Config struct {
 	MaxSize        int
 	MaxBytes       int64 // <= 0 uses DefaultMaxMempoolBytes
 	MaxSenderQueue int   // <= 0 uses MaxSenderQueueLen
+	ChainID        uint64
 }
 
 // Mempool is a thread-safe priority queue of unconfirmed transactions bounded
@@ -41,6 +42,7 @@ type Mempool struct {
 	maxBytes       int64
 	maxSenderQueue int
 	totalBytes     int64
+	chainID        uint64
 }
 
 // New creates a Mempool with the given maximum transaction count and default byte/sender caps.
@@ -62,16 +64,41 @@ func NewWithConfig(cfg Config) *Mempool {
 	if maxSender <= 0 {
 		maxSender = MaxSenderQueueLen
 	}
+	chainID := cfg.ChainID
+	if chainID == 0 {
+		chainID = core.ChainID
+	}
 	mp := &Mempool{
 		entries:        make(map[[crypto.HashSize]byte]*poolEntry),
 		bySender:       make(map[[crypto.AddressSize]byte]map[uint64]*poolEntry),
 		maxSize:        maxSize,
 		maxBytes:       maxBytes,
 		maxSenderQueue: maxSender,
+		chainID:        chainID,
 	}
 	heap.Init(&mp.maxHeap)
 	heap.Init(&mp.minHeap)
 	return mp
+}
+
+// SetChainID sets the expected transaction ChainID enforced on Add.
+func (mp *Mempool) SetChainID(chainID uint64) {
+	if mp == nil || chainID == 0 {
+		return
+	}
+	mp.mu.Lock()
+	defer mp.mu.Unlock()
+	mp.chainID = chainID
+}
+
+func (mp *Mempool) effectiveChainID() uint64 {
+	mp.mu.RLock()
+	id := mp.chainID
+	mp.mu.RUnlock()
+	if id == 0 {
+		return core.ChainID
+	}
+	return id
 }
 
 func txMemoryBytes(tx *core.Transaction) int64 {
@@ -154,7 +181,7 @@ func (mp *Mempool) Add(tx *core.Transaction) error {
 	if len(tx.Data) > MaxTxDataSize {
 		return errors.New("tx data exceeds maximum size")
 	}
-	if err := tx.BasicValidate(); err != nil {
+	if err := tx.ValidateForChain(mp.effectiveChainID()); err != nil {
 		return err
 	}
 

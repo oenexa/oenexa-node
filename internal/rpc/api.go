@@ -31,6 +31,7 @@ type API struct {
 	broadcastTxFn func(*core.Transaction)
 	version       string
 	networkName   string
+	chainID       uint64
 }
 
 // SetDelegationManager sets the optional staking delegation manager for the API.
@@ -46,6 +47,29 @@ func (a *API) SetBlockStore(bs *storage.BlockStore) {
 // SetNetworkName sets the configured chain network label (e.g. "mainnet", "testnet").
 func (a *API) SetNetworkName(name string) {
 	a.networkName = name
+}
+
+// SetChainID sets the expected EIP-155/ONXC chain ID reported by RPC and enforced on tx submission.
+func (a *API) SetChainID(chainID uint64) {
+	if a == nil || chainID == 0 {
+		return
+	}
+	a.chainID = chainID
+}
+
+func (a *API) effectiveChainID() uint64 {
+	if a == nil || a.chainID == 0 {
+		return core.ChainID
+	}
+	return a.chainID
+}
+
+func (a *API) effectiveChainIDU32() uint32 {
+	id := a.effectiveChainID()
+	if id > math.MaxUint32 {
+		return math.MaxUint32
+	}
+	return uint32(id) // #nosec G115 -- clamped to MaxUint32
 }
 
 // NewAPI constructs an API handler.
@@ -134,9 +158,9 @@ func (a *API) Dispatch(req *Request) *Response {
 
 	// ── Web3 Compatibility ─────────────────────────────────────────────────
 	case "eth_chainId":
-		return okResponse(req.ID, fmt.Sprintf("0x%x", core.ChainID))
+		return okResponse(req.ID, fmt.Sprintf("0x%x", a.effectiveChainID()))
 	case "net_version":
-		return okResponse(req.ID, fmt.Sprintf("%d", core.ChainID))
+		return okResponse(req.ID, fmt.Sprintf("%d", a.effectiveChainID()))
 	case "web3_clientVersion":
 		return okResponse(req.ID, fmt.Sprintf("Oenexa/v%s", strings.TrimPrefix(a.version, "v")))
 
@@ -165,9 +189,9 @@ func (a *API) chainInfo(req *Request) *Response {
 	}
 	round := int(a.engine.Round())
 	return okResponse(req.ID, &ChainInfo{
-		ChainID:             core.ChainID,
-		ChainIdCamel:        fmt.Sprintf("%d", core.ChainID),
-		NetworkID:           core.ChainID,
+		ChainID:             a.effectiveChainIDU32(),
+		ChainIdCamel:        fmt.Sprintf("%d", a.effectiveChainID()),
+		NetworkID:           a.effectiveChainIDU32(),
 		Height:              height,
 		TipHash:             tipHash,
 		TipHashCamel:        tipHash,
@@ -361,6 +385,9 @@ func (a *API) sendRawTransaction(req *Request) *Response {
 	tx, err := gobDecodeTx(raw)
 	if err != nil {
 		return errResponse(req.ID, CodeInvalidParams, "decode tx: "+err.Error())
+	}
+	if err := tx.ValidateForChain(a.effectiveChainID()); err != nil {
+		return errResponse(req.ID, CodeInvalidParams, "tx validation: "+err.Error())
 	}
 	if a.st != nil && a.engine != nil {
 		var tipBaseFee uint64

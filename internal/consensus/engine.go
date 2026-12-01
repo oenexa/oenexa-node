@@ -3,6 +3,7 @@ package consensus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"math/bits"
@@ -17,6 +18,11 @@ import (
 	"github.com/oenexa/oenexa/internal/upgrade"
 	"github.com/oenexa/oenexa/internal/vm"
 )
+
+// ErrWrongRoundProposer indicates a block was cryptographically signed by an
+// active validator, but that validator is not the proposer for this node's
+// local BFT round (for example during a round change or catch-up).
+var ErrWrongRoundProposer = errors.New("proposal from valid validator for non-local consensus round")
 
 const (
 	BlockInterval           = 2 * time.Second
@@ -51,6 +57,7 @@ type Engine struct {
 	pool         *mempool.Mempool
 	execVM       *vm.VM
 	upgradeMgr   *upgrade.Manager
+	chainID      uint64
 
 	chainBase       uint64
 	chain           []*core.Block
@@ -105,6 +112,7 @@ func newEngineBase(
 		pool:            pool,
 		execVM:          execVM,
 		upgradeMgr:      upgradeMgr,
+		chainID:         core.ChainID,
 		chain:           []*core.Block{genesis},
 		commitCh:        make(chan *core.Block, 64),
 		lockedRound:     -1,
@@ -163,6 +171,23 @@ func (e *Engine) SetBlockLoaders(byHeight func(uint64) (*core.Block, error), byH
 	defer e.mu.Unlock()
 	e.blockByHeightFn = byHeight
 	e.blockByHashFn = byHash
+}
+
+// SetChainID configures the expected network ChainID enforced on block transactions.
+func (e *Engine) SetChainID(chainID uint64) {
+	if e == nil || chainID == 0 {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.chainID = chainID
+}
+
+func (e *Engine) effectiveChainIDLocked() uint64 {
+	if e.chainID == 0 {
+		return core.ChainID
+	}
+	return e.chainID
 }
 
 func (e *Engine) heightLocked() uint64 {
@@ -301,6 +326,11 @@ func (e *Engine) ProcessProposal(blk *core.Block) error {
 
 	proposer := e.validatorSet.ProposerForRound(height, e.round)
 	if proposer == nil || blk.Header.ValidatorAddr != proposer.Address {
+		if other := e.validatorSet.Get(blk.Header.ValidatorAddr); other != nil &&
+			len(other.PublicKey) == crypto.PublicKeySize &&
+			blk.VerifyValidatorSig(other.PublicKey) == nil {
+			return ErrWrongRoundProposer
+		}
 		return fmt.Errorf("invalid proposer")
 	}
 
@@ -335,12 +365,13 @@ func (e *Engine) ProcessProposal(blk *core.Block) error {
 	}
 
 	// Transaction validation & Merkle root verification.
+	expectedChainID := e.effectiveChainIDLocked()
 	txHashes := make([][crypto.HashSize]byte, len(blk.Txs))
 	for i, tx := range blk.Txs {
 		if tx == nil {
 			return fmt.Errorf("nil transaction at index %d", i)
 		}
-		if err := tx.BasicValidate(); err != nil {
+		if err := tx.ValidateForChain(expectedChainID); err != nil {
 			return fmt.Errorf("invalid transaction at index %d (%s): %w", i, crypto.ToHex(tx.Hash), err)
 		}
 		txHashes[i] = tx.Hash
@@ -593,6 +624,10 @@ func applyEvidenceSlashing(st *state.DB, evidence []core.EquivocationEvidence) {
 }
 
 func (e *Engine) castVoteLocked(voteType uint8, height uint64, hash [crypto.HashSize]byte) {
+	// Non-validator observer full nodes must never sign or broadcast BFT votes.
+	if e.validatorSet != nil && !e.validatorSet.Contains(e.validatorAddr) {
+		return
+	}
 	v := &Vote{
 		Type:      voteType,
 		Height:    height,

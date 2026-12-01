@@ -51,14 +51,16 @@ func TestSecurity_P2PReputationBanAndAutoDisconnect(t *testing.T) {
 func TestChaos_TwoNodeGossipPartitionAndRecovery(t *testing.T) {
 	w1, _ := crypto.NewWallet()
 	w2, _ := crypto.NewWallet()
-	n1, err := p2p.NewNode(p2p.NewIdentity(w1.PublicKey, w1.PrivateKey, ""), 0)
+	n1, err := p2p.NewNode(p2p.NewIdentity(w1.PublicKey, w1.PrivateKey, "127.0.0.1:0"), 0)
 	if err != nil {
 		t.Fatalf("NewNode 1: %v", err)
 	}
-	n2, err := p2p.NewNode(p2p.NewIdentity(w2.PublicKey, w2.PrivateKey, ""), 0)
+	defer func() { _ = n1.Close() }()
+	n2, err := p2p.NewNode(p2p.NewIdentity(w2.PublicKey, w2.PrivateKey, "127.0.0.1:0"), 0)
 	if err != nil {
 		t.Fatalf("NewNode 2: %v", err)
 	}
+	defer func() { _ = n2.Close() }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

@@ -1,70 +1,23 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "OENEXA Sovereign Layer 1 Node JSON-RPC 2.0 API",
+    "title": "OENEXA Layer-1 Node HTTP API (JSON-RPC 2.0 + Rosetta v1.4.14)",
     "version": "1.0.0",
-    "description": "JSON-RPC 2.0 endpoint for the OENEXA Layer 1 Post-Quantum Blockchain Node at rpc.oenexa.com"
+    "description": "Local and proxied HTTP endpoint for OENEXA Layer-1 Post-Quantum Node (default 127.0.0.1:8545)."
   },
   "servers": [
     {
-      "url": "https://rpc.oenexa.com",
-      "description": "Production L1 Node JSON-RPC Gateway"
+      "url": "http://127.0.0.1:8545",
+      "description": "Default local JSON-RPC 2.0 & Rosetta listener"
     }
   ],
-  "paths": {
-    "/": {
-      "post": {
-        "summary": "Execute JSON-RPC 2.0 Method",
-        "operationId": "jsonRpcHandler",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/JsonRpcRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "JSON-RPC 2.0 Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JsonRpcResponse"
-                }
-              }
-            }
-          }
-        }
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
       }
     },
-    "/healthz": {
-      "get": {
-        "summary": "Node Liveness Healthcheck",
-        "operationId": "healthcheck",
-        "responses": {
-          "200": {
-            "description": "Node healthy",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "status": { "type": "string", "example": "ok" },
-                    "block_height": { "type": "integer", "example": 572855 },
-                    "version": { "type": "string" }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  },
-  "components": {
     "schemas": {
       "JsonRpcRequest": {
         "type": "object",
@@ -74,20 +27,49 @@
             "type": "string",
             "enum": [
               "eth_blockNumber",
+              "eth_call",
+              "eth_chainId",
+              "eth_circulatingSupply",
+              "eth_gasPrice",
               "eth_getBalance",
-              "onxc_chainInfo",
-              "onxc_blockHeight",
+              "eth_getBlockByNumber",
+              "eth_getTransactionByHash",
+              "eth_getTransactionCount",
+              "eth_getTransactionReceipt",
+              "eth_sendRawTransaction",
+              "eth_totalSupply",
+              "net_version",
+              "onxc_blockByHash",
               "onxc_blockByHeight",
+              "onxc_blockHeight",
+              "onxc_call",
+              "onxc_chainInfo",
+              "onxc_feeEstimate",
+              "onxc_gasPrice",
               "onxc_getBalance",
+              "onxc_getCirculatingSupply",
+              "onxc_getConsensusStatus",
+              "onxc_getDelegations",
+              "onxc_getLatestBlocks",
+              "onxc_getQuantumSecurityReport",
               "onxc_getShieldedBalance",
+              "onxc_getStakingInfo",
+              "onxc_getTokenomics",
+              "onxc_getTotalDelegated",
+              "onxc_getTotalSupply",
+              "onxc_getTransactionByHash",
+              "onxc_getTransactionCount",
+              "onxc_getTransactionReceipt",
+              "onxc_getTurnstileStatus",
+              "onxc_recentBlocks",
               "onxc_sendRawTransaction",
-              "onxc_feeEstimate"
+              "web3_clientVersion"
             ]
           },
-          "params": { "type": "array", "items": {} },
+          "params": {},
           "id": { "oneOf": [{ "type": "string" }, { "type": "integer" }] }
         },
-        "required": ["jsonrpc", "method", "params", "id"]
+        "required": ["jsonrpc", "method", "id"]
       },
       "JsonRpcResponse": {
         "type": "object",
@@ -108,5 +90,82 @@
         "required": ["jsonrpc", "id"]
       }
     }
+  },
+  "paths": {
+    "/": {
+      "post": {
+        "summary": "Execute JSON-RPC 2.0 Method (single or batch)",
+        "operationId": "jsonRpcHandler",
+        "security": [{}, { "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/JsonRpcRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-RPC 2.0 Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/JsonRpcResponse" }
+              }
+            }
+          },
+          "401": { "description": "Missing or invalid Bearer token when rpc.auth_token is configured" },
+          "429": { "description": "Per-IP rate limit exceeded" }
+        }
+      }
+    },
+    "/healthz": {
+      "get": {
+        "summary": "HTTP Health Probe",
+        "operationId": "healthcheck",
+        "responses": { "200": { "description": "ok" } }
+      }
+    },
+    "/livez": {
+      "get": {
+        "summary": "Kubernetes Liveness Probe",
+        "operationId": "livez",
+        "responses": { "200": { "description": "alive" } }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "summary": "Kubernetes Readiness Probe",
+        "operationId": "readyz",
+        "responses": {
+          "200": { "description": "ready" },
+          "503": { "description": "not ready" }
+        }
+      }
+    },
+    "/api/status": {
+      "get": {
+        "summary": "Node Status Telemetry",
+        "operationId": "apiStatus",
+        "security": [{}, { "bearerAuth": [] }],
+        "responses": { "200": { "description": "Node telemetry JSON payload" } }
+      }
+    },
+    "/network/list": { "post": { "summary": "Rosetta Data API: /network/list", "responses": { "200": { "description": "OK" } } } },
+    "/network/status": { "post": { "summary": "Rosetta Data API: /network/status", "responses": { "200": { "description": "OK" } } } },
+    "/network/options": { "post": { "summary": "Rosetta Data API: /network/options", "responses": { "200": { "description": "OK" } } } },
+    "/account/balance": { "post": { "summary": "Rosetta Data API: /account/balance", "responses": { "200": { "description": "OK" } } } },
+    "/block": { "post": { "summary": "Rosetta Data API: /block", "responses": { "200": { "description": "OK" } } } },
+    "/block/transaction": { "post": { "summary": "Rosetta Data API: /block/transaction", "responses": { "200": { "description": "OK" } } } },
+    "/mempool": { "post": { "summary": "Rosetta Data API: /mempool", "responses": { "200": { "description": "OK" } } } },
+    "/mempool/transaction": { "post": { "summary": "Rosetta Data API: /mempool/transaction", "responses": { "200": { "description": "OK" } } } },
+    "/construction/derive": { "post": { "summary": "Rosetta Construction API: /construction/derive", "responses": { "200": { "description": "OK" } } } },
+    "/construction/preprocess": { "post": { "summary": "Rosetta Construction API: /construction/preprocess", "responses": { "200": { "description": "OK" } } } },
+    "/construction/metadata": { "post": { "summary": "Rosetta Construction API: /construction/metadata", "responses": { "200": { "description": "OK" } } } },
+    "/construction/payloads": { "post": { "summary": "Rosetta Construction API: /construction/payloads", "responses": { "200": { "description": "OK" } } } },
+    "/construction/parse": { "post": { "summary": "Rosetta Construction API: /construction/parse", "responses": { "200": { "description": "OK" } } } },
+    "/construction/combine": { "post": { "summary": "Rosetta Construction API: /construction/combine", "responses": { "200": { "description": "OK" } } } },
+    "/construction/hash": { "post": { "summary": "Rosetta Construction API: /construction/hash", "responses": { "200": { "description": "OK" } } } },
+    "/construction/submit": { "post": { "summary": "Rosetta Construction API: /construction/submit", "responses": { "200": { "description": "OK" } } } }
   }
 }

@@ -1,7 +1,11 @@
 ﻿# API Specification: oenexa-node
 
-> **Synchronous Protocol:** REST (OpenAPI 3.1) / gRPC (HTTP/2)  
-> **Base Path:** /v1  
-> **Auth:** Bearer JWT issued by id.oenexa.com (RFC 9068)  
+`oenexa-node` serves:
 
-Detailed OpenAPI specifications are maintained in /api/v1/openapi.json.
+- **JSON-RPC 2.0:** `POST /` (`onxc_*`, `eth_*`, `net_*`, `web3_*`)
+- **Coinbase Rosetta v1.4.14:** Data & Construction HTTP/JSON routes
+- **Operational Probes:** `GET /healthz`, `GET /livez`, `GET /readyz`, `GET /api/status`
+- **Prometheus Metrics (port `9090`):** `GET /metrics`, `GET /healthz`, `GET /livez`
+- **Auth:** Optional `Authorization: Bearer <rpc.auth_token>` (`subtle.ConstantTimeCompare`)
+
+Full method documentation is maintained in [`docs/API.md`](docs/API.md) and [`api/v1/openapi.json`](api/v1/openapi.json).

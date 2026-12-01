@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"errors"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -353,5 +354,45 @@ func TestConsensus_PersistentLocalSignerSurvivesRestart(t *testing.T) {
 	nextVote := &Vote{Type: VotePrevote, Height: 6, Round: 0, BlockHash: hA, Voter: w.Address, PublicKey: w.PublicKey}
 	if err := s2.SignVote(nextVote); err != nil {
 		t.Fatalf("restarted signer rejected valid next height 6: %v", err)
+	}
+}
+
+func TestConsensus_WrongRoundProposerAndChainIDValidation(t *testing.T) {
+	w0, _ := crypto.NewWallet()
+	w1, _ := crypto.NewWallet()
+	outsider, _ := crypto.NewWallet()
+	vs, _ := NewValidatorSet([]*Validator{
+		{Address: w0.Address, PublicKey: w0.PublicKey, VotingPower: 10},
+		{Address: w1.Address, PublicKey: w1.PublicKey, VotingPower: 10},
+	})
+	genesis := core.DefaultGenesisConfig([][crypto.AddressSize]byte{w0.Address, w1.Address}).Build()
+
+	eng0 := NewEngine(w0.Address, w0.PublicKey, w0.PrivateKey, vs, state.NewStateDB(), mempool.New(100), genesis, nil, nil)
+	eng1 := NewEngine(w1.Address, w1.PublicKey, w1.PrivateKey, vs, state.NewStateDB(), mempool.New(100), genesis, nil, nil)
+
+	// At height 1, round 0 proposer is w1; w0 proposing at round 0 yields ErrWrongRoundProposer.
+	blkFromW0, _, err := eng0.buildBlock(1)
+	if err != nil {
+		t.Fatalf("buildBlock w0: %v", err)
+	}
+	if err := eng1.ProcessProposal(blkFromW0); !errors.Is(err, ErrWrongRoundProposer) {
+		t.Fatalf("expected ErrWrongRoundProposer for valid validator wrong round, got: %v", err)
+	}
+
+	// Non-validator or forged signature must NOT classify as ErrWrongRoundProposer.
+	blkOutsider, _ := core.NewBlock(1, genesis.Hash, genesis.Header.StateRoot, time.Now().UnixNano(), outsider.Address, nil, 0, core.InitialBaseFee, 0)
+	_ = blkOutsider.SignHeader(outsider.PrivateKey)
+	if err := eng1.ProcessProposal(blkOutsider); err == nil || errors.Is(err, ErrWrongRoundProposer) {
+		t.Fatalf("outsider block must fail hard (not ErrWrongRoundProposer), got: %v", err)
+	}
+
+	// Cross-chain replay tx (ChainID != configured engine ChainID) inside a block must fail ProcessProposal.
+	badChainTx := core.NewTransfer(w0.Address, w1.Address, w0.PublicKey, 0, core.OneONXC, core.InitialBaseFee)
+	badChainTx.ChainID = 99
+	_ = badChainTx.Sign(w0.PrivateKey)
+	blkBadTx, _ := core.NewBlock(1, genesis.Hash, genesis.Header.StateRoot, time.Now().UnixNano(), w1.Address, []*core.Transaction{badChainTx}, badChainTx.GasLimit, core.InitialBaseFee, 0)
+	_ = blkBadTx.SignHeader(w1.PrivateKey)
+	if err := eng0.ProcessProposal(blkBadTx); err == nil {
+		t.Fatal("expected ProcessProposal to reject block with wrong-ChainID transaction")
 	}
 }

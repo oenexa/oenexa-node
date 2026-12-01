@@ -1,36 +1,27 @@
 ﻿# Architecture Specification: oenexa-node
 
-> **Domain:** Blockchain/L1  
-> **Status:** APPROVED & ACTIVE  
-> **Classification:** Enterprise Architecture Baseline  
+`oenexa-node` is the sovereign Layer-1 Post-Quantum blockchain full node and validator client for **ONXC** (`github.com/oenexa/oenexa`).
 
-## 1. Domain Purpose & Responsibilities
-Sovereign Layer 1 Native Blockchain full node client running JSON-RPC 2.0 at rpc.oenexa.com
+## Subsystem Architecture
 
-## 2. Architectural Boundaries & Invariants
-- **Single Responsibility:** oenexa-node manages exclusively its bounded context.
-- **Data Sovereignty:** Exclusively owns its datastore (db_oenexa_node). Zero cross-service database access.
-- **Inter-service Communication:** Strictly via REST/gRPC synchronous APIs or CloudEvents asynchronous message bus.
-- **Secret Management:** Dynamically fetched via Vault; zero static credentials.
+```mermaid
+flowchart TB
+    CLI["cmd/node & cmd/oenexa-cli"] --> Node["internal/node (Lifecycle & slog JSON)"]
+    Node --> Config["internal/config (TOML)"]
+    Node --> Keystore["internal/keystore (Argon2id + AES-256-GCM)"]
+    Node --> Consensus["internal/consensus (BFT Engine & Persistent Signer)"]
+    Node --> Mempool["internal/mempool (Bounded Priority Heaps + RBF)"]
+    Node --> State["internal/state (StateDB & EIP-1559 Execution)"]
+    Node --> VM["internal/vm (wazero + Deterministic Fuel Metering)"]
+    Node --> P2P["internal/p2p (libp2p GossipSub + /24 Gater)"]
+    Node --> Sync["internal/sync (Stream IBD + Full Validation)"]
+    Node --> RPC["internal/rpc + internal/rosetta (HTTP API & Probes)"]
+    Node --> Metrics["internal/metrics (Prometheus)"]
+    Node --> Upgrade["internal/upgrade (SHA-3-256 & ML-DSA-65 Releases)"]
+    State --> MPT["internal/mpt (256-bit SMT)"]
+    State --> Shielded["internal/shielded (ML-KEM-768 Notes + Turnstile)"]
+    Node --> Storage["internal/storage (LevelDB ONXBLK02 & StateStore)"]
+    MPT --> Storage
+```
 
-## 3. Component Architecture & Data Flow
-\\\mermaid
-flowchart LR
-    Client["Client / API Gateway"] -->|"REST / gRPC"| Service["oenexa-node"]
-    Service -->|"Read/Write"| DB[("Private Datastore")]
-    Service -->|"CloudEvents"| Kafka["Kafka / NATS Event Bus"]
-\\\
-"@
-
-Write-IfMissing "ROADMAP.md" @"
-# Roadmap: oenexa-node
-
-## Q1 2026 - Q2 2026: Foundation & High Availability
-- [x] Initial service scaffolding and domain interface definition.
-- [x] GitOps pipeline integration via ArgoCD.
-- [x] Enterprise observability (Prometheus/Grafana) integration.
-
-## Q3 2026 - Q4 2026: Scale & Optimization
-- [ ] Automated chaos engineering resilience validation.
-- [ ] Post-quantum cryptography readiness audit.
-- [ ] Multi-region active-active read replica support.
+For full wire specifications and cryptographic invariants, see [`docs/PROTOCOL.md`](docs/PROTOCOL.md).

@@ -1,65 +1,60 @@
 ﻿# Operations Runbook: oenexa-node
 
 ## Service Overview
+
 - **Service Name:** `oenexa-node`
 - **Role:** Layer-1 Post-Quantum Sovereign Blockchain Node (ONXC)
-- **Consensus:** NIST ML-DSA-65 / ML-KEM-768 / SHA-3-256 + PoS BFT Engine
-- **JSON-RPC Port:** `8545` (Internal / Proxied via Caddy TLS at `/rpc`)
-- **P2P Gossip Port:** `8765` (Public TCP)
-- **Prometheus Metrics Port:** `9090` (Internal `/metrics`)
-
-## Incident Escalation Matrix
-- **Level 1:** SRE / On-Call Node Operator
-- **Level 2:** Core Protocol Engineers (`@oenexa/blockchain-core`)
-- **Level 3:** Enterprise Architecture & Security Board
+- **Cryptography:** `ML-DSA-65` (FIPS 204), `ML-KEM-768` (FIPS 203), `SHA-3-256` (FIPS 202)
+- **JSON-RPC / Rosetta Port:** `8545` (default bind `127.0.0.1:8545`)
+- **P2P Port:** `8765` (TCP libp2p GossipSub & direct sync streams)
+- **Prometheus Metrics Port:** `9090` (`GET /metrics`, `/healthz`, `/livez`)
 
 ## Quick Diagnostic Commands
 
-### 1. Check Container & Process Health
-```bash
-# Check Docker container status and health state
-docker ps --filter name=oenexa-node
+### 1. Health & Readiness Probes
 
-# Inspect health check details directly
-docker inspect --format='{{json .State.Health}}' oenexa-node | jq .
+```bash
+curl -fsS http://127.0.0.1:8545/livez
+curl -fsS http://127.0.0.1:8545/readyz
+curl -fsS http://127.0.0.1:9090/metrics | grep '^onxc_'
 ```
 
-### 2. Live JSON-RPC Node Diagnostics
+### 2. Live JSON-RPC Diagnostics
+
 ```bash
-# Query Current Block Height
+# Query current chain info (add -H "Authorization: Bearer ${ONXC_RPC_TOKEN}" if auth_token is configured)
 curl -s -X POST http://127.0.0.1:8545 \
   -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","method":"onxc_blockHeight","params":[],"id":1}' | jq .
+  -d '{"jsonrpc":"2.0","method":"onxc_chainInfo","params":[],"id":1}'
 
-# Query Node Network & Peer Count
+# Query current block height
 curl -s -X POST http://127.0.0.1:8545 \
   -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","method":"net_peerCount","params":[],"id":1}' | jq .
-
-# Query Node Synchronization Status
-curl -s -X POST http://127.0.0.1:8545 \
-  -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","method":"onxc_syncing","params":[],"id":1}' | jq .
+  -d '{"jsonrpc":"2.0","method":"onxc_blockHeight","params":[],"id":2}'
 ```
 
-### 3. Log Stream & Prometheus Metrics
-```bash
-# Follow live consensus and block production logs
-docker logs -f --tail=100 oenexa-node
+## Incident Remediation Procedures
 
-# Probe Prometheus metrics endpoint
-curl -s http://127.0.0.1:9090/metrics | grep -E "oenexa_|consensus_|block_height"
-```
+### Stalled Sync or Lagging Height
 
-## Emergency Procedures
-
-### Node Stalled or Block Sync Lagging
-1. Verify network connectivity on P2P port 8765:
+1. Verify P2P TCP connectivity on port `8765` and confirm `peer_count > 0` in `onxc_chainInfo`.
+2. Stop the node cleanly (`SIGTERM`) and verify database integrity:
    ```bash
-   nc -zv 127.0.0.1 8765
+   ./bin/oenexa-node db verify --datadir /var/lib/oenexa
    ```
-2. Restart the node container cleanly without impacting other services:
+3. If indexes are inconsistent, rebuild them offline:
    ```bash
-   docker compose -f docker-compose.prod.yml up -d --no-deps oenexa-node
+   ./bin/oenexa-node db reindex --datadir /var/lib/oenexa
    ```
-3. Verify resumption of block height progression within 30 seconds.
+
+### Corrupt Store or Failed Upgrade Rollback
+
+1. Stop `oenexa-node` (`systemctl stop oenexa-node` or `docker compose stop oenexa-node`).
+2. Restore the previous verified binary or container tag.
+3. Restore the latest known-good database snapshot:
+   ```bash
+   ./bin/oenexa-node db restore --datadir /var/lib/oenexa --from /var/backups/oenexa/latest
+   ```
+4. Start the node and confirm `GET /readyz` returns HTTP `200`.
+
+For full procedures, see [`docs/OPERATOR_GUIDE.md`](docs/OPERATOR_GUIDE.md) and [`docs/TROUBLESHOOTING_AND_OPERATIONS_MANUAL.md`](docs/TROUBLESHOOTING_AND_OPERATIONS_MANUAL.md).
