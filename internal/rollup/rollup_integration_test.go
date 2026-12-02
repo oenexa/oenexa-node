@@ -14,23 +14,23 @@ func TestRollupEndToEnd(t *testing.T) {
 	// 1. Initialize Sequencer
 	seq := rollup.NewSequencer()
 
-	// 2. Fund some L2 accounts (mocking a bridge deposit)
+	// 2. Credit initial L2 account balances for batch settlement test
 	l2State := seq.GetL2State()
-	
+
 	// Create keys
 	w1, _ := crypto.NewWallet()
 	addr1 := w1.Address
-	
+
 	w2, _ := crypto.NewWallet()
 	addr2 := w2.Address
 
 	l2State.SetAccount(addr1, &state.Account{Balance: 1000})
 	l2State.SetAccount(addr2, &state.Account{Balance: 0})
-	
+
 	// Genesis Root
 	genesisRoot := l2State.CommitRoot()
 	seq.SetLastRoot(genesisRoot)
-	
+
 	// Prototype limitation: CommitRoot clears the dirty map, but our GetAccount
 	// only reads from the dirty map. Restore for execution.
 	l2State.SetAccount(addr1, &state.Account{Balance: 1000})
@@ -65,7 +65,6 @@ func TestRollupEndToEnd(t *testing.T) {
 		t.Fatalf("failed to build batch: %v", err)
 	}
 
-
 	if err := bridge.SubmitBatch(batch); err != nil {
 		t.Fatalf("L1 bridge rejected batch: %v", err)
 	}
@@ -74,6 +73,6 @@ func TestRollupEndToEnd(t *testing.T) {
 	if bridge.GetL2Root() != batch.PostRoot {
 		t.Fatalf("L1 bridge root mismatch. Expected %x, got %x", batch.PostRoot, bridge.GetL2Root())
 	}
-	
+
 	t.Logf("Successfully processed L2 batch with ZK-STARK. New L2 Root: %x", bridge.GetL2Root())
 }

@@ -8,4 +8,4 @@
 We need an immutable, transparent method to record architectural and design decisions for oenexa-node.
 
 ## Decision Outcome
-We will use Architectural Decision Records (ADRs) following the MADR format within the \/adr/\ directory of this repository.
+We will use Architectural Decision Records (ADRs) following the MADR format within the [`adr/`](.) directory of this repository.

@@ -51,13 +51,13 @@ This is the fastest method if you are creating a server through [console.scalewa
 1. Choose your plan:
    - **Testnet / Devnet:** e.g., `DEV1-M` or `PLAY2-NANO` / `EM-A210R-HDD`.
    - **Mainnet Validator:** e.g., `PRO2-M` or `EM-B1110X-SATA` / `EM-T110X-NVME` (4+ vCPUs, 8GB+ RAM, NVMe).
-2. Choose OS Image: **Ubuntu 22.04 LTS** or **Ubuntu 24.04 LTS** (or Debian 12).
+2. Choose OS Image: **Ubuntu 24.04 LTS** / **Ubuntu 26.04 LTS** (or Ubuntu 22.04 LTS / Debian 12).
 
 ### Step 3: Paste Cloud-init Script
 1. Scroll down to **Advanced Options**.
 2. Locate the text area labeled:
    > **Cloud-init configuration \***
-3. Open [`scaleway-cloud-init.yaml`](file:///c:/workspace/repo/oenexa-node/scaleway-cloud-init.yaml) from this repository.
+3. Open [`scaleway-cloud-init.yaml`](../scaleway-cloud-init.yaml) from this repository.
 4. Copy the entire file contents and paste them directly into the **Cloud-init configuration \*** field.
 5. *(Optional)* Modify any variables at lines 73–95 in the embedded `/opt/oenexa/.env` block:
    - `ONXC_PASSWORD`: Custom keystore password (or leave blank to auto-generate a 48-char random secret).

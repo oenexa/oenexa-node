@@ -1,0 +1,212 @@
+package consensus
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"sort"
+	"time"
+
+	"github.com/oenexa/oenexa/internal/core"
+	"github.com/oenexa/oenexa/internal/crypto"
+	"github.com/oenexa/oenexa/internal/state"
+)
+
+var (
+	blockInterval = BlockInterval
+	applyTxFunc   = state.ApplyTransaction
+	newBlockFunc  = core.NewBlock
+)
+
+func (e *Engine) produceBlock(_ context.Context) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if e.roundStartedAt.IsZero() {
+		e.roundStartedAt = time.Now()
+	} else if time.Since(e.roundStartedAt) >= RoundTimeout && e.step != StepCommit {
+		e.advanceRoundLocked()
+	}
+
+	height := e.heightLocked()
+	proposer := e.validatorSet.ProposerForRound(height, e.round)
+	if proposer == nil || proposer.Address != e.validatorAddr {
+		return nil
+	}
+	if e.step != StepPropose {
+		return nil
+	}
+
+	blk, newState, txRes, err := e.buildBlockWithResults(height)
+	if err != nil {
+		return fmt.Errorf("buildBlock: %w", err)
+	}
+
+	e.proposal = blk
+	e.proposalState = newState
+	e.proposalResults = txRes
+	e.step = StepPrevote
+
+	log.Printf("[consensus] Proposing block %d (%x)", height, blk.Hash[:4])
+	if e.OnBlockBroadcast != nil {
+		e.OnBlockBroadcast(blk)
+	}
+	e.castVoteLocked(VotePrevote, height, blk.Hash)
+	return nil
+}
+
+// PendingEvidence returns currently buffered, unapplied equivocation proofs in deterministic order.
+func (e *Engine) PendingEvidence() []core.EquivocationEvidence {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.collectEvidenceLocked()
+}
+
+func (e *Engine) collectEvidenceLocked() []core.EquivocationEvidence {
+	if len(e.pendingEvidence) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(e.pendingEvidence))
+	for k := range e.pendingEvidence {
+		if !e.appliedEvidence[k] {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	if len(keys) > MaxEvidencePerBlock {
+		keys = keys[:MaxEvidencePerBlock]
+	}
+	out := make([]core.EquivocationEvidence, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, e.pendingEvidence[k])
+	}
+	return out
+}
+
+func evidenceKey(ev core.EquivocationEvidence) string {
+	return fmt.Sprintf("%s:%d:%d:%d", crypto.ToHex(ev.Voter), ev.Height, ev.Round, ev.VoteType)
+}
+
+func (e *Engine) verifyEvidenceLocked(ev core.EquivocationEvidence, currentHeight uint64) error {
+	if ev.HashA == ev.HashB {
+		return fmt.Errorf("equivocation hashes are identical")
+	}
+	if ev.Height == 0 || ev.Height > currentHeight {
+		return fmt.Errorf("invalid evidence height %d", ev.Height)
+	}
+	if !e.validatorSet.Contains(ev.Voter) {
+		return fmt.Errorf("evidence voter not in validator set")
+	}
+	if e.appliedEvidence[evidenceKey(ev)] {
+		return fmt.Errorf("duplicate equivocation evidence already applied")
+	}
+	vA := &Vote{
+		Type:      ev.VoteType,
+		Height:    ev.Height,
+		Round:     ev.Round,
+		BlockHash: ev.HashA,
+		Voter:     ev.Voter,
+		PublicKey: ev.PublicKey,
+		Signature: ev.SigA,
+	}
+	vB := &Vote{
+		Type:      ev.VoteType,
+		Height:    ev.Height,
+		Round:     ev.Round,
+		BlockHash: ev.HashB,
+		Voter:     ev.Voter,
+		PublicKey: ev.PublicKey,
+		Signature: ev.SigB,
+	}
+	if err := vA.Verify(); err != nil {
+		return fmt.Errorf("invalid evidence vote A: %w", err)
+	}
+	if err := vB.Verify(); err != nil {
+		return fmt.Errorf("invalid evidence vote B: %w", err)
+	}
+	return nil
+}
+
+func applyEvidenceSlashing(st *state.DB, evidence []core.EquivocationEvidence) {
+	if st == nil || len(evidence) == 0 {
+		return
+	}
+	seenVoter := make(map[[crypto.AddressSize]byte]bool, len(evidence))
+	for _, ev := range evidence {
+		if seenVoter[ev.Voter] {
+			continue
+		}
+		seenVoter[ev.Voter] = true
+		acc := st.GetAccount(ev.Voter)
+		if acc != nil && acc.Balance > 0 {
+			penalty := acc.Balance / 10
+			acc.Balance -= penalty
+			st.SetAccount(ev.Voter, acc)
+		}
+	}
+}
+
+func (e *Engine) commit(blk *core.Block, snap *state.DB) error {
+	return e.commitWithResultsLocked(blk, snap, nil)
+}
+
+func (e *Engine) commitWithResultsLocked(blk *core.Block, snap *state.DB, results []*state.TxResult) error {
+	e.state.Apply(snap)
+
+	for _, ev := range blk.Evidence {
+		k := evidenceKey(ev)
+		if !e.appliedEvidence[k] {
+			e.validatorSet.Slash(ev.Voter, 1)
+			e.appliedEvidence[k] = true
+			delete(e.pendingEvidence, k)
+		}
+	}
+
+	if e.OnBlockCommitted != nil {
+		if err := e.OnBlockCommitted(blk, results); err != nil {
+			return err
+		}
+	}
+
+	if e.pool != nil {
+		e.pool.PurgeCommitted(blk.Txs)
+		e.pool.PruneStale(e.state)
+	}
+	e.appendChainLocked(blk)
+
+	reward := core.BlockReward(blk.Header.Height)
+	log.Printf("[consensus] block height=%d hash=%s txs=%d gas=%d baseFee=%d burned=%d nano-ONXC reward=%d ONXC",
+		blk.Header.Height,
+		crypto.ToHex(blk.Hash)[:16]+"…",
+		len(blk.Txs),
+		blk.Header.GasUsed,
+		blk.Header.BaseFee,
+		blk.Header.BurnedFees,
+		reward/core.OneONXC,
+	)
+
+	select {
+	case e.commitCh <- blk:
+	default:
+	}
+
+	if e.upgradeMgr != nil {
+		e.upgradeMgr.OnBlock(blk.Header.Height)
+	}
+	return nil
+}
+
+// Commit finalizes a block: applies state, purges mempool, appends to chain. Exported for tests and tooling.
+func (e *Engine) Commit(blk *core.Block, snap *state.DB) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.commit(blk, snap)
+}
+
+// CommitWithResults finalizes a block together with the execution results returned
+// by BuildBlockWithResults, so persistence hooks can store accurate receipts.
+func (e *Engine) CommitWithResults(blk *core.Block, snap *state.DB, results []*state.TxResult) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.commitWithResultsLocked(blk, snap, results)
+}

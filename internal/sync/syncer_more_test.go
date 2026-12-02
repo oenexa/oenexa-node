@@ -53,7 +53,7 @@ func TestSyncer_Run_ContextCancel(t *testing.T) {
 }
 
 func TestSyncer_trySync(t *testing.T) {
-	// Set up a mock engine and node
+	// Set up an in-memory consensus engine and P2P node
 	st := state.NewStateDB()
 
 	// Create validator key
@@ -68,7 +68,7 @@ func TestSyncer_trySync(t *testing.T) {
 
 	engine := consensus.NewEngine(w.Address, w.PublicKey, w.PrivateKey, vs, st, nil, genesis, nil, nil)
 
-	// mock node needs a network
+	// Syncer expects a running P2P node
 	ident := p2p.NewIdentity(w.PublicKey, w.PrivateKey, "127.0.0.1:0")
 	node, _ := p2p.NewNode(ident, 0)
 

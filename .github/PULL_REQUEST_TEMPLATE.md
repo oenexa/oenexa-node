@@ -24,7 +24,7 @@ Closes #<!-- Issue Number -->
 - [ ] Input validation and output sanitization implemented according to OWASP Top 10.
 - [ ] Authentication and authorization scopes enforced.
 - [ ] Audit logging added for state changes and financial operations.
-- [ ] Dependency vulnerabilities verified with 	rivy and snyk.
+- [ ] Dependency vulnerabilities verified with `govulncheck` / `trivy`.
 
 ## Testing & Quality Assurance
 - [ ] Unit test coverage >= 85% on new code.

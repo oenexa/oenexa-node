@@ -39,6 +39,7 @@ Run every command from a clean checkout (`GOWORK=off` isolates from any parent `
   go test -mod=readonly -run='^$' -fuzz=FuzzWASMInstrumentGas -fuzztime=5s ./internal/vm
   go test -mod=readonly -run='^$' -fuzz=FuzzTransactionGobDecode -fuzztime=5s ./test
   ```
+- [ ] **SRP Line Count (`< 385` lines):** Confirm no `.go` file is `>= 385` lines (`< 385`).
 - [ ] **Tracked secret check:** Confirm no `.env` (non-template), `.pem`, `.key`, `keystore.json`, or hardcoded secrets in `deploy/` or `configs/`.
 
 ---

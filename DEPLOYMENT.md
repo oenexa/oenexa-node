@@ -1,15 +1,22 @@
-﻿# Deployment Guide: oenexa-node
+﻿# Deployment Guide: `oenexa-node`
 
-## GitOps Architecture
+## Deployment Models
 
-All deployments to Staging and Production are managed declaratively by **ArgoCD**.
+1. **Docker Compose (Standalone / Production):**
+   - Local/devnet standalone node (+ optional Prometheus/Grafana/Explorer profiles): [`docker-compose.yml`](docker-compose.yml)
+   - Hardened production stack (`ghcr.io/oenexa/oenexa-node:latest`, Caddy TLS proxy, Prometheus, Grafana): [`docker-compose.prod.yml`](docker-compose.prod.yml)
+2. **Kubernetes (`deploy/`):**
+   - Base manifests: [`deploy/base/kustomization.yaml`](deploy/base/kustomization.yaml)
+   - Staging overlay (`staging-oenexa-node`, namespace `oenexa-staging`): [`deploy/overlays/staging/kustomization.yaml`](deploy/overlays/staging/kustomization.yaml)
+   - Production overlay (`prod-oenexa-node`, namespace `oenexa-production`): [`deploy/overlays/production/kustomization.yaml`](deploy/overlays/production/kustomization.yaml)
+3. **Bare-Metal `systemd` / Scaleway Cloud:**
+   - Systemd unit: [`configs/oenexa-node.service`](configs/oenexa-node.service)
+   - Scaleway provisioning: [`scaleway-cloud-init.yaml`](scaleway-cloud-init.yaml) and [`scaleway-deploy.sh`](scaleway-deploy.sh) (see [`docs/SCALEWAY_DEPLOYMENT_GUIDE.md`](docs/SCALEWAY_DEPLOYMENT_GUIDE.md)).
 
-- **Staging Application:** \oenexa-staging-oenexa-node\
-- **Production Application:** \oenexa-prod-oenexa-node\
+## Continuous Integration & Delivery Process
 
-## Continuous Delivery Process
- 
-1. PR merged to `main` triggers CI pipeline (lint, test, security scan, docker build).
-2. Signed container image pushed to internal container registry with Cosign.
-3. ArgoCD detects updated tag in Git and reconciles cluster state.
-4. Health checks verified before traffic shift.
+1. Pull requests and pushes to `main` run [`.github/workflows/ci.yml`](.github/workflows/ci.yml) on `ubuntu-latest`: static builds (`CGO_ENABLED=0`), `go vet`, `golangci-lint`, `gosec`, `govulncheck`, race-enabled `go test -race`, fuzz smoke tests, SRP `< 385`-line verification, and submodule tests.
+2. On `main`, the multi-arch container image is built from [`Dockerfile`](Dockerfile) (`scratch`, non-root UID `65532`) and pushed to `ghcr.io/oenexa/oenexa-node`.
+3. Optional target-server deployments remain gated by repository configuration (`vars.ENABLE_VPS_DEPLOY == 'true'` and `secrets.SERVER_SSH_KEY`), and operators verify `/livez`, `/readyz`, and `/metrics` after rollout.
+
+See [`docs/OPERATOR_GUIDE.md`](docs/OPERATOR_GUIDE.md) and [`docs/RELEASE_CHECKLIST.md`](docs/RELEASE_CHECKLIST.md) for backup, upgrade, and rollback procedures.

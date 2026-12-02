@@ -8,7 +8,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ghcr.io/oenexa/oenexa-explore:v1.0.0
+    image: ghcr.io/oenexa/oenexa-node:latest
     container_name: oenexa-node
     restart: unless-stopped
     environment:
@@ -100,4 +100,4 @@ volumes:
 networks:
   oenexa-net:
     name: oenexa-net
-    external: true
+    driver: bridge

@@ -87,6 +87,7 @@ systemctl restart fail2ban > /dev/null 2>&1
 echo -e "${BLUE}[5/7] Deploying OENEXA Configuration & Orchestration Files...${NC}"
 if [ ! -f "$ROOT_DIR/.env" ]; then
   AUTO_PASS=$(openssl rand -hex 24)
+  AUTO_GRAFANA_PASS=$(openssl rand -hex 16)
   cat << EOF > "$ROOT_DIR/.env"
 ONXC_PASSWORD=${AUTO_PASS}
 NETWORK_MODE=standalone-miner
@@ -97,7 +98,7 @@ METRICS_PORT=9090
 EXPLORER_PORT=80
 DOMAIN_NAME=
 GITHUB_TOKEN=
-GRAFANA_PASSWORD=admin
+GRAFANA_PASSWORD=${AUTO_GRAFANA_PASS}
 EOF
   chmod 600 "$ROOT_DIR/.env"
 fi
@@ -138,7 +139,7 @@ enabled     = true
 listen_addr = "0.0.0.0:9090"
 
 [upgrade]
-release_url    = "https://api.github.com/repos/oenexa/oenexa-explore/releases/latest"
+release_url    = "https://api.github.com/repos/oenexa/oenexa-node/releases/latest"
 check_interval = "1h"
 auto_apply     = false
 EOF
@@ -251,20 +252,24 @@ cd "$ROOT_DIR/src"
 ENV_FILE="$ROOT_DIR/.env"
 GH_TOKEN=$(grep '^GITHUB_TOKEN=' "$ENV_FILE" | cut -d '=' -f2-)
 
-if [ ! -d "$ROOT_DIR/src/oenexa-node" ]; then
+clone_repo() {
+  local repo_url="$1"
+  local dest="$2"
   if [ -n "$GH_TOKEN" ]; then
-    git clone "https://${GH_TOKEN}@github.com/oenexa/oenexa-explore.git" "$ROOT_DIR/src/oenexa-node" || true
+    local auth_hdr
+    auth_hdr=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+    git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_hdr}" clone "$repo_url" "$dest" || true
   else
-    git clone "https://github.com/oenexa/oenexa-explore.git" "$ROOT_DIR/src/oenexa-node" || true
+    git clone "$repo_url" "$dest" || true
   fi
+}
+
+if [ ! -d "$ROOT_DIR/src/oenexa-node" ]; then
+  clone_repo "https://github.com/oenexa/oenexa-node.git" "$ROOT_DIR/src/oenexa-node"
 fi
 
 if [ ! -d "$ROOT_DIR/src/oenexa-explorer" ]; then
-  if [ -n "$GH_TOKEN" ]; then
-    git clone "https://${GH_TOKEN}@github.com/oenexa/oenexa-explorer.git" "$ROOT_DIR/src/oenexa-explorer" || true
-  else
-    git clone "https://github.com/oenexa/oenexa-explorer.git" "$ROOT_DIR/src/oenexa-explorer" || true
-  fi
+  clone_repo "https://github.com/oenexa/oenexa-explorer.git" "$ROOT_DIR/src/oenexa-explorer"
 fi
 
 chown -R oenexa:oenexa "$ROOT_DIR"

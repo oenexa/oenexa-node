@@ -102,8 +102,8 @@ write_files:
       # Optional GitHub Token for cloning private repositories
       GITHUB_TOKEN=
 
-      # Monitoring (Grafana password if monitoring profile is enabled)
-      GRAFANA_PASSWORD=admin
+      # Monitoring (Grafana password; auto-generated during cloud-init if left blank)
+      GRAFANA_PASSWORD=
 
   # ── D. Layer-1 Node TOML Configuration (Production) ─────────────────────────
   - path: /opt/oenexa/configs/node.toml
@@ -144,8 +144,8 @@ write_files:
       enabled     = true
       listen_addr = "0.0.0.0:9090"
 
-      [upgrade]
-      release_url    = "https://api.github.com/repos/oenexa/oenexa-explore/releases/latest"
+            [upgrade]
+      release_url    = "https://api.github.com/repos/oenexa/oenexa-node/releases/latest"
       check_interval = "1h"
       auto_apply     = false
 
@@ -223,7 +223,7 @@ write_files:
     content: |
       [Unit]
       Description=OENEXA (ONXC) Quantum-Shielded Layer-1 Blockchain Stack
-      Documentation=https://github.com/oenexa/oenexa-explore
+      Documentation=https://github.com/oenexa/oenexa-node
       After=docker.service network-online.target
       Requires=docker.service
       Wants=network-online.target
@@ -361,7 +361,7 @@ runcmd:
   - systemctl enable fail2ban >> /var/log/oenexa-deploy.log 2>&1
   - systemctl restart fail2ban >> /var/log/oenexa-deploy.log 2>&1
 
-  # Step F: Generate Secure Keystore Password if None Provided
+  # Step F: Generate Secure Random Passwords if None Provided
   - |
     ENV_FILE="/opt/oenexa/.env"
     EXISTING_PASS=$(grep '^ONXC_PASSWORD=' "$ENV_FILE" | cut -d '=' -f2-)
@@ -370,6 +370,12 @@ runcmd:
       sed -i "s/^ONXC_PASSWORD=.*/ONXC_PASSWORD=${AUTO_PASS}/" "$ENV_FILE"
       echo "[Security] Generated 48-char random ONXC_PASSWORD and saved to $ENV_FILE" >> /var/log/oenexa-deploy.log
     fi
+    EXISTING_GRAFANA=$(grep '^GRAFANA_PASSWORD=' "$ENV_FILE" | cut -d '=' -f2-)
+    if [ -z "$EXISTING_GRAFANA" ]; then
+      AUTO_GRAFANA=$(openssl rand -hex 16)
+      sed -i "s/^GRAFANA_PASSWORD=.*/GRAFANA_PASSWORD=${AUTO_GRAFANA}/" "$ENV_FILE"
+      echo "[Security] Generated random GRAFANA_PASSWORD and saved to $ENV_FILE" >> /var/log/oenexa-deploy.log
+    fi
 
   # Step G: Clone or Prepare Source Repositories
   - |
@@ -377,22 +383,26 @@ runcmd:
     ENV_FILE="/opt/oenexa/.env"
     GH_TOKEN=$(grep '^GITHUB_TOKEN=' "$ENV_FILE" | cut -d '=' -f2-)
 
+    clone_repo() {
+      local repo_url="$1"
+      local dest="$2"
+      if [ -n "$GH_TOKEN" ]; then
+        local auth_hdr
+        auth_hdr=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+        git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_hdr}" clone "$repo_url" "$dest" >> /var/log/oenexa-deploy.log 2>&1 || true
+      else
+        git clone "$repo_url" "$dest" >> /var/log/oenexa-deploy.log 2>&1 || true
+      fi
+    }
+
     # Clone oenexa-node
     if [ ! -d "/opt/oenexa/src/oenexa-node" ]; then
-      if [ -n "$GH_TOKEN" ]; then
-        git clone "https://${GH_TOKEN}@github.com/oenexa/oenexa-explore.git" /opt/oenexa/src/oenexa-node >> /var/log/oenexa-deploy.log 2>&1 || true
-      else
-        git clone "https://github.com/oenexa/oenexa-explore.git" /opt/oenexa/src/oenexa-node >> /var/log/oenexa-deploy.log 2>&1 || true
-      fi
+      clone_repo "https://github.com/oenexa/oenexa-node.git" /opt/oenexa/src/oenexa-node
     fi
 
     # Clone oenexa-explorer
     if [ ! -d "/opt/oenexa/src/oenexa-explorer" ]; then
-      if [ -n "$GH_TOKEN" ]; then
-        git clone "https://${GH_TOKEN}@github.com/oenexa/oenexa-explorer.git" /opt/oenexa/src/oenexa-explorer >> /var/log/oenexa-deploy.log 2>&1 || true
-      else
-        git clone "https://github.com/oenexa/oenexa-explorer.git" /opt/oenexa/src/oenexa-explorer >> /var/log/oenexa-deploy.log 2>&1 || true
-      fi
+      clone_repo "https://github.com/oenexa/oenexa-explorer.git" /opt/oenexa/src/oenexa-explorer
     fi
     chown -R oenexa:oenexa /opt/oenexa/src
 

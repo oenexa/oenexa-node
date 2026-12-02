@@ -6,7 +6,7 @@ import (
 )
 
 func TestSecurity_MultisigDuplicateOwnerReplayBlocked(t *testing.T) {
-	defer resetMocks()
+	defer resetHostHooks()
 
 	store := make(map[string][]byte)
 	WriteState = func(key, value []byte) {
@@ -63,7 +63,7 @@ func TestSecurity_MultisigDuplicateOwnerReplayBlocked(t *testing.T) {
 }
 
 func TestSecurity_MultisigInitGuardsAndDistinctKeys(t *testing.T) {
-	defer resetMocks()
+	defer resetHostHooks()
 
 	store := make(map[string][]byte)
 	WriteState = func(key, value []byte) {

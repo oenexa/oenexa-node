@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     OENEXA (ONXC) — Unified Docker Deployment & Runner Script (PowerShell)
     Clones latest main branch of backend and frontend, builds, and runs via Docker.
@@ -18,6 +18,8 @@
     Web3 JSON-RPC port (default: 8545).
 .PARAMETER Branch
     Git branch to clone from GitHub (default: main).
+.PARAMETER WithExplorer
+    Also clone and launch the decoupled oenexa-explorer UI container from GitHub.
 #>
 [CmdletBinding()]
 param(
@@ -26,6 +28,7 @@ param(
     [switch]$Stop,
     [switch]$Logs,
     [switch]$Status,
+    [switch]$WithExplorer,
     [int]$Port = 3000,
     [int]$RpcPort = 8545,
     [int]$MetricsPort = 9090,
@@ -36,7 +39,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$NodeRepo = "https://github.com/oenexa/oenexa-explore.git"
+$NodeRepo = "https://github.com/oenexa/oenexa-node.git"
 $ExplorerRepo = "https://github.com/oenexa/oenexa-explorer.git"
 
 if ($Stop) {
@@ -44,8 +47,8 @@ if ($Stop) {
     if (Test-Path "$DeployDir/docker-compose.yml") {
         docker compose -f "$DeployDir/docker-compose.yml" down
     } else {
-        docker stop oenexa-frontend oenexa-node 2>$null
-        docker rm oenexa-frontend oenexa-node 2>$null
+        docker stop oenexa-explorer oenexa-node 2>$null
+        docker rm oenexa-explorer oenexa-node 2>$null
     }
     Write-Host "✓ All OENEXA services stopped." -ForegroundColor Green
     return
@@ -133,61 +136,43 @@ if (Test-Path "oenexa-node/.git") {
 }
 Write-Host "      ✓ Backend oenexa-node ready."
 
-if (Test-Path "oenexa-explorer/.git") {
-    Write-Host "      Updating existing oenexa-explorer repository..."
-    Set-Location oenexa-explorer
-    git fetch origin $Branch 2>$null
-    git checkout $Branch 2>$null
-    git pull origin $Branch 2>$null
-    Set-Location $deployRoot
-} else {
-    Write-Host "      Cloning oenexa-explorer ($ExplorerRepo) branch $Branch..."
-    $cloneOk = $false
-    try {
-        git clone -b $Branch --depth 1 $ExplorerRepo oenexa-explorer 2>$null
-        if ($LASTEXITCODE -eq 0) { $cloneOk = $true }
-    } catch {}
-
-    if (-not $cloneOk) {
-        Write-Host "      Cloning from local repository workspace as fallback..." -ForegroundColor Yellow
-        if (Test-Path "../../oenexa-explorer") {
-            Copy-Item -Recurse "../../oenexa-explorer" "./oenexa-explorer"
-        } elseif (Test-Path "../oenexa-explorer") {
-            Copy-Item -Recurse "../oenexa-explorer" "./oenexa-explorer"
-        }
+if ($WithExplorer) {
+    if (Test-Path "oenexa-explorer/.git") {
+        Write-Host "      Updating existing oenexa-explorer repository..."
+        Set-Location oenexa-explorer
+        git fetch origin $Branch 2>$null
+        git checkout $Branch 2>$null
+        git pull origin $Branch 2>$null
+        Set-Location $deployRoot
+    } else {
+        Write-Host "      Cloning oenexa-explorer ($ExplorerRepo) branch $Branch..."
+        git clone -b $Branch --depth 1 $ExplorerRepo oenexa-explorer
     }
+    Write-Host "      ✓ Explorer oenexa-explorer ready."
 }
-Write-Host "      ✓ Explorer oenexa-explorer ready."
+
+# Generate or preserve keystore passphrase in git-ignored workspace .env
+$envFile = Join-Path $deployRoot ".env"
+$onxcPassword = $env:ONXC_PASSWORD
+if ([string]::IsNullOrWhiteSpace($onxcPassword) -and (Test-Path $envFile)) {
+    $line = Get-Content $envFile | Where-Object { $_ -match '^ONXC_PASSWORD=' } | Select-Object -First 1
+    if ($line) { $onxcPassword = ($line -split '=', 2)[1].Trim() }
+}
+if ([string]::IsNullOrWhiteSpace($onxcPassword)) {
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    $bytes = New-Object byte[] 24
+    $rng.GetBytes($bytes)
+    $rng.Dispose()
+    $onxcPassword = ($bytes | ForEach-Object { $_.ToString("x2") }) -join ""
+}
+Set-Content -Path $envFile -Value "ONXC_PASSWORD=$onxcPassword" -Encoding utf8
 
 # 4. Generate docker-compose.yml
 Write-Host "`n[4/5] Generating Docker orchestration manifests..." -ForegroundColor Blue
 
-$composeContent = @"
-services:
-  oenexa-node:
-    build:
-      context: ./oenexa-node
-      dockerfile: Dockerfile
-    image: oenexa-node:latest
-    container_name: oenexa-node
-    restart: unless-stopped
-    environment:
-      - ONXC_PASSWORD=devpassword
-    ports:
-      - "${P2pPort}:8765"
-      - "${RpcPort}:8545"
-      - "${MetricsPort}:9090"
-    volumes:
-      - onxc-chain-data:/data
-      - ./oenexa-node/configs/docker-devnet.toml:/data/config.toml:ro
-    command: >
-      start
-      --config /data/config.toml
-      --datadir /data
-      --miner
-      --metrics
-    networks:
-      - oenexa-net
+$explorerService = ""
+if ($WithExplorer) {
+    $explorerService = @"
 
   oenexa-explorer:
     build:
@@ -202,6 +187,35 @@ services:
       - oenexa-node
     networks:
       - oenexa-net
+"@
+}
+
+$composeContent = @"
+services:
+  oenexa-node:
+    build:
+      context: ./oenexa-node
+      dockerfile: Dockerfile
+    image: oenexa-node:latest
+    container_name: oenexa-node
+    restart: unless-stopped
+    environment:
+      - ONXC_PASSWORD=`${ONXC_PASSWORD}
+    ports:
+      - "${P2pPort}:8765"
+      - "${RpcPort}:8545"
+      - "${MetricsPort}:9090"
+    volumes:
+      - onxc-chain-data:/data
+      - ./oenexa-node/configs/docker-devnet.toml:/data/config.toml:ro
+    command: >
+      start
+      --config /data/config.toml
+      --datadir /data
+      --miner
+      --metrics
+    networks:
+      - oenexa-net$explorerService
 
 volumes:
   onxc-chain-data:

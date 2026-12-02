@@ -185,7 +185,7 @@ func Default() *Config {
 			ListenAddr: "0.0.0.0:9090",
 		},
 		Upgrade: UpgradeConfig{
-			ReleaseURL:         "https://api.github.com/repos/oenexa/oenexa-explore/releases/latest",
+			ReleaseURL:         "https://api.github.com/repos/oenexa/oenexa-node/releases/latest",
 			CheckInterval:      duration{time.Hour},
 			AutoApply:          false,
 			MinActivationDelay: 86_400, // ~48h at 2s/block

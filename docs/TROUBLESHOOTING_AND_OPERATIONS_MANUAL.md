@@ -9,54 +9,45 @@ This document provides an exhaustive, developer-ready and AI-agent-ready guide t
 
 ```mermaid
 flowchart TD
-    A["1. Code & Pipeline Audit"] --> B["2. Zero-Mock Test Verification (100% Pass)"]
-    B --> C["3. Network Architecture Standardization (external: true)"]
-    C --> D["4. CI/CD Workflow Harmonization (reusable-pipeline.yml)"]
-    D --> E["5. Dual-Remote Synchronization (origin + server)"]
-    E --> F["6. Server Working Tree Sync (VPS /opt/oenexa/src)"]
-    F --> G["7. Docker Layer Build & Binary Compilation"]
-    G --> H["8. Zero-Downtime Hot-Swap (--no-deps)"]
-    H --> I["9. Live Consensus Verification (Height 642,127+)"]
+    A["1. Code & Pipeline Audit"] --> B["2. Zero-Mock Test & Race Verification"]
+    B --> C["3. Standalone Compose & Kustomize Standardization"]
+    C --> D["4. CI/CD Pipeline Harmonization (ci.yml on ubuntu-latest)"]
+    D --> E["5. Origin Synchronization (github.com/oenexa/oenexa-node)"]
+    E --> F["6. Security Scanning (gosec + govulncheck + golangci-lint)"]
+    F --> G["7. Docker Layer Build & Static Binary Compilation (CGO_ENABLED=0)"]
+    G --> H["8. Rolling / Zero-Downtime Container Rollout"]
+    H --> I["9. Live Consensus & Readiness Verification (/readyz + Metrics)"]
 ```
 
 ### Step-by-Step Technical Execution
 
 1. **Audit & Codebase Inspection:**
-   - Inspected repository structure: verified Go 1.26 module boundaries (`github.com/oenexa/oenexa`), dependencies (Circl post-quantum cryptography, libp2p, goleveldb, wazero WASM runtime), and environment configurations.
-   - Identified and removed legacy and conflicting GitHub workflows (`ci-pipeline.yml` which improperly executed Node.js `npm test` against Go source, and standalone `ci-cd.yml` with outdated secret mappings).
+   - Verified Go `1.27.4` module boundaries (`github.com/oenexa/oenexa`), workspace isolation (`GOWORK=off`), dependencies (Cloudflare CIRCL `ML-DSA-65`/`ML-KEM-768`, `go-libp2p`, `goleveldb`, `wazero` WASM runtime), and standalone submodule (`deploy/extractions/oenexa-identity`).
+   - Harmonized GitHub Actions into [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) on `ubuntu-latest` for public CI runs (`quality-and-tests`, `build-and-push`, and gated optional `deploy`).
 
 2. **Zero-Mock Test & Quality Gate:**
-   - Executed `go test -v ./...` covering all domains:
+   - Executed `go test -mod=readonly -count=1 ./...` and CI `CGO_ENABLED=1 go test -mod=readonly -race ./...` covering:
      - Healthcheck client security guards and URL sanitization
-     - Post-Quantum ML-DSA-65 / ML-KEM-768 transaction signing and verification
-     - Dual-Pool Shielded Engine (commitments, nullifiers, double-spend prevention)
-     - CometBFT/PoS Consensus Engine, BFT validator quorum, and slashing for equivocation
-     - Wazero WebAssembly VM execution, gas accounting, and sandbox isolation
-     - BDD feature test suite (9/9 specs passed)
-   - Zero mock objects or artificial stubs utilized; 100% real domain logic verified.
+     - Post-Quantum `ML-DSA-65` / `ML-KEM-768` transaction signing and verification
+     - Dual-Pool Shielded Engine (commitments, nullifiers, fail-closed verifier, double-spend prevention)
+     - BFT Consensus Engine, validator quorum, HWM signing persistence, and slashing for equivocation
+     - `wazero` WebAssembly VM execution, deterministic fuel metering, and sandbox isolation
+     - BDD feature test suite, cluster tests, soak tests, and 6 fuzz smoke targets
+   - Zero mock production stubs; real domain types, LevelDB temp stores, and loopback test servers verified.
 
-3. **Network Architecture Standardization:**
-   - In `docker-compose.prod.yml`, aligned `oenexa-net` to `external: true`.
-   - *Why:* On the production host, `oenexa-net` is an external Docker bridge network shared across `oenexa-postgres`, `oenexa-redis`, `oenexa-pgbouncer`, and frontend gateways. Marking it as `external: true` prevents Docker Compose from attempting to recreate the network or throwing collision errors during standalone redeployments.
+3. **Standalone Container & Network Configuration:**
+   - Kept `docker-compose.yml` 100% standalone (`oenexa-node` builds locally with `driver: bridge` networking; optional profiles for monitoring/explorer).
+   - Configured `docker-compose.prod.yml` to deploy `ghcr.io/oenexa/oenexa-node:latest` alongside Caddy TLS edge routing, Prometheus, and Grafana.
 
 4. **CI/CD Harmonization:**
-   - Added `.github/workflows/ci-deploy.yml` referencing the central workflow: `oenexa/oenexa-devops/.github/workflows/reusable-pipeline.yml@main`.
-   - Enforces automatic language detection (Go 1.24/1.26), SRP source file ceiling verification, GHCR image builds, and automated server hot-swap via `VPS_SSH_KEY`.
+   - Configured [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) on `ubuntu-latest` enforcing `GOWORK=off`, static `CGO_ENABLED=0` builds, `< 385`-line SRP file checks, secret checks, `go vet`, `golangci-lint`, `gosec`, `govulncheck`, race-detector tests, fuzz smoke tests, and multi-arch GHCR image pushes on `main`.
+   - Gated automated remote SSH deployments behind explicit repository config (`vars.ENABLE_VPS_DEPLOY == 'true'` and `secrets.SERVER_SSH_KEY`).
 
-5. **Dual-Remote Git Push:**
-   - Committed changes following Conventional Commits (`feat(node): ...`).
-   - Synchronized simultaneously to:
-     - GitHub Remote: `git@github.com:oenexa/oenexa-explore.git`
-     - VPS Bare Repository: `ubuntu@62.210.92.60:/opt/oenexa/repos/oenexa-node.git`
+5. **Canonical Git Remote:**
+   - Canonical GitHub remote: `git@github.com:oenexa/oenexa-node.git` (`https://github.com/oenexa/oenexa-node`).
 
-6. **Production Server Sync & Zero-Downtime Hot-Swap:**
-   - On the VPS (`62.210.92.60`), fast-forwarded `/opt/oenexa/src/oenexa-node`.
-   - Built the multi-stage Scratch container using Docker Buildx.
-   - Executed isolated container hot-swap:
-     ```bash
-     docker compose -f /opt/oenexa/docker-compose.prod.yml up -d --no-deps oenexa-node
-     ```
-   - Observed startup state transition: loaded keystore wallet, validator address (`41c60280...`), restored LevelDB chain state (642,100+ blocks), reached consensus quorum, and resumed block proposal at 2-second block intervals.
+6. **Container Rollout & Verification:**
+   - Multi-stage `scratch` image runs as non-root UID `65532`, loads config + keystore, restores LevelDB chain state, and exposes `/livez`, `/readyz`, `/healthz`, JSON-RPC `:8545`, P2P `:8765`, and Prometheus metrics `:9090`.
 
 ---
 
@@ -103,17 +94,17 @@ flowchart TD
 > `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method \"onxc_blockNumber\" not found"}}`
 
 #### Root Cause Analysis (RCA)
-Developers accustomed to EVM (Ethereum) RPC standards often assume `eth_blockNumber` or `onxc_blockNumber`. The Oenexa Sovereign L1 node implements custom native JSON-RPC methods defined in `internal/rpc/api.go`.
+Developers accustomed to Ethereum JSON-RPC sometimes guess `onxc_blockNumber` for block height. While `oenexa-node` supports common EVM aliases (`eth_blockNumber`, `eth_getBalance`, `eth_getBlockByNumber`, `eth_sendRawTransaction`), canonical OENEXA methods use `onxc_blockHeight` and `onxc_blockByHeight`. See [`docs/API.md`](API.md) and [`api/v1/openapi.json`](../api/v1/openapi.json).
 
-#### Standard Method Reference Table
-| Standard EVM Assumption | Authoritative Oenexa L1 Method | Description |
+#### Authoritative Method Reference Table
+| Method Alias / Query | Authoritative Oenexa L1 Method | Description |
 | :--- | :--- | :--- |
-| `eth_blockNumber` | `onxc_blockHeight` | Current canonical block height (uint64) |
-| `eth_getBalance` | `onxc_getBalance` | Account balance in nano-ONXC |
-| `net_peerCount` | `net_peerCount` | Active libp2p network connected peers |
-| `eth_syncing` | `onxc_syncing` | Sync status (`false` or progress struct) |
-| `eth_sendRawTransaction`| `onxc_sendRawTransaction` | Broadcast Gob-encoded transaction |
-| `eth_getBlockByNumber` | `onxc_getBlockByHeight` | Retrieve block header & transactions |
+| `eth_blockNumber` | `onxc_blockHeight` | Current canonical chain block height (`uint64`) |
+| `eth_getBalance` | `onxc_getBalance` | Account balance (`balance_nano_onxc` & `balance_onxc`) |
+| `eth_getBlockByNumber` | `onxc_blockByHeight` | Retrieve block header & transactions by height |
+| `eth_getBlockByHash` | `onxc_blockByHash` | Retrieve block header & transactions by 32-byte hash |
+| `eth_sendRawTransaction` | `onxc_sendRawTransaction` | Broadcast Gob-encoded signed transaction |
+| Chain Telemetry | `onxc_chainInfo` | Chain ID, height, tip hash, peers, mempool, validators |
 
 #### Resolution Workflow
 Run the correct method call:
@@ -156,55 +147,38 @@ git symbolic-ref HEAD refs/heads/main
 If one Compose file declares `oenexa-net` with `driver: bridge` and another does the same without referencing the existing network, Docker Compose tries to create conflicting network subnets.
 
 #### Resolution Workflow
-In all secondary service Compose files (such as `oenexa-node`, `oenexa-ai-core`, etc.), declare `oenexa-net` as **external**:
-```yaml
-networks:
-  oenexa-net:
-    name: oenexa-net
-    external: true
+Use bridge networking (`driver: bridge`) for standalone single-repo deployments (`docker-compose.yml` / `docker-compose.prod.yml`), or attach containers to a pre-created shared network only when integrating into a multi-service host proxy stack:
+```bash
+docker network create oenexa-net || true
 ```
 
 ---
 
-### Issue 5: PostgreSQL Database Rejection: "no pg_hba.conf entry for host '::1'"
+### Issue 5: LevelDB Lock Contention During Offline Maintenance
 
 > [!IMPORTANT]
 > **Symptom:**
-> Applications running in containers or on host report:
-> `psql: error: connection to server at "localhost" (::1), port 5432 failed: FATAL: no pg_hba.conf entry for host "::1", user "...", database "...", no encryption`
+> Running `oenexa-node db backup` / `db verify` / `db reindex` fails with `resource temporarily unavailable` or LevelDB `LOCK` contention.
 
 #### Root Cause Analysis (RCA)
-Modern Linux systems resolve `localhost` to IPv6 `::1` before IPv4 `127.0.0.1`. If PostgreSQL's `pg_hba.conf` only includes rules for `127.0.0.1/32`, any client resolving `localhost` to IPv6 is immediately rejected.
+LevelDB holds an exclusive filesystem lock on `<datadir>/blocks` and `<datadir>/state` while the node daemon is running.
 
 #### Resolution Workflow
-1. In `oenexa-database/config/pg_hba.conf`, add explicit rules for IPv6 loopback:
-   ```text
-   host    all             all             127.0.0.1/32            scram-sha-256
-   host    all             all             ::1/128                 scram-sha-256
-   host    all             all             172.16.0.0/12           scram-sha-256
-   ```
-2. Reload PostgreSQL configuration without restarting the database:
-   ```bash
-   docker exec -u postgres oenexa-postgres psql -c "SELECT pg_reload_conf();"
-   ```
+Stop the running node process (`systemctl stop oenexa-node` or `docker compose stop oenexa-node`) before running offline `oenexa-node db` maintenance commands, then restart once verification finishes.
 
 ---
 
-### Issue 6: Peer Authentication Failed for User "postgres" inside Docker
+### Issue 6: Shielded Transaction Rejected (`ErrShieldedPoolDisabled`)
 
 > [!NOTE]
 > **Symptom:**
-> Running `docker exec -it oenexa-postgres psql -U postgres` fails with:
-> `FATAL: Peer authentication failed for user "postgres"`.
+> Submitting `TxUnshield` or `TxShieldedTransfer` returns `shielded pool disabled`.
 
 #### Root Cause Analysis (RCA)
-PostgreSQL's default Unix domain socket authentication uses the `peer` method, which requires the operating system user executing the command to match the database user name. `docker exec` runs commands as container Linux user `root` (`uid=0`), so `root != postgres`.
+`StateDB` fails closed when no production zero-knowledge circuit verifier has been attached via `SetShieldedVerifier`.
 
 #### Resolution Workflow
-Pass the container user flag `-u postgres` to execute as the postgres system user:
-```bash
-docker exec -it -u postgres oenexa-postgres psql
-```
+Verify turnstile telemetry via `onxc_getTurnstileStatus` and `onxc_getQuantumSecurityReport`, and attach a vetted `ShieldedVerifier` only when an audited ZK proof verifier is deployed.
 
 ---
 
@@ -212,9 +186,8 @@ docker exec -it -u postgres oenexa-postgres psql
 
 Every developer and AI agent modifying `oenexa-node` must complete this verification checklist before landing commits:
 
-- [ ] **Tests:** Run `go test -v ./...` locally; 100% of tests must pass.
-- [ ] **SRP Line Count:** Source files in `cmd/`, `internal/`, and `test/` must remain under 385 lines.
-- [ ] **Dual Remotes:** Ensure git remotes include both `origin` (GitHub) and `server` (`62.210.92.60`).
-- [ ] **Multi-stage Dockerfile:** Keep builder dependencies separated from the production runtime image (Scratch).
-- [ ] **Hot-Swap Execution:** Always deploy with `docker compose up -d --no-deps <service>` to preserve 24/7 uptime for sibling containers.
-- [ ] **Post-Deploy Sanity:** Execute `curl http://127.0.0.1:8545` to verify `onxc_blockHeight` increases over consecutive checks.
+- [ ] **Toolchain & Tests:** Run with `GOWORK=off`: `go build -mod=readonly ./...`, `go vet -mod=readonly ./...`, `golangci-lint run ./...`, `gosec -exclude-dir=deploy/extractions ./...`, `govulncheck ./...`, `go test -mod=readonly -count=1 ./...` (plus `-race` on CGO-enabled Linux/CI).
+- [ ] **SRP Line Count (`< 385`):** All `.go` source and test files must remain strictly under `385` lines.
+- [ ] **Clean Root & Secrets:** Zero `.env` / private keys / hardcoded passwords or cross-repo relative paths (`../oenexa-*`).
+- [ ] **Multi-stage Dockerfile:** Keep builder dependencies separated from the production runtime image (`scratch`).
+- [ ] **Zero-Downtime / Safe Rollout:** Verify `/livez`, `/readyz`, and `onxc_chainInfo` / `onxc_blockHeight` progression after restart or rollout.

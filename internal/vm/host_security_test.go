@@ -10,20 +10,20 @@ import (
 	"github.com/oenexa/oenexa/internal/crypto"
 )
 
-type mockStateAccessor struct {
+type memStateAccessor struct {
 	mu       sync.Mutex
 	storage  map[[crypto.AddressSize]byte]map[uint32]uint64
 	balances map[[crypto.AddressSize]byte]uint64
 }
 
-func newMockState() *mockStateAccessor {
-	return &mockStateAccessor{
+func newMemStateAccessor() *memStateAccessor {
+	return &memStateAccessor{
 		storage:  make(map[[crypto.AddressSize]byte]map[uint32]uint64),
 		balances: make(map[[crypto.AddressSize]byte]uint64),
 	}
 }
 
-func (m *mockStateAccessor) GetStorage(addr [crypto.AddressSize]byte, slot uint32) uint64 {
+func (m *memStateAccessor) GetStorage(addr [crypto.AddressSize]byte, slot uint32) uint64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if slots, ok := m.storage[addr]; ok {
@@ -32,7 +32,7 @@ func (m *mockStateAccessor) GetStorage(addr [crypto.AddressSize]byte, slot uint3
 	return 0
 }
 
-func (m *mockStateAccessor) SetStorage(addr [crypto.AddressSize]byte, slot uint32, value uint64) {
+func (m *memStateAccessor) SetStorage(addr [crypto.AddressSize]byte, slot uint32, value uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.storage[addr] == nil {
@@ -41,13 +41,13 @@ func (m *mockStateAccessor) SetStorage(addr [crypto.AddressSize]byte, slot uint3
 	m.storage[addr][slot] = value
 }
 
-func (m *mockStateAccessor) GetBalance(addr [crypto.AddressSize]byte) uint64 {
+func (m *memStateAccessor) GetBalance(addr [crypto.AddressSize]byte) uint64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.balances[addr]
 }
 
-func (m *mockStateAccessor) Transfer(from, to [crypto.AddressSize]byte, amount uint64) error {
+func (m *memStateAccessor) Transfer(from, to [crypto.AddressSize]byte, amount uint64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.balances[from] < amount {
@@ -190,7 +190,7 @@ func TestHostFunctions_AllAndSecurityGuards(t *testing.T) {
 		t.Fatalf("Deploy all-host WASM: %v", err)
 	}
 
-	st := newMockState()
+	st := newMemStateAccessor()
 	st.balances[contractAddr] = 1000
 	st.balances[toAddr] = 500
 
@@ -268,7 +268,7 @@ func TestVM_ConcurrentDeployAndCall(t *testing.T) {
 		t.Fatalf("Deploy: %v", err)
 	}
 
-	st := newMockState()
+	st := newMemStateAccessor()
 	var wg sync.WaitGroup
 	for i := 0; i < 16; i++ {
 		wg.Add(1)
