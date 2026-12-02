@@ -1,11 +1,12 @@
-﻿# Roadmap: oenexa-node
+﻿# Roadmap: `oenexa-node`
 
-## Q1 2026 - Q2 2026: Foundation & High Availability
-- [x] Initial service scaffolding and domain interface definition.
-- [x] GitOps pipeline integration via ArgoCD.
-- [x] Enterprise observability (Prometheus/Grafana) integration.
+## Completed Foundations (v1.x)
+- [x] Post-quantum `ML-DSA-65` (FIPS 204) signing, `ML-KEM-768` (FIPS 203) shielded note encryption, and `Argon2id + AES-256-GCM` keystores.
+- [x] Deterministic BFT consensus engine with crash-safe signing high-water mark (`validator_hwm.json`) and equivocation slashing.
+- [x] `ONXBLK02` LevelDB block/receipt store, `256`-bit Sparse Merkle Trie state root, and metered `wazero` WASM contract execution.
+- [x] JSON-RPC 2.0, Coinbase Rosetta v1.4.14, Prometheus metrics/alerts, Kubernetes Kustomize overlays, and standalone `scratch` Docker image.
 
-## Q3 2026 - Q4 2026: Scale & Optimization
-- [ ] Automated chaos engineering resilience validation.
-- [ ] Post-quantum cryptography readiness audit.
-- [ ] Multi-region active-active read replica support.
+## Pre-Mainnet & Next Milestones
+- [ ] External cryptographic audit of zero-knowledge circuit + integration of production `ShieldedVerifier` (`StateDB.SetShieldedVerifier`).
+- [ ] Multi-region validator chaos, soak, and network-partition resilience campaigns.
+- [ ] Reproducible signed release artifacts (`ML-DSA-65` `.sig` + `.sha3sum`) via CI/CD (`docs/RELEASE_CHECKLIST.md`).

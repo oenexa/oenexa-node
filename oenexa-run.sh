@@ -16,7 +16,7 @@ BOLD='\033[1m'
 NC='\033[0m' # No Color
 
 # Default parameters
-NODE_REPO="https://github.com/oenexa/oenexa-explore.git"
+NODE_REPO="https://github.com/oenexa/oenexa-node.git"
 EXPLORER_REPO="https://github.com/oenexa/oenexa-explorer.git"
 BRANCH="main"
 FRONTEND_PORT=3000
@@ -26,6 +26,7 @@ P2P_PORT=8765
 DEPLOY_DIR="./.oenexa-docker-deploy"
 RESET=false
 REBUILD=false
+WITH_EXPLORER=false
 ACTION="run"
 
 # Display usage
@@ -36,6 +37,7 @@ Usage: ./oenexa-run.sh [OPTIONS]
 Options:
   --reset          Remove previous containers, networks, and chain data volumes
   --rebuild        Force rebuild of Docker images without cache
+  --with-explorer  Also clone and run the decoupled oenexa-explorer UI container
   --stop           Stop running OENEXA Docker containers
   --logs           Tail live logs from all running containers
   --status         Check health and status of OENEXA containers
@@ -63,6 +65,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --rebuild)
             REBUILD=true
+            shift
+            ;;
+        --with-explorer)
+            WITH_EXPLORER=true
             shift
             ;;
         --stop)
@@ -202,28 +208,39 @@ if [ -d "oenexa-node/.git" ]; then
 else
     echo "      Cloning oenexa-node ($NODE_REPO) branch $BRANCH..."
     if ! git clone -b "$BRANCH" --depth 1 "$NODE_REPO" oenexa-node 2>/dev/null; then
-        echo -e "      ${YELLOW}oenexa/oenexa-explore not yet public; cloning from local workspace as fallback...${NC}"
+        echo -e "      ${YELLOW}Remote clone unavailable; cloning from local workspace...${NC}"
         git clone -b "$BRANCH" --depth 1 ../ oenexa-node
     fi
 fi
 echo "      ✓ Backend oenexa-node ready."
 
-# Explorer clone / pull with fallback
-if [ -d "oenexa-explorer/.git" ]; then
-    echo "      Updating existing oenexa-explorer repository..."
-    cd oenexa-explorer
-    git fetch origin "$BRANCH" 2>/dev/null || true
-    git checkout "$BRANCH" 2>/dev/null || true
-    git pull origin "$BRANCH" 2>/dev/null || true
-    cd "$DEPLOY_ROOT"
-else
-    echo "      Cloning oenexa-explorer ($EXPLORER_REPO) branch $BRANCH..."
-    if ! git clone -b "$BRANCH" --depth 1 "$EXPLORER_REPO" oenexa-explorer 2>/dev/null; then
-        echo -e "      ${YELLOW}Cloning from local repository workspace as fallback...${NC}"
-        cp -r ../../oenexa-explorer ./oenexa-explorer 2>/dev/null || cp -r ../oenexa-explorer ./oenexa-explorer
+# Optional decoupled Explorer clone / pull from GitHub
+if [ "$WITH_EXPLORER" = true ]; then
+    if [ -d "oenexa-explorer/.git" ]; then
+        echo "      Updating existing oenexa-explorer repository..."
+        cd oenexa-explorer
+        git fetch origin "$BRANCH" 2>/dev/null || true
+        git checkout "$BRANCH" 2>/dev/null || true
+        git pull origin "$BRANCH" 2>/dev/null || true
+        cd "$DEPLOY_ROOT"
+    else
+        echo "      Cloning oenexa-explorer ($EXPLORER_REPO) branch $BRANCH..."
+        git clone -b "$BRANCH" --depth 1 "$EXPLORER_REPO" oenexa-explorer
     fi
+    echo "      ✓ Explorer oenexa-explorer ready."
 fi
-echo "      ✓ Explorer oenexa-explorer ready."
+
+# Generate or preserve keystore passphrase in git-ignored workspace .env
+ENV_FILE="$DEPLOY_ROOT/.env"
+if [ -z "${ONXC_PASSWORD:-}" ] && [ -f "$ENV_FILE" ]; then
+    ONXC_PASSWORD=$(grep '^ONXC_PASSWORD=' "$ENV_FILE" | cut -d '=' -f2- || true)
+fi
+if [ -z "${ONXC_PASSWORD:-}" ]; then
+    ONXC_PASSWORD=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+fi
+umask 077
+printf 'ONXC_PASSWORD=%s\n' "$ONXC_PASSWORD" > "$ENV_FILE"
+chmod 600 "$ENV_FILE"
 
 # Step 4: Generate unified docker-compose configuration
 echo -e "\n${BLUE}[4/5] Generating Docker orchestration manifests...${NC}"
@@ -238,7 +255,7 @@ services:
     container_name: oenexa-node
     restart: unless-stopped
     environment:
-      - ONXC_PASSWORD=devpassword
+      - ONXC_PASSWORD=\${ONXC_PASSWORD}
     ports:
       - "${P2P_PORT}:8765"
       - "${RPC_PORT}:8545"
@@ -254,6 +271,10 @@ services:
       --metrics
     networks:
       - oenexa-net
+EOF
+
+if [ "$WITH_EXPLORER" = true ]; then
+cat << EOF >> docker-compose.yml
 
   oenexa-explorer:
     build:
@@ -268,6 +289,10 @@ services:
       - oenexa-node
     networks:
       - oenexa-net
+EOF
+fi
+
+cat << EOF >> docker-compose.yml
 
 volumes:
   onxc-chain-data:

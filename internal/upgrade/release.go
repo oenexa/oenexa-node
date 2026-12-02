@@ -17,7 +17,7 @@ var ErrNoRelease = errors.New("no published releases found")
 const (
 	// DefaultReleaseURL is the GitHub Releases API endpoint.
 	// Override via Config.ReleaseURL.
-	DefaultReleaseURL = "https://api.github.com/repos/oenexa/oenexa-explore/releases/latest"
+	DefaultReleaseURL = "https://api.github.com/repos/oenexa/oenexa-node/releases/latest"
 
 	httpTimeout = 30 * time.Second
 )

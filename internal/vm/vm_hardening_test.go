@@ -115,7 +115,7 @@ func TestHost_Full32ByteCallerABI(t *testing.T) {
 	callerA := [32]byte{1, 2, 3, 4, 5, 6, 7, 8, 0x01}
 	callerB := [32]byte{1, 2, 3, 4, 5, 6, 7, 8, 0x02} // identical first 8 bytes, differs at byte 8!
 
-	st := newMockState()
+	st := newMemStateAccessor()
 	st.balances[callerA] = 111
 	st.balances[callerB] = 222
 

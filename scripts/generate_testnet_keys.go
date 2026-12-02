@@ -24,7 +24,10 @@ func main() {
 	}
 	outDir := filepath.Clean(os.Args[2])
 
-	password := "testnet-password"
+	password := os.Getenv("ONXC_PASSWORD")
+	if password == "" {
+		log.Fatal("ONXC_PASSWORD environment variable must be set before generating testnet keys")
+	}
 	fmt.Printf("Generating %d nodes...\n", numNodes)
 
 	var addresses []string

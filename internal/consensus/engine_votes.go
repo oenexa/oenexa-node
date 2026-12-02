@@ -1,0 +1,238 @@
+package consensus
+
+import (
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/oenexa/oenexa/internal/core"
+	"github.com/oenexa/oenexa/internal/crypto"
+)
+
+// ProcessVote validates and tallies a BFT vote within its explicit round.
+func (e *Engine) ProcessVote(v *Vote) error {
+	if err := v.Verify(); err != nil {
+		return err
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	height := e.heightLocked()
+	if v.Height != height {
+		return nil
+	}
+	if !e.validatorSet.Contains(v.Voter) {
+		return fmt.Errorf("vote from non-validator")
+	}
+
+	voterHex := crypto.ToHex(v.Voter)
+	hash := v.BlockHash
+
+	votesByRound := e.prevotes
+	if v.Type == VotePrecommit {
+		votesByRound = e.precommits
+	}
+	roundVotes := votesByRound[v.Round]
+	for otherHash, voterVotes := range roundVotes {
+		if otherHash != hash {
+			if existingVote, exists := voterVotes[voterHex]; exists {
+				ev := core.EquivocationEvidence{
+					Height:    v.Height,
+					Round:     v.Round,
+					VoteType:  v.Type,
+					Voter:     v.Voter,
+					PublicKey: append([]byte(nil), v.PublicKey...),
+					HashA:     existingVote.BlockHash,
+					SigA:      append([]byte(nil), existingVote.Signature...),
+					HashB:     v.BlockHash,
+					SigB:      append([]byte(nil), v.Signature...),
+				}
+				key := evidenceKey(ev)
+				if !e.appliedEvidence[key] {
+					e.pendingEvidence[key] = ev
+				}
+				log.Printf("[consensus] SECURITY ALERT: Equivocation detected from validator %s at height %d round %d; queued evidence for deterministic block commit.",
+					voterHex, v.Height, v.Round)
+				return fmt.Errorf("equivocation detected from validator %s", voterHex)
+			}
+		}
+	}
+
+	if votesByRound[v.Round] == nil {
+		votesByRound[v.Round] = make(map[[crypto.HashSize]byte]map[string]*Vote)
+	}
+	if votesByRound[v.Round][hash] == nil {
+		votesByRound[v.Round][hash] = make(map[string]*Vote)
+	}
+	votesByRound[v.Round][hash][voterHex] = v
+
+	switch v.Type {
+	case VotePrevote:
+		e.checkPrevoteQuorumLocked(height, v.Round, hash)
+	case VotePrecommit:
+		e.checkPrecommitQuorumLocked(height, v.Round, hash)
+	}
+	return nil
+}
+
+func (e *Engine) castVoteLocked(voteType uint8, height uint64, hash [crypto.HashSize]byte) {
+	// Non-validator observer full nodes must never sign or broadcast BFT votes.
+	if e.validatorSet != nil && !e.validatorSet.Contains(e.validatorAddr) {
+		return
+	}
+	v := &Vote{
+		Type:      voteType,
+		Height:    height,
+		Round:     e.round,
+		BlockHash: hash,
+		Voter:     e.validatorAddr,
+		PublicKey: e.validatorPub,
+	}
+
+	if e.signer != nil {
+		if err := e.signer.SignVote(v); err != nil {
+			log.Printf("[consensus] signer error: %v", err)
+			return
+		}
+	} else if err := v.Sign(e.validatorPriv); err != nil {
+		log.Printf("[consensus] local sign vote error: %v", err)
+		return
+	}
+
+	votesByRound := e.prevotes
+	if voteType == VotePrecommit {
+		votesByRound = e.precommits
+	}
+	if votesByRound[e.round] == nil {
+		votesByRound[e.round] = make(map[[crypto.HashSize]byte]map[string]*Vote)
+	}
+	if votesByRound[e.round][hash] == nil {
+		votesByRound[e.round][hash] = make(map[string]*Vote)
+	}
+	votesByRound[e.round][hash][crypto.ToHex(e.validatorAddr)] = v
+
+	if e.OnVoteBroadcast != nil {
+		e.OnVoteBroadcast(v)
+	}
+
+	if voteType == VotePrevote {
+		e.checkPrevoteQuorumLocked(height, e.round, hash)
+	} else {
+		e.checkPrecommitQuorumLocked(height, e.round, hash)
+	}
+}
+
+func (e *Engine) hasVoteQuorumLocked(votes map[string]*Vote) bool {
+	if len(votes) == 0 {
+		return false
+	}
+	voters := make([][crypto.AddressSize]byte, 0, len(votes))
+	for _, vote := range votes {
+		voters = append(voters, vote.Voter)
+	}
+	return e.validatorSet.HasQuorum(voters)
+}
+
+func (e *Engine) checkPrevoteQuorumLocked(height uint64, round uint32, hash [crypto.HashSize]byte) {
+	roundMap := e.prevotes[round]
+	if roundMap == nil {
+		return
+	}
+	votes := roundMap[hash]
+	if !e.hasVoteQuorumLocked(votes) {
+		return
+	}
+	if e.proposal != nil && e.proposal.Hash == hash && int64(round) > e.validRound {
+		e.validRound = int64(round)
+		e.validBlock = e.proposal
+	}
+	if round != e.round || e.step >= StepPrecommit {
+		return
+	}
+	if e.proposal != nil && e.proposal.Hash == hash {
+		e.lockedRound = int64(round)
+		e.lockedBlock = e.proposal
+	}
+	e.step = StepPrecommit
+	e.castVoteLocked(VotePrecommit, height, hash)
+}
+
+func (e *Engine) checkPrecommitQuorumLocked(height uint64, round uint32, hash [crypto.HashSize]byte) {
+	if e.step >= StepCommit {
+		return
+	}
+	roundMap := e.precommits[round]
+	if roundMap == nil {
+		return
+	}
+	if !e.hasVoteQuorumLocked(roundMap[hash]) {
+		return
+	}
+	if e.proposal == nil || e.proposal.Hash != hash {
+		return
+	}
+
+	e.step = StepCommit
+	log.Printf("[consensus] Quorum reached for block %d. Committing.", height)
+
+	stateToCommit := e.proposalState
+	resultsToCommit := e.proposalResults
+	if stateToCommit == nil {
+		replayed, replayedRes, err := e.replayProposalStateWithResultsLocked(e.proposal)
+		if err != nil {
+			log.Printf("[consensus] precommit quorum replay failed: %v", err)
+			return
+		}
+		stateToCommit = replayed
+		resultsToCommit = replayedRes
+	}
+
+	if stateToCommit != nil {
+		if err := e.commitWithResultsLocked(e.proposal, stateToCommit, resultsToCommit); err != nil {
+			log.Printf("[consensus] commit failed: %v", err)
+		}
+	}
+
+	// Reset per-height consensus state including locks for the new height.
+	e.step = StepPropose
+	e.round = 0
+	e.roundStartedAt = time.Now()
+	e.proposal = nil
+	e.proposalState = nil
+	e.proposalResults = nil
+	e.lockedRound = -1
+	e.lockedBlock = nil
+	e.validRound = -1
+	e.validBlock = nil
+	e.prevotes = make(map[uint32]map[[crypto.HashSize]byte]map[string]*Vote)
+	e.precommits = make(map[uint32]map[[crypto.HashSize]byte]map[string]*Vote)
+}
+
+// AdvanceRound advances BFT view-change round on timeout and resets step state
+// while preserving any Tendermint safety lock from an earlier polka.
+func (e *Engine) AdvanceRound() uint32 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.advanceRoundLocked()
+	return e.round
+}
+
+// Round returns the current BFT round number.
+func (e *Engine) Round() uint32 {
+	if e == nil {
+		return 0
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.round
+}
+
+func (e *Engine) advanceRoundLocked() {
+	e.round++
+	e.step = StepPropose
+	e.roundStartedAt = time.Now()
+	e.proposal = nil
+	e.proposalState = nil
+	e.proposalResults = nil
+}

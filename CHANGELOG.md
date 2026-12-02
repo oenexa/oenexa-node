@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- Automated Single Responsibility `< 385`-line Go file gate and standalone Compose/secret/cross-repo checks in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) running on `ubuntu-latest` (with optional VPS SSH deploy gated on `vars.ENABLE_VPS_DEPLOY == 'true'`).
+- Synchronized AI agent & developer governance rules across `.cursorrules`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, and `.agents/rules/oenexa-governance-policy.md`.
 - Multi-node integration harness (`test/cluster_test.go`) testing 4-validator P2P BFT consensus, genesis-to-tip observer sync, view-change round recovery, crash/DB-restart catch-up, and invalid block/transaction rejection.
 - Burst load and sustained pipeline soak suite (`test/soak_load_test.go`) validating concurrent signed tx admission, EIP-1559 fee elasticity, exact supply conservation, DB integrity, and bounded goroutines.
 - Parser and network fuzz targets across core, storage (`ONXBLK02`/legacy/receipt), P2P framed JSON streams, JSON-RPC/Rosetta HTTP dispatch, and WASM gas instrumentation.
@@ -26,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Storage fuzz seeds use real `TxReceipt` fields; integration tests persist blocks and receipts when verifying RPC receipts.
 
 ### Changed
+- Decomposed all 26 oversized Go source and test files (`cmd/node`, `cmd/oenexa-cli`, `internal/{consensus,mempool,mpt,node,p2p,rosetta,rpc,shielded,state,storage,sync,upgrade,vm}`, and `test/`) into cohesive single-responsibility files strictly under `385` lines.
+- Replaced broken `oenexa/oenexa-explore` release/clone/image URLs with canonical `oenexa/oenexa-node` (`ghcr.io/oenexa/oenexa-node`), decoupled `docker-compose.yml` from `../oenexa-explorer` (`--profile explorer`), removed hardcoded `devpassword`/`testnet-password`/`admin` defaults and inline `GH_TOKEN` git remote credentials, fixed Prometheus alert YAML syntax, and refreshed repository operational/troubleshooting docs.
 - Upgraded direct dependencies: `circl`, `go-libp2p`, `go-libp2p-pubsub`, `ginkgo/v2`, `gomega`, `prometheus/client_golang`, `wazero`, and `golang.org/x/crypto` (plus their transitive graph). `go-libp2p-pubsub` is pinned to `v0.18.0`.
 - Raised the Go toolchain requirement to `go 1.27.4` in the root module and `deploy/extractions/oenexa-identity` (matching the builder image `golang:1.27.4-alpine3.23`), and updated transitive dependencies to clear `govulncheck` advisories.
 - Migrated `.golangci.yml` to golangci-lint v2 and fixed staticcheck/gosec findings across `cmd/` and `internal/`.

@@ -23,7 +23,7 @@
     Overrides the Prometheus metrics port (default: 9090).
 
 .PARAMETER Password
-    Keystore password for the local validator wallet (default: devpassword).
+    Keystore password for the local validator wallet (defaults to $env:ONXC_PASSWORD or an auto-generated git-ignored secret under data/local-devnet/.dev-password).
 
 .EXAMPLE
     .\run-local.ps1
@@ -38,7 +38,7 @@ param(
     [switch]$NoMiner,
     [int]$Port = 8545,
     [int]$MetricsPort = 9090,
-    [string]$Password = "devpassword"
+    [string]$Password = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -165,7 +165,7 @@ bootstrap_peers = []
 [rpc]
 enabled       = true
 listen_addr   = "127.0.0.1:8545"
-cors_origins  = ["*"]
+cors_origins  = ["http://localhost:3000", "http://127.0.0.1:3000"]
 read_timeout  = "30s"
 write_timeout = "30s"
 
@@ -197,6 +197,24 @@ if ($MetricsPort -ne 9090) {
     $ArgsList += @("--metrics-addr", "127.0.0.1:$MetricsPort")
 }
 
+if ([string]::IsNullOrWhiteSpace($Password)) {
+    $Password = $env:ONXC_PASSWORD
+}
+if ([string]::IsNullOrWhiteSpace($Password)) {
+    if (-not (Test-Path $DataDir)) { New-Item -ItemType Directory -Path $DataDir -Force | Out-Null }
+    $pwdFile = Join-Path $DataDir ".dev-password"
+    if (Test-Path $pwdFile) {
+        $Password = (Get-Content -Path $pwdFile -Raw).Trim()
+    }
+    if ([string]::IsNullOrWhiteSpace($Password)) {
+        $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+        $bytes = New-Object byte[] 24
+        $rng.GetBytes($bytes)
+        $rng.Dispose()
+        $Password = ($bytes | ForEach-Object { $_.ToString("x2") }) -join ""
+        Set-Content -Path $pwdFile -Value $Password -NoNewline -Encoding utf8
+    }
+}
 $env:ONXC_PASSWORD = $Password
 
 Write-Host "`n[3/3] Starting OENEXA Local Full Node..." -ForegroundColor Green

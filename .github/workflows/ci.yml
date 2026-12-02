@@ -17,10 +17,11 @@ env:
 
 jobs:
   quality-and-tests:
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     env:
-      # Production binaries are pure Go; keep build/vet/security scans CGO-free.
-      # The race-detector step overrides this to 1 (it requires cgo).
+      # Isolate from any parent go.work and keep static builds/vet/scanners pure Go.
+      # The race-detector step overrides CGO_ENABLED to 1 (it requires cgo).
+      GOWORK: "off"
       CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@v4
@@ -34,10 +35,22 @@ jobs:
       - name: Verify Module Graph and Build All Binaries
         run: |
           go mod verify
-          go build -mod=readonly ./...
+          go build -mod=readonly -trimpath ./...
+          (cd deploy/extractions/oenexa-identity && go mod verify && go build -mod=readonly -trimpath ./...)
+
+      - name: Enforce Single Responsibility Line Ceiling (< 385 lines)
+        run: |
+          violations=$(find . -name '*.go' -not -path './.git/*' -print0 | xargs -0 wc -l | awk '$2 != "total" && $1 >= 385 { print }')
+          if [ -n "$violations" ]; then
+            echo "ERROR: Go files must stay strictly under 385 lines:"
+            echo "$violations"
+            exit 1
+          fi
 
       - name: Go Vet
-        run: go vet -mod=readonly ./...
+        run: |
+          go vet -mod=readonly ./...
+          (cd deploy/extractions/oenexa-identity && go vet -mod=readonly ./...)
 
       - name: Static Analysis and Security Scan
         run: |
@@ -48,16 +61,20 @@ jobs:
           "$(go env GOPATH)/bin/govulncheck" ./...
           "$(go env GOPATH)/bin/golangci-lint" run ./...
 
-      - name: Check for Tracked Secrets and Unpinned Artifacts
+      - name: Check for Tracked Secrets, Cross-Repo Deps, and Stale URLs
         run: |
           # Template env files are safe to track; real .env files and key material are not.
-          if git ls-files | grep -E '(^|/)\.env($|\.)|\.pem$|\.key$' \
+          if git ls-files | grep -E '(^|/)\.env($|\.)|\.pem$|\.key$|keystore\.json$' \
             | grep -vE '(^|/)\.env\.(example|sample|template|dist)$'; then
             echo "ERROR: secret or key file tracked in repository"
             exit 1
           fi
-          if git grep -n -E 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|ONXC_PASSWORD:[[:space:]]*"[^$]' deploy configs; then
-            echo "ERROR: hardcoded credential or private key detected in deploy/configs"
+          if git grep -n -E 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|ONXC_PASSWORD:[[:space:]]*"[^$]|ONXC_PASSWORD=dev' -- ':!AUDIT.md' ':!.github/workflows/ci.yml'; then
+            echo "ERROR: hardcoded credential or private key detected"
+            exit 1
+          fi
+          if git grep -n -E 'context:[[:space:]]*\.\./oenexa-' -- 'docker-compose*.yml'; then
+            echo "ERROR: cross-repository relative Docker build context violates standalone Law 5"
             exit 1
           fi
 
@@ -80,7 +97,7 @@ jobs:
 
   build-and-push:
     needs: quality-and-tests
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
@@ -109,19 +126,26 @@ jobs:
 
   deploy:
     needs: build-and-push
-    runs-on: [self-hosted, linux]
-    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.ENABLE_VPS_DEPLOY == 'true'
     steps:
-      - name: Deploy OENEXA Node directly on VPS
+      - name: Deploy OENEXA Node via SSH (when enabled)
+        env:
+          SERVER_HOST: ${{ vars.VPS_HOST }}
+          SERVER_USER: ${{ vars.VPS_USER }}
+          SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
         run: |
-          set -e
-          echo "Deploying OENEXA Node on VPS (62.210.92.60)..."
-          if [ -d "/opt/oenexa/src/oenexa-node" ]; then
-            cd /opt/oenexa/src/oenexa-node
-            git fetch origin main
-            git reset --hard origin/main
-          fi
-          cd /opt/oenexa
-          docker compose -f docker-compose.prod.yml build oenexa-node
-          docker compose -f docker-compose.prod.yml up -d --no-deps oenexa-node
-          docker compose -f docker-compose.prod.yml ps oenexa-node
+          set -euo pipefail
+          test -n "${SERVER_HOST}"
+          test -n "${SERVER_USER}"
+          test -n "${SSH_KEY}"
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "${SSH_KEY}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new "${SERVER_USER}@${SERVER_HOST}" '
+            set -euo pipefail
+            cd /opt/oenexa
+            docker compose -f docker-compose.prod.yml pull oenexa-node
+            docker compose -f docker-compose.prod.yml up -d --no-deps oenexa-node
+            docker compose -f docker-compose.prod.yml ps oenexa-node
+          '

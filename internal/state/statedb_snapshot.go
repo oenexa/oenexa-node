@@ -1,0 +1,155 @@
+package state
+
+import (
+	"github.com/oenexa/oenexa/internal/crypto"
+	"github.com/oenexa/oenexa/internal/mpt"
+)
+
+// TotalTransparentSupply sums balances across all dirty accounts.
+//
+// NOTE: This only covers accounts currently in the dirty buffer. In production
+// a full supply calculation would require iterating the committed trie.
+// For the current prototype this is sufficient for block-level accounting.
+func (s *DB) TotalTransparentSupply() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var total uint64
+	for _, a := range s.dirty {
+		total += a.Balance
+	}
+	return total
+}
+
+// TotalSupply returns transparent + shielded supply (dirty accounts only).
+func (s *DB) TotalSupply() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var total uint64
+	for _, a := range s.dirty {
+		total += a.Balance
+	}
+	return total + s.shieldedPool
+}
+
+// Snapshot returns a lightweight copy of the current state for rollback.
+//
+// Unlike the old implementation which deep-copied the entire account map,
+// this only copies:
+//   - The dirty write buffer (accounts modified in the current block).
+//   - The current trie root reference (unchanged nodes stay on disk).
+//   - The nullifier set and shielded state.
+//
+// The underlying committed trie nodes are NOT copied — they are immutable
+// (content-addressed) and shared safely across snapshots.
+func (s *DB) Snapshot() *DB {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	snap := &DB{
+		trie:             mpt.NewWithRoot(s.trie.BackendRef(), s.trie.Root()),
+		dirty:            make(map[[crypto.AddressSize]byte]*Account, len(s.dirty)),
+		dirtyStorage:     make(map[[crypto.AddressSize]byte]map[uint32]uint64, len(s.dirtyStorage)),
+		codes:            make(map[[crypto.HashSize]byte][]byte, len(s.codes)),
+		dirtyCodes:       make(map[[crypto.HashSize]byte][]byte, len(s.dirtyCodes)),
+		shieldedPool:     s.shieldedPool,
+		nullifiers:       make(map[[32]byte]bool, len(s.nullifiers)),
+		commitmentTree:   s.commitmentTree.Clone(),
+		shieldedVerifier: s.shieldedVerifier,
+	}
+	for k, v := range s.codes {
+		cp := make([]byte, len(v))
+		copy(cp, v)
+		snap.codes[k] = cp
+	}
+	for k, v := range s.dirtyCodes {
+		cp := make([]byte, len(v))
+		copy(cp, v)
+		snap.dirtyCodes[k] = cp
+	}
+	for k, v := range s.dirty {
+		snap.dirty[k] = v.Clone()
+	}
+	for k, storageMap := range s.dirtyStorage {
+		newMap := make(map[uint32]uint64, len(storageMap))
+		for slot, val := range storageMap {
+			newMap[slot] = val
+		}
+		snap.dirtyStorage[k] = newMap
+	}
+	for k := range s.nullifiers {
+		snap.nullifiers[k] = true
+	}
+	return snap
+}
+
+// Apply replaces this state with the contents of snap (used after a
+// successful dry-run or as a rollback to a previous snapshot).
+func (s *DB) Apply(snap *DB) {
+	if s == snap || snap == nil {
+		return
+	}
+	snap.mu.RLock()
+	defer snap.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Replace the trie reference with the snapshot's.
+	s.trie = mpt.NewWithRoot(snap.trie.BackendRef(), snap.trie.Root())
+
+	// Copy dirty accounts.
+	s.dirty = make(map[[crypto.AddressSize]byte]*Account, len(snap.dirty))
+	for k, v := range snap.dirty {
+		s.dirty[k] = v.Clone()
+	}
+
+	// Copy dirty storage.
+	s.dirtyStorage = make(map[[crypto.AddressSize]byte]map[uint32]uint64, len(snap.dirtyStorage))
+	for k, storageMap := range snap.dirtyStorage {
+		newMap := make(map[uint32]uint64, len(storageMap))
+		for slot, val := range storageMap {
+			newMap[slot] = val
+		}
+		s.dirtyStorage[k] = newMap
+	}
+
+	s.codes = make(map[[crypto.HashSize]byte][]byte, len(snap.codes))
+	for k, v := range snap.codes {
+		cp := make([]byte, len(v))
+		copy(cp, v)
+		s.codes[k] = cp
+	}
+	s.dirtyCodes = make(map[[crypto.HashSize]byte][]byte, len(snap.dirtyCodes))
+	for k, v := range snap.dirtyCodes {
+		cp := make([]byte, len(v))
+		copy(cp, v)
+		s.dirtyCodes[k] = cp
+	}
+
+	// Copy shielded state.
+	s.shieldedPool = snap.shieldedPool
+	s.nullifiers = make(map[[32]byte]bool, len(snap.nullifiers))
+	for k := range snap.nullifiers {
+		s.nullifiers[k] = true
+	}
+	s.commitmentTree = snap.commitmentTree.Clone()
+	if snap.shieldedVerifier != nil {
+		s.shieldedVerifier = snap.shieldedVerifier
+	}
+}
+
+// Len returns the number of accounts currently in the dirty write buffer.
+func (s *DB) Len() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.dirty)
+}
+
+// ForEach calls fn for every account in the dirty write buffer (read-locked).
+// The callback must not call any StateDB method that acquires the write lock.
+func (s *DB) ForEach(fn func(addr [crypto.AddressSize]byte, acc *Account)) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for addr, acc := range s.dirty {
+		fn(addr, acc.Clone())
+	}
+}

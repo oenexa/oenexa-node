@@ -31,7 +31,7 @@ REBUILD=false
 MINER=true
 PORT=8545
 METRICS_PORT=9090
-PASSWORD="devpassword"
+PASSWORD="${ONXC_PASSWORD:-}"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -136,7 +136,7 @@ bootstrap_peers = []
 [rpc]
 enabled       = true
 listen_addr   = "127.0.0.1:8545"
-cors_origins  = ["*"]
+cors_origins  = ["http://localhost:3000", "http://127.0.0.1:3000"]
 read_timeout  = "30s"
 write_timeout = "30s"
 
@@ -164,6 +164,20 @@ if [ "$PORT" != "8545" ]; then
 fi
 if [ "$METRICS_PORT" != "9090" ]; then
     ARGS+=("--metrics-addr" "127.0.0.1:$METRICS_PORT")
+fi
+
+if [ -z "$PASSWORD" ]; then
+    mkdir -p "$DATA_DIR"
+    PWD_FILE="$DATA_DIR/.dev-password"
+    if [ -f "$PWD_FILE" ]; then
+        PASSWORD=$(tr -d '\r\n' < "$PWD_FILE")
+    fi
+    if [ -z "$PASSWORD" ]; then
+        PASSWORD=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+        umask 077
+        printf '%s' "$PASSWORD" > "$PWD_FILE"
+        chmod 600 "$PWD_FILE"
+    fi
 fi
 
 export ONXC_PASSWORD="$PASSWORD"

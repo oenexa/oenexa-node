@@ -6,10 +6,10 @@ import (
 )
 
 func TestSecurity_MultisigReplayAndFailClosedDefaultVerifier(t *testing.T) {
-	defer resetMocks()
+	defer resetHostHooks()
 
 	// 1. Default VerifySig must fail closed (NEVER accept forged sig[:len(pubKey)] == pubKey).
-	resetMocks()
+	resetHostHooks()
 	fakePub := make([]byte, 1952)
 	fakePub[0] = 0x42
 	fakeSig := make([]byte, 3309)

@@ -9,7 +9,7 @@ param(
     [switch]$NoMiner,
     [int]$Port = 8545,
     [int]$MetricsPort = 9090,
-    [string]$Password = "devpassword"
+    [string]$Password = ""
 )
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path

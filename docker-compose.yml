@@ -45,12 +45,10 @@ services:
       start_period: 10s
 
 
-  # ── OENEXA Decoupled Explorer Dashboard (React 18 + Vite) ───────────────────
+  # ── OENEXA Decoupled Explorer Dashboard (optional — --profile explorer) ─────
   oenexa-explorer:
-    build:
-      context: ../oenexa-explorer
-      dockerfile: Dockerfile
-    image: oenexa-explorer:latest
+    profiles: ["explorer"]
+    image: ${EXPLORER_IMAGE:-ghcr.io/oenexa/oenexa-explorer:latest}
     container_name: oenexa-explorer
     restart: unless-stopped
     ports:
@@ -81,7 +79,7 @@ services:
     container_name: onxc-grafana
     restart: unless-stopped
     environment:
-      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_PASSWORD:-admin}"
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_PASSWORD:?GRAFANA_PASSWORD must be set in .env}"
     ports:
       - "3000:3000/tcp"
     volumes:

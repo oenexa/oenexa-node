@@ -4,11 +4,20 @@ set -e
 echo "==> Building Oenexa Docker Image..."
 docker build -t oenexa-node:latest .
 
-echo "==> Generating 4 determinisitc keys for PBFT..."
-go run scripts/generate_testnet_keys.go 4 deploy/k8s/testnet-keys
+echo "==> Verifying ONXC_PASSWORD environment variable..."
+: "${ONXC_PASSWORD:?Set ONXC_PASSWORD env var before running setup-k8s-testnet.sh}"
+
+echo "==> Generating 4 deterministic keys for PBFT..."
+GOWORK=off go run scripts/generate_testnet_keys.go 4 deploy/k8s/testnet-keys
 
 echo "==> Creating Kubernetes Namespace..."
 kubectl create namespace oenexa-testnet || true
+
+echo "==> Creating Kubernetes Secret for ONXC_PASSWORD..."
+kubectl create secret generic oenexa-secrets \
+  --namespace=oenexa-testnet \
+  --from-literal=ONXC_PASSWORD="$ONXC_PASSWORD" \
+  --dry-run=client -o yaml | kubectl apply -f -
 
 echo "==> Creating Kubernetes Secrets for the 4 nodes..."
 for i in {0..3}; do

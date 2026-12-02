@@ -15,7 +15,7 @@ var (
 	origDoTransfer = DoTransfer
 )
 
-func resetMocks() {
+func resetHostHooks() {
 	PtrToBytes = origPtr
 	WriteState = origWrite
 	ReadState = origRead
@@ -24,7 +24,7 @@ func resetMocks() {
 }
 
 func TestInitMultisig(t *testing.T) {
-	defer resetMocks()
+	defer resetHostHooks()
 	// ... rest of TestInitMultisig
 	// Payload < 8 bytes
 	if res := InitMultisig(0, 4); res != -1 {
@@ -66,7 +66,7 @@ func TestInitMultisig(t *testing.T) {
 }
 
 func TestExecuteTransfer(t *testing.T) {
-	defer resetMocks()
+	defer resetHostHooks()
 	// ... rest of TestExecuteTransfer
 	// payload < 44
 	PtrToBytes = func(ptr, l uint32) []byte {
@@ -195,13 +195,15 @@ func TestExecuteTransfer(t *testing.T) {
 	}
 }
 
-func TestMockFunctions(t *testing.T) {
-	resetMocks()
+func TestDefaultHostHooksFailClosed(t *testing.T) {
+	resetHostHooks()
 	origPtr(0, 10)
 	origWrite(nil, nil)
 	_, _ = origRead(nil, 10)
-	origVerify(make([]byte, 10), nil, make([]byte, 10))
-	origDoTransfer(nil, 1)
-	origDoTransfer(nil, 0)
-
+	if origVerify(make([]byte, 10), nil, make([]byte, 10)) {
+		t.Fatal("default VerifySig hook must fail closed")
+	}
+	if origDoTransfer(nil, 1) || origDoTransfer(nil, 0) {
+		t.Fatal("default DoTransfer hook must fail closed")
+	}
 }

@@ -133,14 +133,16 @@ docker-push:      ## Push Docker image to registry (set REGISTRY env var)
 
 ## ── Local node ───────────────────────────────────────────────────────────────
 
-run-local: build build-cli ## Build and start a local standalone devnet node
+run-local: build build-cli ## Build and start a local standalone devnet node (requires ONXC_PASSWORD)
+	@[ -n "$(ONXC_PASSWORD)" ] || (echo "Set ONXC_PASSWORD env var first" && exit 1)
 	@echo "▶ Starting local standalone devnet node…"
-	ONXC_PASSWORD=devpassword $(BINARY) start \
+	$(BINARY) start \
 	  --config configs/local-dev.toml
 
-run-node: build   ## Build and start a local node (miner, testnet config)
+run-node: build   ## Build and start a local node (miner, testnet config; requires ONXC_PASSWORD)
+	@[ -n "$(ONXC_PASSWORD)" ] || (echo "Set ONXC_PASSWORD env var first" && exit 1)
 	@echo "▶ Starting local testnet node…"
-	ONXC_PASSWORD=dev $(BINARY) start \
+	$(BINARY) start \
 	  --config configs/testnet.toml \
 	  --miner \
 	  --rpc-listen 127.0.0.1:8545 \

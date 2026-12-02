@@ -3,6 +3,7 @@ package metrics
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -61,22 +62,29 @@ func TestServe_StartsAndResponds(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Use a random available port.
-	addr := "127.0.0.1:0"
-
-	// We need a specific port for the HTTP call — use a fixed ephemeral port.
-	testAddr := "127.0.0.1:19999"
+	// Reserve a free loopback port before starting the server.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen ephemeral port: %v", err)
+	}
+	testAddr := ln.Addr().String()
+	_ = ln.Close()
 
 	// Start the metrics server in background.
 	go Serve(ctx, testAddr)
 
-	// Give the server a moment to start.
-	time.Sleep(150 * time.Millisecond)
-
-	// Hit the /healthz endpoint.
-	resp, err := http.Get("http://" + testAddr + "/healthz")
+	// Poll /healthz until the server is accepting connections (up to 2s).
+	var resp *http.Response
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err = http.Get("http://" + testAddr + "/healthz")
+		if err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if err != nil {
-		t.Skipf("metrics server not reachable (port conflict?): %v", err)
+		t.Fatalf("metrics server not reachable at %s: %v", testAddr, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -103,9 +111,7 @@ func TestServe_StartsAndResponds(t *testing.T) {
 
 	// Graceful shutdown via context cancellation.
 	cancel()
-	time.Sleep(100 * time.Millisecond)
-
-	_ = addr // suppress lint
+	time.Sleep(50 * time.Millisecond)
 }
 
 func TestServe_Error(t *testing.T) {

@@ -10,7 +10,7 @@
 
 [Unit]
 Description=OENEXA (ONXC) Quantum-Shielded Full Node
-Documentation=https://github.com/oenexa/oenexa
+Documentation=https://github.com/oenexa/oenexa-node
 After=network-online.target
 Wants=network-online.target
 
