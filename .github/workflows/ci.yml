@@ -128,9 +128,14 @@ jobs:
     needs: build-and-push
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.ENABLE_VPS_DEPLOY == 'true'
+    permissions:
+      contents: read
+      packages: read
     steps:
       - name: Deploy OENEXA Node via SSH (when enabled)
         env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_ACTOR: ${{ github.actor }}
           SERVER_HOST: ${{ vars.VPS_HOST }}
           SERVER_USER: ${{ vars.VPS_USER }}
           SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
@@ -142,10 +147,38 @@ jobs:
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           printf '%s\n' "${SSH_KEY}" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
+
+          cleanup() {
+            ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new "${SERVER_USER}@${SERVER_HOST}" \
+              'docker logout ghcr.io >/dev/null 2>&1 || true' || true
+            rm -f ~/.ssh/deploy_key
+          }
+          trap cleanup EXIT
+
+          printf '%s\n' "${GHCR_TOKEN}" | ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new \
+            "${SERVER_USER}@${SERVER_HOST}" "docker login ghcr.io -u '${GHCR_ACTOR}' --password-stdin"
+
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new "${SERVER_USER}@${SERVER_HOST}" '
             set -euo pipefail
             cd /opt/oenexa
-            docker compose -f docker-compose.prod.yml pull oenexa-node
-            docker compose -f docker-compose.prod.yml up -d --no-deps oenexa-node
-            docker compose -f docker-compose.prod.yml ps oenexa-node
+            if [ -d src/oenexa-node/.git ]; then
+              git -C src/oenexa-node fetch origin main
+              git -C src/oenexa-node reset --hard origin/main
+            fi
+            COMPOSE_FILE="docker-compose.yml"
+            if [ -f docker-compose.prod.yml ]; then
+              COMPOSE_FILE="docker-compose.prod.yml"
+            fi
+            docker compose -f "${COMPOSE_FILE}" pull oenexa-node
+            docker compose -f "${COMPOSE_FILE}" up -d --no-deps oenexa-node
+            for i in $(seq 1 20); do
+              if curl -fsS http://127.0.0.1:8545/readyz 2>/dev/null | grep -q "ready"; then
+                echo "Readiness verified on attempt ${i}"
+                break
+              fi
+              sleep 2
+            done
+            curl -fsS http://127.0.0.1:8545/readyz
+            echo ""
+            docker compose -f "${COMPOSE_FILE}" ps oenexa-node
           '
