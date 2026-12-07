@@ -3,7 +3,7 @@
 ## Deployment Models
 
 1. **Docker Compose (Standalone / Production):**
-   - Local/devnet standalone node (+ optional Prometheus/Grafana/Explorer profiles): [`docker-compose.yml`](docker-compose.yml)
+   - Local/devnet standalone node (+ optional Prometheus/Grafana monitoring profiles): [`docker-compose.yml`](docker-compose.yml)
    - Hardened production stack (`ghcr.io/oenexa/oenexa-node:latest`, Caddy TLS proxy, Prometheus, Grafana): [`docker-compose.prod.yml`](docker-compose.prod.yml)
 2. **Kubernetes (`deploy/`):**
    - Base manifests: [`deploy/base/kustomization.yaml`](deploy/base/kustomization.yaml)

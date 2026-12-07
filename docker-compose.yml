@@ -44,18 +44,6 @@ services:
       retries: 3
       start_period: 10s
 
-
-  # ── OENEXA Decoupled Explorer Dashboard (optional — --profile explorer) ─────
-  oenexa-explorer:
-    profiles: ["explorer"]
-    image: ${EXPLORER_IMAGE:-ghcr.io/oenexa/oenexa-explorer:latest}
-    container_name: oenexa-explorer
-    restart: unless-stopped
-    ports:
-      - "8080:80/tcp"
-    depends_on:
-      - oenexa-node
-
   # ── Prometheus (optional — enable with --profile monitoring) ────────────────
   prometheus:
     profiles: ["monitoring"]

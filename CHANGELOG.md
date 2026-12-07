@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- Isolated `/opt/oenexa/services/oenexa-node` VPS Compose deployment target in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) and standalone `docker-compose.yml` strictly scoped to node/monitoring services.
 - Automated Single Responsibility `< 385`-line Go file gate and standalone Compose/secret/cross-repo checks in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) running on `ubuntu-latest` (with optional VPS SSH deploy gated on `vars.ENABLE_VPS_DEPLOY == 'true'`).
 - Synchronized AI agent & developer governance rules across `.cursorrules`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, and `.agents/rules/oenexa-governance-policy.md`.
 - Multi-node integration harness (`test/cluster_test.go`) testing 4-validator P2P BFT consensus, genesis-to-tip observer sync, view-change round recovery, crash/DB-restart catch-up, and invalid block/transaction rejection.

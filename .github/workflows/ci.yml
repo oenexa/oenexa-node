@@ -160,17 +160,13 @@ jobs:
 
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new "${SERVER_USER}@${SERVER_HOST}" '
             set -euo pipefail
-            cd /opt/oenexa
-            if [ -d src/oenexa-node/.git ]; then
-              git -C src/oenexa-node fetch origin main
-              git -C src/oenexa-node reset --hard origin/main
+            cd /opt/oenexa/services/oenexa-node
+            if [ -d src/.git ]; then
+              git -C src fetch origin main
+              git -C src reset --hard origin/main
             fi
-            COMPOSE_FILE="docker-compose.yml"
-            if [ -f docker-compose.prod.yml ]; then
-              COMPOSE_FILE="docker-compose.prod.yml"
-            fi
-            docker compose -f "${COMPOSE_FILE}" pull oenexa-node
-            docker compose -f "${COMPOSE_FILE}" up -d --no-deps oenexa-node
+            docker compose pull oenexa-node
+            docker compose up -d oenexa-node
             for i in $(seq 1 20); do
               if curl -fsS http://127.0.0.1:8545/readyz 2>/dev/null | grep -q "ready"; then
                 echo "Readiness verified on attempt ${i}"
@@ -180,5 +176,5 @@ jobs:
             done
             curl -fsS http://127.0.0.1:8545/readyz
             echo ""
-            docker compose -f "${COMPOSE_FILE}" ps oenexa-node
+            docker compose ps oenexa-node
           '
