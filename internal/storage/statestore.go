@@ -163,7 +163,11 @@ func (s *StateStore) SaveState(st *state.DB) error {
 			entryMap[addr] = acc
 			entries = append(entries, dirtyEntry{addr, acc})
 		}
-		acc.StorageRoot = state.ComputeStorageRoot(acc.StorageRoot, addrSlots)
+		baseRoot := acc.StorageRoot
+		if b, ok := st.StorageBaseRoot(addr); ok {
+			baseRoot = b
+		}
+		acc.StorageRoot = state.ComputeStorageRoot(baseRoot, addrSlots)
 	}
 
 	// Update SMT for all dirty accounts and storage slots.
@@ -184,14 +188,12 @@ func (s *StateStore) SaveState(st *state.DB) error {
 		}
 	}
 
-	if len(entries) > 0 || len(slots) > 0 || root == crypto.ZeroHash {
-		if err := trie.Commit(); err != nil {
-			return fmt.Errorf("state store: trie commit: %w", err)
-		}
-	}
-
-	// Atomically write flat account data + contract bytecode + shielded state + schema version with Sync=true.
+	// Atomically write trie nodes + root + flat account data + bytecode + shielded state + schema version with Sync=true.
 	batch := s.db.NewBatch()
+	stagedTrie := trie.StageCommit(&levelDBBatch{db: s.db.db, bat: batch})
+	if !stagedTrie && root == crypto.ZeroHash {
+		batch.Put([]byte("t:root"), root[:])
+	}
 	for _, e := range entries {
 		encoded := encodeAccount(e.acc)
 		batch.Put(accountKey(e.addr), encoded)
@@ -205,14 +207,17 @@ func (s *StateStore) SaveState(st *state.DB) error {
 		batch.Put(k, code)
 	})
 
-	// Persist shielded pool state, new nullifiers, and new commitment leaves.
+	// Persist shielded pool state, newly added nullifiers, and new commitment leaves.
 	poolBal, nullifiers, commitments := st.ExportShieldedState()
 	var b8 [8]byte
 	binary.BigEndian.PutUint64(b8[:], poolBal)
 	batch.Put(keyShieldedPool, b8[:])
 
 	for _, nf := range nullifiers {
-		batch.Put(nullifierKey(nf), []byte{1})
+		nk := nullifierKey(nf)
+		if raw, err := s.db.Get(nk); err != nil || len(raw) == 0 {
+			batch.Put(nk, []byte{1})
+		}
 	}
 
 	var prevCommitCount uint32
@@ -224,6 +229,9 @@ func (s *StateStore) SaveState(st *state.DB) error {
 	}
 	newCommitCount := uint32(len(commitments)) // #nosec G115 -- checked <= MaxUint32
 	if newCommitCount < prevCommitCount {
+		for idx := newCommitCount; idx < prevCommitCount; idx++ {
+			batch.Delete(shieldedCommitKey(idx))
+		}
 		prevCommitCount = 0
 	}
 	for idx := prevCommitCount; idx < newCommitCount; idx++ {
@@ -240,6 +248,7 @@ func (s *StateStore) SaveState(st *state.DB) error {
 		return fmt.Errorf("state store: synced batch write: %w", err)
 	}
 
+	trie.MarkClean()
 	if st.HasPersistentBackend() {
 		st.MarkCommitted(trie.Root())
 	}

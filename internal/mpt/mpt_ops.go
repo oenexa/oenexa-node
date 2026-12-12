@@ -7,6 +7,15 @@ import (
 	"github.com/oenexa/oenexa/internal/crypto"
 )
 
+const (
+	leafNodeLen   = 1 + crypto.AddressSize + crypto.HashSize
+	branchNodeLen = 1 + crypto.HashSize + crypto.HashSize
+)
+
+func missingNodeErr(h [crypto.HashSize]byte) error {
+	return fmt.Errorf("mpt: missing node %x", h[:4])
+}
+
 // bit returns the depth-th bit of addr (MSB of byte 0 = bit 0).
 func bit(addr [crypto.AddressSize]byte, depth int) int {
 	byteIdx := depth / 8
@@ -31,11 +40,14 @@ func (t *Trie) insert(cur [32]byte, addr [crypto.AddressSize]byte, val [32]byte,
 		return zeroHash, err
 	}
 	if len(enc) == 0 {
-		return t.putLeaf(addr, val)
+		return zeroHash, missingNodeErr(cur)
 	}
 
 	switch enc[0] {
 	case nodeTypeLeaf:
+		if len(enc) != leafNodeLen {
+			return zeroHash, errors.New("mpt: corrupt leaf node length")
+		}
 		// There is an existing leaf here. Check if it's the same address.
 		var existingAddr [crypto.AddressSize]byte
 		copy(existingAddr[:], enc[1:1+crypto.AddressSize])
@@ -48,7 +60,7 @@ func (t *Trie) insert(cur [32]byte, addr [crypto.AddressSize]byte, val [32]byte,
 		// Different address: we must split. Push the existing leaf down one
 		// level and insert both.
 		var existingVal [32]byte
-		copy(existingVal[:], enc[1+crypto.AddressSize:1+crypto.AddressSize+crypto.HashSize])
+		copy(existingVal[:], enc[1+crypto.AddressSize:leafNodeLen])
 
 		var leftChild, rightChild [32]byte
 		leftChild = zeroHash
@@ -77,6 +89,9 @@ func (t *Trie) insert(cur [32]byte, addr [crypto.AddressSize]byte, val [32]byte,
 		return t.putBranch(leftChild, rightChild)
 
 	case nodeTypeBranch:
+		if len(enc) != branchNodeLen {
+			return zeroHash, errors.New("mpt: corrupt branch node length")
+		}
 		var leftHash, rightHash [32]byte
 		copy(leftHash[:], enc[1:33])
 		copy(rightHash[:], enc[33:65])
@@ -111,11 +126,14 @@ func (t *Trie) remove(cur [32]byte, addr [crypto.AddressSize]byte, depth int) ([
 		return zeroHash, err
 	}
 	if len(enc) == 0 {
-		return zeroHash, nil
+		return zeroHash, missingNodeErr(cur)
 	}
 
 	switch enc[0] {
 	case nodeTypeLeaf:
+		if len(enc) != leafNodeLen {
+			return zeroHash, errors.New("mpt: corrupt leaf node length")
+		}
 		var existingAddr [crypto.AddressSize]byte
 		copy(existingAddr[:], enc[1:1+crypto.AddressSize])
 		if existingAddr == addr {
@@ -124,6 +142,9 @@ func (t *Trie) remove(cur [32]byte, addr [crypto.AddressSize]byte, depth int) ([
 		return cur, nil // different address — no change
 
 	case nodeTypeBranch:
+		if len(enc) != branchNodeLen {
+			return zeroHash, errors.New("mpt: corrupt branch node length")
+		}
 		var leftHash, rightHash [32]byte
 		copy(leftHash[:], enc[1:33])
 		copy(rightHash[:], enc[33:65])
@@ -134,17 +155,47 @@ func (t *Trie) remove(cur [32]byte, addr [crypto.AddressSize]byte, depth int) ([
 			if err != nil {
 				return zeroHash, err
 			}
-			return t.putBranch(newLeft, rightHash)
+			return t.collapseBranch(newLeft, rightHash)
 		}
 		newRight, err := t.remove(rightHash, addr, depth+1)
 		if err != nil {
 			return zeroHash, err
 		}
-		return t.putBranch(leftHash, newRight)
+		return t.collapseBranch(leftHash, newRight)
 
 	default:
 		return zeroHash, errors.New("mpt: unknown node type during remove")
 	}
+}
+
+func (t *Trie) collapseBranch(left, right [32]byte) ([32]byte, error) {
+	if left == zeroHash && right == zeroHash {
+		return zeroHash, nil
+	}
+	if left == zeroHash {
+		renc, err := t.loadNode(right)
+		if err != nil {
+			return zeroHash, err
+		}
+		if len(renc) == 0 {
+			return zeroHash, missingNodeErr(right)
+		}
+		if len(renc) == leafNodeLen && renc[0] == nodeTypeLeaf {
+			return right, nil
+		}
+	} else if right == zeroHash {
+		lenc, err := t.loadNode(left)
+		if err != nil {
+			return zeroHash, err
+		}
+		if len(lenc) == 0 {
+			return zeroHash, missingNodeErr(left)
+		}
+		if len(lenc) == leafNodeLen && lenc[0] == nodeTypeLeaf {
+			return left, nil
+		}
+	}
+	return t.putBranch(left, right)
 }
 
 // getLeafValue searches for the value hash stored at addr.
@@ -157,21 +208,27 @@ func (t *Trie) getLeafValue(cur [32]byte, addr [crypto.AddressSize]byte, depth i
 		return zeroHash, err
 	}
 	if len(enc) == 0 {
-		return zeroHash, nil
+		return zeroHash, missingNodeErr(cur)
 	}
 
 	switch enc[0] {
 	case nodeTypeLeaf:
+		if len(enc) != leafNodeLen {
+			return zeroHash, errors.New("mpt: corrupt leaf node length")
+		}
 		var existingAddr [crypto.AddressSize]byte
 		copy(existingAddr[:], enc[1:1+crypto.AddressSize])
 		if existingAddr != addr {
 			return zeroHash, nil
 		}
 		var val [32]byte
-		copy(val[:], enc[1+crypto.AddressSize:1+crypto.AddressSize+crypto.HashSize])
+		copy(val[:], enc[1+crypto.AddressSize:leafNodeLen])
 		return val, nil
 
 	case nodeTypeBranch:
+		if len(enc) != branchNodeLen {
+			return zeroHash, errors.New("mpt: corrupt branch node length")
+		}
 		var leftHash, rightHash [32]byte
 		copy(leftHash[:], enc[1:33])
 		copy(rightHash[:], enc[33:65])
@@ -186,52 +243,51 @@ func (t *Trie) getLeafValue(cur [32]byte, addr [crypto.AddressSize]byte, depth i
 	}
 }
 
-// collectProof records the sibling hash at each level of the descent.
-// When the path hits a compact leaf before reaching full depth, it records
-// that leaf's hash as the sibling for the remaining proof positions so that
-// VerifyProof can reconstruct the correct branch hashes.
+// collectProof records the sibling hash at each level of an inclusion path.
 func (t *Trie) collectProof(cur [32]byte, addr [crypto.AddressSize]byte, depth int, proof [][32]byte) ([][32]byte, error) {
 	if depth == trieDepth {
 		return proof, nil
 	}
 	if cur == zeroHash {
-		// Empty subtree at this position: record zero for all remaining levels.
-		for i := depth; i < trieDepth; i++ {
-			proof = append(proof, zeroHash)
-		}
-		return proof, nil
+		return nil, errors.New("mpt: address not in trie")
 	}
 
 	enc, err := t.loadNode(cur)
 	if err != nil {
 		return nil, err
 	}
+	if len(enc) == 0 {
+		return nil, missingNodeErr(cur)
+	}
 
-	if len(enc) == 0 || enc[0] == nodeTypeLeaf {
-		// We hit a compact leaf at depth < trieDepth.
-		// For the current depth, record the sibling as zeroHash (there is no
-		// branching here; the whole subtree IS this leaf).
-		// We signal this shortcut by recording `cur` (the leaf hash) in the
-		// FIRST remaining slot, then zeros for the rest.
-		// VerifyProof recognises this because the first zero-padded rebuild
-		// step would produce the leaf hash, not a branch hash.
-		proof = append(proof, cur) // shortcut sentinel: the full subtree hash
+	if enc[0] == nodeTypeLeaf {
+		if len(enc) != leafNodeLen {
+			return nil, errors.New("mpt: corrupt leaf node length")
+		}
+		var existingAddr [crypto.AddressSize]byte
+		copy(existingAddr[:], enc[1:1+crypto.AddressSize])
+		if existingAddr != addr {
+			return nil, errors.New("mpt: address not in trie")
+		}
+		proof = append(proof, cur)
 		for i := depth + 1; i < trieDepth; i++ {
-			proof = append(proof, zeroHash) // unused levels
+			proof = append(proof, zeroHash)
 		}
 		return proof, nil
 	}
+	if enc[0] != nodeTypeBranch || len(enc) != branchNodeLen {
+		return nil, errors.New("mpt: corrupt branch node in proof")
+	}
 
-	// Branch node: descend into the correct child, recording the sibling.
 	var leftHash, rightHash [32]byte
 	copy(leftHash[:], enc[1:33])
 	copy(rightHash[:], enc[33:65])
 
 	if bit(addr, depth) == 0 {
-		proof = append(proof, rightHash) // sibling is the right child
+		proof = append(proof, rightHash)
 		return t.collectProof(leftHash, addr, depth+1, proof)
 	}
-	proof = append(proof, leftHash) // sibling is the left child
+	proof = append(proof, leftHash)
 	return t.collectProof(rightHash, addr, depth+1, proof)
 }
 

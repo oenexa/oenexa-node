@@ -49,6 +49,7 @@ func (s *DB) Snapshot() *DB {
 		trie:             mpt.NewWithRoot(s.trie.BackendRef(), s.trie.Root()),
 		dirty:            make(map[[crypto.AddressSize]byte]*Account, len(s.dirty)),
 		dirtyStorage:     make(map[[crypto.AddressSize]byte]map[uint32]uint64, len(s.dirtyStorage)),
+		storageBaseRoot:  make(map[[crypto.AddressSize]byte][crypto.HashSize]byte, len(s.storageBaseRoot)),
 		codes:            make(map[[crypto.HashSize]byte][]byte, len(s.codes)),
 		dirtyCodes:       make(map[[crypto.HashSize]byte][]byte, len(s.dirtyCodes)),
 		shieldedPool:     s.shieldedPool,
@@ -75,6 +76,9 @@ func (s *DB) Snapshot() *DB {
 			newMap[slot] = val
 		}
 		snap.dirtyStorage[k] = newMap
+	}
+	for k, root := range s.storageBaseRoot {
+		snap.storageBaseRoot[k] = root
 	}
 	for k := range s.nullifiers {
 		snap.nullifiers[k] = true
@@ -104,6 +108,10 @@ func (s *DB) Apply(snap *DB) {
 		}
 		nextStorage[k] = newMap
 	}
+	nextBaseRoots := make(map[[crypto.AddressSize]byte][crypto.HashSize]byte, len(snap.storageBaseRoot))
+	for k, root := range snap.storageBaseRoot {
+		nextBaseRoots[k] = root
+	}
 	nextCodes := make(map[[crypto.HashSize]byte][]byte, len(snap.codes))
 	for k, v := range snap.codes {
 		cp := make([]byte, len(v))
@@ -130,6 +138,7 @@ func (s *DB) Apply(snap *DB) {
 	s.trie = mpt.NewWithRoot(trieBackend, trieRoot)
 	s.dirty = nextDirty
 	s.dirtyStorage = nextStorage
+	s.storageBaseRoot = nextBaseRoots
 	s.codes = nextCodes
 	s.dirtyCodes = nextDirtyCodes
 	s.shieldedPool = nextPool

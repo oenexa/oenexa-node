@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
+	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/hkdf"
 )
 
@@ -57,8 +58,8 @@ const (
 
 // Wallet holds an ML-DSA-65 keypair and its derived sovereign account address.
 type Wallet struct {
-	PublicKey  []byte // 1952 bytes (NIST ML-DSA-65)
-	PrivateKey []byte // 4032 bytes (NIST ML-DSA-65)
+	PublicKey  []byte            // 1952 bytes (NIST ML-DSA-65)
+	PrivateKey []byte            // 4032 bytes (NIST ML-DSA-65)
 	Address    [AddressSize]byte // 32 bytes (SHA-3-256)
 }
 
@@ -119,8 +120,22 @@ func deriveBackupKeySeed(entropy []byte, passphrase string) ([SeedSize]byte, err
 	return seed, nil
 }
 
-// GenerateRecoverableWallet creates a CSPRNG 256-bit backup phrase (checksummed hex)
-// and derives an ML-DSA-65 wallet bound to passphrase via HKDF-SHA3-256.
+func deriveBackupKeySeedV2(entropy []byte, passphrase string) ([SeedSize]byte, error) {
+	var seed [SeedSize]byte
+	salt := HashMany([]byte("OENEXA_WALLET_ARGON2_V2:"), entropy)
+	stretched := argon2.IDKey([]byte(passphrase), salt[:], 2, 32*1024, 2, SeedSize)
+	defer clear(stretched)
+
+	r := hkdf.New(func() hash.Hash { return sha3.New256() }, entropy, []byte("OENEXA_WALLET_HKDF_V2"), stretched)
+	if _, err := io.ReadFull(r, seed[:]); err != nil {
+		return seed, fmt.Errorf("hkdf expand v2 wallet seed: %w", err)
+	}
+	return seed, nil
+}
+
+// GenerateRecoverableWallet creates a CSPRNG 256-bit backup phrase ("onx2-..."
+// checksummed hex) and derives an ML-DSA-65 wallet bound to passphrase via
+// Argon2id + HKDF-SHA3-256.
 func GenerateRecoverableWallet(passphrase string) (string, *Wallet, error) {
 	var entropy [SeedSize]byte
 	if _, err := io.ReadFull(rand.Reader, entropy[:]); err != nil {
@@ -134,7 +149,7 @@ func GenerateRecoverableWallet(passphrase string) (string, *Wallet, error) {
 	copy(raw[SeedSize:], chk[:])
 	defer clear(raw[:])
 
-	seed, err := deriveBackupKeySeed(entropy[:], passphrase)
+	seed, err := deriveBackupKeySeedV2(entropy[:], passphrase)
 	if err != nil {
 		return "", nil, err
 	}
@@ -145,7 +160,7 @@ func GenerateRecoverableWallet(passphrase string) (string, *Wallet, error) {
 		return "", nil, err
 	}
 	encoded := hex.EncodeToString(raw[:])
-	var groups []string
+	groups := []string{"onx2"}
 	for i := 0; i < len(encoded); i += 8 {
 		end := i + 8
 		if end > len(encoded) {
@@ -156,10 +171,16 @@ func GenerateRecoverableWallet(passphrase string) (string, *Wallet, error) {
 	return strings.Join(groups, "-"), w, nil
 }
 
-// RecoverWalletFromBackup validates the checksummed backup string and passphrase
-// to deterministically recover the corresponding ML-DSA-65 wallet.
+// RecoverWalletFromBackup validates the checksummed backup string ("onx2-..." or
+// legacy V1 bare hex) and passphrase to deterministically recover the wallet.
 func RecoverWalletFromBackup(backup, passphrase string) (*Wallet, error) {
-	cleaned := strings.NewReplacer("-", "", " ", "", "\n", "", "\t", "").Replace(strings.TrimSpace(backup))
+	trimmed := strings.TrimSpace(backup)
+	isV2 := false
+	if strings.HasPrefix(strings.ToLower(trimmed), "onx2-") {
+		isV2 = true
+		trimmed = trimmed[len("onx2-"):]
+	}
+	cleaned := strings.NewReplacer("-", "", " ", "", "\n", "", "\t", "").Replace(trimmed)
 	raw, err := hex.DecodeString(cleaned)
 	if err != nil {
 		return nil, fmt.Errorf("invalid backup format: %w", err)
@@ -173,7 +194,12 @@ func RecoverWalletFromBackup(backup, passphrase string) (*Wallet, error) {
 	if subtle.ConstantTimeCompare(raw[SeedSize:], chk[:]) != 1 {
 		return nil, errors.New("backup checksum mismatch")
 	}
-	seed, err := deriveBackupKeySeed(entropy, passphrase)
+	var seed [SeedSize]byte
+	if isV2 {
+		seed, err = deriveBackupKeySeedV2(entropy, passphrase)
+	} else {
+		seed, err = deriveBackupKeySeed(entropy, passphrase)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -184,8 +210,9 @@ func RecoverWalletFromBackup(backup, passphrase string) (*Wallet, error) {
 // DeriveAddress computes the sovereign account address: Address = SHA-3-256(pubKeyBytes).
 //
 // PROOF OF COLLISION RESISTANCE:
-//   Under SHA-3-256 (Keccak-f[1600]), finding a collision requires O(2^128) quantum evaluations
-//   or O(2^256) classical operations, guaranteeing unique address derivation.
+//
+//	Under SHA-3-256 (Keccak-f[1600]), finding a collision requires O(2^128) quantum evaluations
+//	or O(2^256) classical operations, guaranteeing unique address derivation.
 func DeriveAddress(pubKeyBytes []byte) [AddressSize]byte {
 	return Hash256(pubKeyBytes)
 }

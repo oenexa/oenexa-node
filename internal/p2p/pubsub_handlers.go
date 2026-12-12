@@ -6,11 +6,47 @@ import (
 	"errors"
 	"log"
 
+	pubsub "github.com/libp2p/go-libp2p-pubsub"
 	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/oenexa/oenexa/internal/core"
 	oenexaCrypto "github.com/oenexa/oenexa/internal/crypto"
 )
+
+func (n *Node) registerTopicValidators() error {
+	limits := []struct {
+		topic    string
+		maxBytes int
+	}{
+		{TxTopic, 2 * 1024 * 1024},
+		{BlockTopic, 16 * 1024 * 1024},
+		{VoteTopic, 64 * 1024},
+		{SyncReqTopic, 16 * 1024},
+		{SyncResTopic, 16 * 1024 * 1024},
+	}
+	for _, lim := range limits {
+		maxBytes := lim.maxBytes
+		err := n.pubsub.RegisterTopicValidator(lim.topic, func(_ context.Context, pid peer.ID, msg *pubsub.Message) pubsub.ValidationResult {
+			if msg == nil {
+				return pubsub.ValidationReject
+			}
+			if pid == n.host.ID() || msg.ReceivedFrom == n.host.ID() {
+				return pubsub.ValidationAccept
+			}
+			if n.rm != nil && (n.rm.IsBanned(pid) || n.rm.IsBanned(msg.ReceivedFrom)) {
+				return pubsub.ValidationReject
+			}
+			if len(msg.Data) == 0 || len(msg.Data) > maxBytes || !json.Valid(msg.Data) {
+				return pubsub.ValidationReject
+			}
+			return pubsub.ValidationAccept
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // ErrBlockDeferred indicates that an incoming block is well-formed but cannot be
 // processed yet (for example, it arrived before local catch-up). The P2P layer
@@ -46,7 +82,9 @@ func (n *Node) ProcessIncomingBlock(pid peer.ID, block *core.Block) error {
 		}
 		if err != nil {
 			if n.rm != nil {
-				n.rm.Penalize(pid, PenaltyInvalidBlock, err.Error())
+				// Use relay-safe penalty (50) rather than 1-shot banning honest mesh neighbors
+				// that forwarded an upstream invalid block; two offenses still ban.
+				n.rm.Penalize(pid, PenaltyInvalidSignature, err.Error())
 			}
 			return err
 		}

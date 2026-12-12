@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/control"
@@ -20,19 +21,31 @@ type banGater struct {
 	node *Node
 }
 
+func subnetKey(ip net.IP) string {
+	if ip4 := ip.To4(); ip4 != nil {
+		return fmt.Sprintf("4:%d.%d.%d", ip4[0], ip4[1], ip4[2])
+	}
+	ip16 := ip.To16()
+	if ip16 == nil {
+		return ""
+	}
+	return fmt.Sprintf("6:%02x%02x:%02x%02x:%02x%02x",
+		ip16[0], ip16[1], ip16[2], ip16[3], ip16[4], ip16[5])
+}
+
 func (g *banGater) allowAddr(m ma.Multiaddr) bool {
 	if g.node == nil || g.node.host == nil || m == nil {
 		return true
 	}
 	ip, err := manet.ToIP(m)
-	if err != nil || ip == nil || ip.IsLoopback() || ip.IsPrivate() {
+	if err != nil || ip == nil || ip.IsLoopback() || ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
 		return true
 	}
-	ip4 := ip.To4()
-	if ip4 == nil {
+	subnet := subnetKey(ip)
+	if subnet == "" {
 		return true
 	}
-	subnet := fmt.Sprintf("%d.%d.%d", ip4[0], ip4[1], ip4[2])
 	sameSubnet := 0
 	for _, pid := range g.node.host.Network().Peers() {
 		for _, con := range g.node.host.Network().ConnsToPeer(pid) {
@@ -40,11 +53,9 @@ func (g *banGater) allowAddr(m ma.Multiaddr) bool {
 			if err != nil || peerIP == nil {
 				continue
 			}
-			if p4 := peerIP.To4(); p4 != nil {
-				if fmt.Sprintf("%d.%d.%d", p4[0], p4[1], p4[2]) == subnet {
-					sameSubnet++
-					break
-				}
+			if subnetKey(peerIP) == subnet {
+				sameSubnet++
+				break
 			}
 		}
 	}

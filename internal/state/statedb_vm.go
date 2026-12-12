@@ -49,8 +49,21 @@ func (s *DB) SetStorage(addr [crypto.AddressSize]byte, slot uint32, value uint64
 	if !ok {
 		slots = make(map[uint32]uint64)
 		s.dirtyStorage[addr] = slots
+		if s.storageBaseRoot == nil {
+			s.storageBaseRoot = make(map[[crypto.AddressSize]byte][crypto.HashSize]byte)
+		}
+		s.storageBaseRoot[addr] = s.loadAccountLocked(addr).StorageRoot
 	}
 	slots[slot] = value
+}
+
+// StorageBaseRoot returns the account's pre-dirty StorageRoot before pending
+// storage modifications, keeping CommitRoot/PreviewRoot/SaveState idempotent.
+func (s *DB) StorageBaseRoot(addr [crypto.AddressSize]byte) ([crypto.HashSize]byte, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	r, ok := s.storageBaseRoot[addr]
+	return r, ok
 }
 
 func (s *DB) loadAccountLocked(addr [crypto.AddressSize]byte) *Account {

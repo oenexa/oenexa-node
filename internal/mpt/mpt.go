@@ -107,6 +107,7 @@ type Trie struct {
 	backend   Backend
 	root      [crypto.HashSize]byte            // current root hash
 	nodeCache map[[crypto.HashSize]byte][]byte // hash → encoded node (dirty)
+	dirtyRoot bool                             // true when root changed since last Commit
 }
 
 // New returns a Trie whose root is set to the empty hash. If backend is nil,
@@ -153,6 +154,7 @@ func (t *Trie) Update(addr [crypto.AddressSize]byte, valueHash [32]byte) error {
 		return err
 	}
 	t.root = newRoot
+	t.dirtyRoot = true
 	return nil
 }
 
@@ -165,6 +167,7 @@ func (t *Trie) Delete(addr [crypto.AddressSize]byte) error {
 		return err
 	}
 	t.root = newRoot
+	t.dirtyRoot = true
 	return nil
 }
 
@@ -192,21 +195,12 @@ func (t *Trie) Commit() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	if len(t.nodeCache) == 0 {
+	if len(t.nodeCache) == 0 && !t.dirtyRoot {
 		return nil // nothing to flush
 	}
 
 	batch := t.backend.NewBatch()
-
-	// Write every dirty node (hash → encoding).
-	for h, enc := range t.nodeCache {
-		key := nodeKey(h)
-		batch.Put(key, enc)
-	}
-
-	// Persist the root hash under a stable meta-key for recovery.
-	rootKey := []byte("t:root")
-	batch.Put(rootKey, t.root[:])
+	t.stageLocked(batch)
 
 	if err := batch.Write(); err != nil {
 		return fmt.Errorf("mpt commit: %w", err)
@@ -214,7 +208,53 @@ func (t *Trie) Commit() error {
 
 	// Reset the dirty cache.
 	t.nodeCache = make(map[[crypto.HashSize]byte][]byte)
+	t.dirtyRoot = false
 	return nil
+}
+
+// StageCommit copies dirty trie nodes and the current root into batch without
+// resetting the in-memory dirty cache; call MarkClean after batch.Write succeeds.
+func (t *Trie) StageCommit(batch Batch) bool {
+	if t == nil || batch == nil {
+		return false
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.stageLocked(batch)
+}
+
+func (t *Trie) stageLocked(batch Batch) bool {
+	if len(t.nodeCache) == 0 && !t.dirtyRoot {
+		return false
+	}
+	for h, enc := range t.nodeCache {
+		batch.Put(nodeKey(h), enc)
+	}
+	batch.Put([]byte("t:root"), t.root[:])
+	return true
+}
+
+// MarkClean clears the dirty node cache and dirtyRoot flag after a staged batch commit succeeds.
+func (t *Trie) MarkClean() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.nodeCache = make(map[[crypto.HashSize]byte][]byte)
+	t.dirtyRoot = false
+}
+
+// IsPersistent reports whether this trie uses an external backend rather than the
+// internal in-memory mapBackend.
+func (t *Trie) IsPersistent() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	_, isMem := t.backend.(*mapBackend)
+	return t.backend != nil && !isMem
 }
 
 // LoadRoot reads the persisted root from the backend (written by Commit).
@@ -226,6 +266,9 @@ func LoadRoot(backend Backend) ([crypto.HashSize]byte, error) {
 	}
 	if val == nil {
 		return zeroHash, nil
+	}
+	if len(val) != crypto.HashSize {
+		return zeroHash, fmt.Errorf("mpt load root: invalid root length %d", len(val))
 	}
 	var root [crypto.HashSize]byte
 	copy(root[:], val)

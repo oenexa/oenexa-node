@@ -95,9 +95,20 @@ func (rm *ReputationManager) pruneLocked(now time.Time) {
 			delete(rm.peers, oldestID)
 			continue
 		}
-		// All tracked peers are actively banned — drop arbitrary oldest entry.
-		for k := range rm.peers {
-			delete(rm.peers, k)
+		// All tracked peers are actively banned — evict only the soonest-expiring ban.
+		var evictID peer.ID
+		var earliestExpiry time.Time
+		found := false
+		for k, rep := range rm.peers {
+			if !found || rep.BannedUntil.Before(earliestExpiry) {
+				evictID = k
+				earliestExpiry = rep.BannedUntil
+				found = true
+			}
+		}
+		if found {
+			delete(rm.peers, evictID)
+		} else {
 			break
 		}
 	}

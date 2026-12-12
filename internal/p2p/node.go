@@ -3,6 +3,7 @@ package p2p
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -99,6 +100,9 @@ type Node struct {
 
 // NewNode creates a libp2p node with active ConnectionGater anti-Sybil/eclipse defense.
 func NewNode(local *Identity, listenPort int) (*Node, error) {
+	if local == nil {
+		return nil, errors.New("p2p identity cannot be nil")
+	}
 	seed := oenexaCrypto.Hash256(local.PrivateKey)
 	edKey := ed25519.NewKeyFromSeed(seed[:32])
 
@@ -109,13 +113,11 @@ func NewNode(local *Identity, listenPort int) (*Node, error) {
 
 	listenHost := "0.0.0.0"
 	loopbackOnly := false
-	if local != nil {
-		trimmed := strings.TrimSpace(local.ListenAddr)
-		if strings.HasPrefix(trimmed, "127.0.0.1:") || trimmed == "127.0.0.1" ||
-			strings.HasPrefix(trimmed, "localhost:") || trimmed == "localhost" {
-			listenHost = "127.0.0.1"
-			loopbackOnly = true
-		}
+	trimmed := strings.TrimSpace(local.ListenAddr)
+	if strings.HasPrefix(trimmed, "127.0.0.1:") || trimmed == "127.0.0.1" ||
+		strings.HasPrefix(trimmed, "localhost:") || trimmed == "localhost" {
+		listenHost = "127.0.0.1"
+		loopbackOnly = true
 	}
 	listenAddr := fmt.Sprintf("/ip4/%s/tcp/%d", listenHost, listenPort)
 
@@ -157,6 +159,10 @@ func NewNode(local *Identity, listenPort int) (*Node, error) {
 		return nil, fmt.Errorf("pubsub.NewGossipSub: %w", err)
 	}
 	n.pubsub = ps
+	if err := n.registerTopicValidators(); err != nil {
+		_ = h.Close()
+		return nil, err
+	}
 	return n, nil
 }
 

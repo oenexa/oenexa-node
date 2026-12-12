@@ -25,9 +25,10 @@ func (s *DB) CommitRoot() [crypto.HashSize]byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	persistent := s.trie.IsPersistent()
 	backend := s.trie.BackendRef()
 	var batch mpt.Batch
-	if backend != nil {
+	if persistent && backend != nil {
 		batch = backend.NewBatch()
 	}
 
@@ -37,7 +38,16 @@ func (s *DB) CommitRoot() [crypto.HashSize]byte {
 			continue
 		}
 		acc := s.loadAccountLocked(addr)
-		acc.StorageRoot = ComputeStorageRoot(acc.StorageRoot, slots)
+		baseRoot := acc.StorageRoot
+		if b, ok := s.storageBaseRoot[addr]; ok {
+			baseRoot = b
+		} else {
+			if s.storageBaseRoot == nil {
+				s.storageBaseRoot = make(map[[crypto.AddressSize]byte][crypto.HashSize]byte)
+			}
+			s.storageBaseRoot[addr] = baseRoot
+		}
+		acc.StorageRoot = ComputeStorageRoot(baseRoot, slots)
 		s.dirty[addr] = acc
 	}
 
@@ -83,20 +93,18 @@ func (s *DB) CommitRoot() [crypto.HashSize]byte {
 		}
 	}
 
-	// Reset the dirty buffers now that they are safely persisted to disk!
-	// (If backend is nil in tests, preserve dirty accounts except dirtyStorage so repeated CommitRoot is idempotent on StorageRoot.)
-	if backend != nil {
-		s.dirty = make(map[[crypto.AddressSize]byte]*Account)
-		s.dirtyStorage = make(map[[crypto.AddressSize]byte]map[uint32]uint64)
-		s.dirtyCodes = make(map[[crypto.HashSize]byte][]byte)
-	} else if len(s.dirtyStorage) > 0 {
-		s.dirtyStorage = make(map[[crypto.AddressSize]byte]map[uint32]uint64)
-	}
-
-	// ── Step 2: persist trie nodes and AccountDB flat data to disk ─────────────
-	_ = s.trie.Commit()
+	// ── Step 2: atomically persist trie nodes, root, and flat AccountDB data ─
 	if batch != nil {
-		_ = batch.Write()
+		s.trie.StageCommit(batch)
+		if err := batch.Write(); err == nil {
+			s.trie.MarkClean()
+			s.dirty = make(map[[crypto.AddressSize]byte]*Account)
+			s.dirtyStorage = make(map[[crypto.AddressSize]byte]map[uint32]uint64)
+			s.storageBaseRoot = make(map[[crypto.AddressSize]byte][crypto.HashSize]byte)
+			s.dirtyCodes = make(map[[crypto.HashSize]byte][]byte)
+		}
+	} else {
+		_ = s.trie.Commit()
 	}
 
 	// ── Step 3: compute the full state root ──────────────────────────────
@@ -210,7 +218,11 @@ func (s *DB) PreviewRoot() [crypto.HashSize]byte {
 			acc = s.loadAccountLocked(addr)
 			effective[addr] = acc
 		}
-		acc.StorageRoot = ComputeStorageRoot(acc.StorageRoot, slots)
+		baseRoot := acc.StorageRoot
+		if b, ok := s.storageBaseRoot[addr]; ok {
+			baseRoot = b
+		}
+		acc.StorageRoot = ComputeStorageRoot(baseRoot, slots)
 	}
 
 	for addr, acc := range effective {
@@ -252,7 +264,7 @@ func (s *DB) CommitAndFlush() ([crypto.HashSize]byte, error) {
 func (s *DB) HasPersistentBackend() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.trie.BackendRef() != nil
+	return s.trie.IsPersistent()
 }
 
 // MarkCommitted advances the underlying trie root reference to newRoot after
@@ -263,6 +275,7 @@ func (s *DB) MarkCommitted(newRoot [crypto.HashSize]byte) {
 	s.trie = mpt.NewWithRoot(s.trie.BackendRef(), newRoot)
 	s.dirty = make(map[[crypto.AddressSize]byte]*Account)
 	s.dirtyStorage = make(map[[crypto.AddressSize]byte]map[uint32]uint64)
+	s.storageBaseRoot = make(map[[crypto.AddressSize]byte][crypto.HashSize]byte)
 	s.dirtyCodes = make(map[[crypto.HashSize]byte][]byte)
 }
 
@@ -272,6 +285,7 @@ func (s *DB) ClearDirty() {
 	defer s.mu.Unlock()
 	s.dirty = make(map[[crypto.AddressSize]byte]*Account)
 	s.dirtyStorage = make(map[[crypto.AddressSize]byte]map[uint32]uint64)
+	s.storageBaseRoot = make(map[[crypto.AddressSize]byte][crypto.HashSize]byte)
 	s.dirtyCodes = make(map[[crypto.HashSize]byte][]byte)
 }
 

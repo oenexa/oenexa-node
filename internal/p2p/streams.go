@@ -7,12 +7,37 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	ma "github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
 )
+
+func pexAllowedIP(ip net.IP, loopbackOnly bool) bool {
+	if ip == nil || ip.IsUnspecified() || ip.IsMulticast() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		return false
+	}
+	if loopbackOnly {
+		return true
+	}
+	return !ip.IsLoopback() && !ip.IsPrivate()
+}
+
+func pexAllowedMultiaddr(raw string, loopbackOnly bool) bool {
+	m, err := ma.NewMultiaddr(raw)
+	if err != nil {
+		return false
+	}
+	ip, err := manet.ToIP(m)
+	if err != nil {
+		return false
+	}
+	return pexAllowedIP(ip, loopbackOnly)
+}
 
 func writeFramedJSON(w io.Writer, maxLen int, v interface{}) error {
 	payload, err := json.Marshal(v)
@@ -125,6 +150,10 @@ func (n *Node) handlePexStream(s network.Stream) {
 	}
 	_ = s.SetDeadline(time.Now().Add(streamIOTimeout))
 
+	n.syncMu.RLock()
+	loopbackOnly := n.loopbackOnly
+	n.syncMu.RUnlock()
+
 	var addrs []string
 	for _, pid := range n.host.Network().Peers() {
 		if pid == remote || (n.rm != nil && n.rm.IsBanned(pid)) {
@@ -132,7 +161,7 @@ func (n *Node) handlePexStream(s network.Stream) {
 		}
 		for _, a := range n.host.Peerstore().Addrs(pid) {
 			ip, err := manet.ToIP(a)
-			if err != nil || ip == nil || ip.IsUnspecified() {
+			if err != nil || !pexAllowedIP(ip, loopbackOnly) {
 				continue
 			}
 			addrs = append(addrs, fmt.Sprintf("%s/p2p/%s", a.String(), pid.String()))
@@ -169,6 +198,7 @@ func (n *Node) ExchangePeers(ctx context.Context, pid peer.ID) ([]string, error)
 func (n *Node) pexLoop(ctx context.Context) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
+	peerIdx := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -178,13 +208,25 @@ func (n *Node) pexLoop(ctx context.Context) {
 			if len(peers) == 0 || len(peers) >= 16 {
 				continue
 			}
-			discovered, err := n.ExchangePeers(ctx, peers[0])
+			target := peers[peerIdx%len(peers)]
+			peerIdx++
+			discovered, err := n.ExchangePeers(ctx, target)
 			if err != nil {
 				continue
 			}
+			n.syncMu.RLock()
+			loopbackOnly := n.loopbackOnly
+			n.syncMu.RUnlock()
 			for _, addr := range discovered {
 				if n.PeerCount() >= 20 {
 					break
+				}
+				if !pexAllowedMultiaddr(addr, loopbackOnly) {
+					continue
+				}
+				if info, err := peer.AddrInfoFromString(addr); err != nil || info.ID == n.host.ID() ||
+					n.host.Network().Connectedness(info.ID) == network.Connected {
+					continue
 				}
 				cCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 				_ = n.Connect(cCtx, addr)

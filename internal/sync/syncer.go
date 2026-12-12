@@ -38,6 +38,7 @@ type Syncer struct {
 
 	mu          sync.Mutex
 	peerHeights map[string]uint64 // peerID string → last seen height from peer
+	peerCursor  int
 	chainID     uint64
 }
 
@@ -151,14 +152,14 @@ func (s *Syncer) trySync() {
 
 	want := local
 	log.Printf("[sync] behind peers: local=%d best_peer=%d, catching up…", local, best)
-
-	var peers []string
-	if s.node != nil {
-		for _, pid := range s.node.ConnectedPeers() {
-			peers = append(peers, pid.String())
-		}
+	if s.node == nil {
+		return
 	}
-	_ = peers
+
+	s.mu.Lock()
+	startIdx := s.peerCursor
+	s.peerCursor++
+	s.mu.Unlock()
 
 	const maxBatchesPerTick = 8
 	for batches := 0; want < best && batches < maxBatchesPerTick; batches++ {
@@ -181,18 +182,29 @@ func (s *Syncer) trySync() {
 			MaxCount:   count,
 		}
 
-		if s.node != nil {
-			connPeers := s.node.ConnectedPeers()
-			if len(connPeers) > 0 {
-				target := connPeers[batches%len(connPeers)]
-				res, err := s.node.RequestSync(context.Background(), target, req)
-				if err == nil && len(res.Blocks) > 0 {
-					s.ApplyBlocks(res.Blocks)
-				}
-			} else {
-				_ = s.node.BroadcastSyncReq(context.Background(), req)
+		connPeers := s.node.ConnectedPeers()
+		if len(connPeers) == 0 {
+			_ = s.node.BroadcastSyncReq(context.Background(), req)
+			break
+		}
+
+		before := s.engine.Height()
+		progressed := false
+		for attempt := 0; attempt < len(connPeers); attempt++ {
+			target := connPeers[(startIdx+batches+attempt)%len(connPeers)]
+			res, err := s.node.RequestSync(context.Background(), target, req)
+			if err != nil || len(res.Blocks) == 0 {
+				continue
+			}
+			s.ApplyBlocks(res.Blocks)
+			if after := s.engine.Height(); after > before {
+				want = after
+				progressed = true
+				break
 			}
 		}
-		want += uint64(count)
+		if !progressed {
+			break
+		}
 	}
 }

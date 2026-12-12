@@ -9,7 +9,6 @@ import (
 
 	"github.com/oenexa/oenexa/internal/core"
 	"github.com/oenexa/oenexa/internal/crypto"
-	"github.com/oenexa/oenexa/internal/mempool"
 )
 
 func (a *API) chainInfo(req *Request) *Response {
@@ -235,7 +234,7 @@ func (a *API) sendRawTransaction(req *Request) *Response {
 				tipBaseFee = tip.Header.BaseFee
 			}
 		}
-		if err := mempool.ValidateTxState(tx, a.st, tipBaseFee); err != nil {
+		if err := a.pool.ValidateTxStateForPool(tx, a.st, tipBaseFee); err != nil {
 			return errResponse(req.ID, CodeInvalidParams, "tx state validation: "+err.Error())
 		}
 	}

@@ -40,17 +40,15 @@ func (e *Engine) produceBlock(_ context.Context) error {
 	// If a previously signed proposal or valid block owned by this proposer already exists
 	// at this height, reuse it instead of minting a conflicting timestamped hash.
 	var blk *core.Block
-	var newState *state.DB
-	var txRes []*state.TxResult
 	if candidate := e.validBlock; candidate != nil && candidate.Header.Height == height && candidate.Header.ValidatorAddr == e.validatorAddr {
 		blk = candidate
 	} else if e.proposal != nil && e.proposal.Header.Height == height && e.proposal.Header.ValidatorAddr == e.validatorAddr {
 		blk = e.proposal
-		newState = e.proposalState
-		txRes = e.proposalResults
 	}
 	if blk == nil {
 		var err error
+		var newState *state.DB
+		var txRes []*state.TxResult
 		blk, newState, txRes, err = e.buildBlockWithResults(height)
 		if err != nil {
 			return fmt.Errorf("buildBlock: %w", err)

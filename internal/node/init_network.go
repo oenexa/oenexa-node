@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"strconv"
 	"strings"
 
@@ -15,7 +16,6 @@ import (
 	"github.com/oenexa/oenexa/internal/consensus"
 	"github.com/oenexa/oenexa/internal/core"
 	"github.com/oenexa/oenexa/internal/crypto"
-	"github.com/oenexa/oenexa/internal/mempool"
 	"github.com/oenexa/oenexa/internal/p2p"
 	"github.com/oenexa/oenexa/internal/rpc"
 	"github.com/oenexa/oenexa/internal/state"
@@ -169,7 +169,7 @@ func (n *Node) initP2PAndSync(vs *consensus.ValidatorSet, chainID uint64) {
 
 	n.p2pNode = p2pNode
 	n.p2pNode.SetChainID(chainID)
-	n.wireP2PCallbacks()
+	n.wireP2PCallbacks(vs)
 
 	n.syncer = chainsync.New(n.engine, n.st, n.blockStore, n.p2pNode, n.execVM, n.wallet.PublicKey)
 	n.syncer.SetChainID(chainID)
@@ -178,7 +178,7 @@ func (n *Node) initP2PAndSync(vs *consensus.ValidatorSet, chainID uint64) {
 	n.syncer.SetStateStore(n.stateStore)
 }
 
-func (n *Node) wireP2PCallbacks() {
+func (n *Node) wireP2PCallbacks(vs *consensus.ValidatorSet) {
 	if n.engine != nil {
 		n.engine.OnVoteBroadcast = func(v *consensus.Vote) {
 			if data, err := json.Marshal(v); err == nil {
@@ -198,7 +198,7 @@ func (n *Node) wireP2PCallbacks() {
 					baseFee = tip.Header.BaseFee
 				}
 			}
-			if err := mempool.ValidateTxState(tx, n.st, baseFee); err != nil {
+			if err := n.pool.ValidateTxStateForPool(tx, n.st, baseFee); err != nil {
 				return err
 			}
 		}
@@ -206,21 +206,41 @@ func (n *Node) wireP2PCallbacks() {
 	}
 
 	n.p2pNode.OnBlockReceived = func(pid peer.ID, blk *core.Block) error {
-		if n.syncer != nil && blk != nil {
-			n.syncer.ObservePeerHeight(pid.String(), blk.Header.Height+1)
+		if blk == nil {
+			return errors.New("nil block")
 		}
-		if n.engine != nil && blk != nil {
+		if blk.Header.Height == math.MaxUint64 {
+			return errors.New("block height overflow")
+		}
+		if n.engine != nil {
 			curH := n.engine.Height()
 			if blk.Header.Height < curH {
 				if existing := n.engine.BlockByHeight(blk.Header.Height); existing != nil && existing.Hash == blk.Hash {
+					if n.syncer != nil {
+						n.syncer.ObservePeerHeight(pid.String(), blk.Header.Height+1)
+					}
 					return nil
 				}
 			} else if blk.Header.Height > curH {
+				if vs != nil {
+					val := vs.Get(blk.Header.ValidatorAddr)
+					if val == nil || blk.VerifyValidatorSig(val.PublicKey) != nil {
+						return errors.New("unverified future block signature")
+					}
+				}
+				if n.syncer != nil {
+					n.syncer.ObservePeerHeight(pid.String(), blk.Header.Height+1)
+				}
 				// Keep the block eligible for a retry after catch-up: treating it
 				// as accepted here would mark it seen and permanently drop it.
 				return p2p.ErrBlockDeferred
 			}
 			err := n.engine.ProcessProposal(blk)
+			if err == nil || errors.Is(err, consensus.ErrWrongRoundProposer) {
+				if n.syncer != nil {
+					n.syncer.ObservePeerHeight(pid.String(), blk.Header.Height+1)
+				}
+			}
 			if errors.Is(err, consensus.ErrWrongRoundProposer) {
 				return p2p.ErrBlockDeferred
 			}
@@ -235,10 +255,13 @@ func (n *Node) wireP2PCallbacks() {
 			if err := json.Unmarshal(data, &v); err != nil {
 				return err
 			}
+			if err := n.engine.ProcessVote(&v); err != nil {
+				return err
+			}
 			if n.syncer != nil && v.Height > n.engine.Height() {
 				n.syncer.ObservePeerHeight(pid.String(), v.Height)
 			}
-			return n.engine.ProcessVote(&v)
+			return nil
 		}
 		return nil
 	}

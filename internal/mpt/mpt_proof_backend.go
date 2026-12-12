@@ -1,6 +1,7 @@
 package mpt
 
 import (
+	"errors"
 	"sync"
 
 	"github.com/oenexa/oenexa/internal/crypto"
@@ -106,21 +107,17 @@ func VerifyProof(
 			if sibling == zeroHash {
 				continue // still in the zero-padded region
 			}
-			// Non-zero sibling at level i: this could be:
-			//   (a) A real branch sibling — meaning our leaf IS at this level
-			//       because it was compacted, OR
-			//   (b) The shortcut sentinel (the compact leaf hash stored in proof[d]).
-			//
-			// We detect case (b): if proof[i] == leafHash, the leaf was stored
-			// at exactly depth i and the proof entry is the sentinel.
+			// Non-zero sibling at level i:
+			//   (a) The shortcut sentinel (the compact leaf hash stored in proof[d] for d < trieDepth), OR
+			//   (b) A real branch sibling ONLY at full depth (i == trieDepth - 1).
 			if sibling == leafHash {
-				// Sentinel: the leaf IS at depth i. Set cur = leafHash.
 				cur = leafHash
 				leafSet = true
 				continue
 			}
-			// Case (a): real branch level. Our leaf is a compact leaf that was
-			// stored at exactly depth i+1 (or deeper), so cur = leafHash now.
+			if i != trieDepth-1 {
+				return false
+			}
 			cur = leafHash
 			leafSet = true
 			// Fall through to combine cur with sibling below.
@@ -143,12 +140,129 @@ func VerifyProof(
 		cur = crypto.Hash256(branchEnc[:])
 	}
 
-	// If the leaf was never set, the proof only had zeros (empty trie path).
-	// In that case check if the trie is empty.
 	if !leafSet {
-		cur = leafHash
+		return false
 	}
 
+	return cur == expectedRoot
+}
+
+// ExclusionProof proves that an address is absent from an SMT root, either
+// via an empty subtree at Depth or a compact leaf for ConflictAddr sharing the prefix.
+type ExclusionProof struct {
+	Depth         int
+	Siblings      [][32]byte
+	EmptySubtree  bool
+	ConflictAddr  [crypto.AddressSize]byte
+	ConflictValue [32]byte
+}
+
+// ProveExclusion constructs a cryptographic non-membership proof for addr.
+func (t *Trie) ProveExclusion(addr [crypto.AddressSize]byte) (*ExclusionProof, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
+	cur := t.root
+	var siblings [][32]byte
+	for depth := 0; depth < trieDepth; depth++ {
+		if cur == zeroHash {
+			return &ExclusionProof{
+				Depth:        depth,
+				Siblings:     siblings,
+				EmptySubtree: true,
+			}, nil
+		}
+		enc, err := t.loadNode(cur)
+		if err != nil {
+			return nil, err
+		}
+		if len(enc) == 0 {
+			return nil, missingNodeErr(cur)
+		}
+		if enc[0] == nodeTypeLeaf {
+			if len(enc) != leafNodeLen {
+				return nil, errors.New("mpt: corrupt leaf node length")
+			}
+			var existingAddr [crypto.AddressSize]byte
+			copy(existingAddr[:], enc[1:1+crypto.AddressSize])
+			if existingAddr == addr {
+				return nil, errors.New("mpt: address exists in trie")
+			}
+			var val [32]byte
+			copy(val[:], enc[1+crypto.AddressSize:leafNodeLen])
+			return &ExclusionProof{
+				Depth:         depth,
+				Siblings:      siblings,
+				ConflictAddr:  existingAddr,
+				ConflictValue: val,
+			}, nil
+		}
+		if enc[0] != nodeTypeBranch || len(enc) != branchNodeLen {
+			return nil, errors.New("mpt: corrupt branch node")
+		}
+		var leftHash, rightHash [32]byte
+		copy(leftHash[:], enc[1:33])
+		copy(rightHash[:], enc[33:65])
+		if bit(addr, depth) == 0 {
+			siblings = append(siblings, rightHash)
+			cur = leftHash
+		} else {
+			siblings = append(siblings, leftHash)
+			cur = rightHash
+		}
+	}
+	if cur == zeroHash {
+		return &ExclusionProof{
+			Depth:        trieDepth,
+			Siblings:     siblings,
+			EmptySubtree: true,
+		}, nil
+	}
+	return nil, errors.New("mpt: address exists in trie")
+}
+
+// VerifyExclusionProof validates an exclusion proof against expectedRoot.
+func VerifyExclusionProof(expectedRoot [32]byte, addr [crypto.AddressSize]byte, p *ExclusionProof) bool {
+	if p == nil || p.Depth < 0 || p.Depth > trieDepth || len(p.Siblings) != p.Depth {
+		return false
+	}
+	var cur [32]byte
+	if p.EmptySubtree {
+		if p.Depth == 0 {
+			return expectedRoot == zeroHash
+		}
+		cur = zeroHash
+	} else {
+		if p.Depth == trieDepth || p.ConflictAddr == addr {
+			return false
+		}
+		for i := 0; i < p.Depth; i++ {
+			if bit(p.ConflictAddr, i) != bit(addr, i) {
+				return false
+			}
+		}
+		var leafEnc [leafNodeLen]byte
+		leafEnc[0] = nodeTypeLeaf
+		copy(leafEnc[1:], p.ConflictAddr[:])
+		copy(leafEnc[1+crypto.AddressSize:], p.ConflictValue[:])
+		cur = crypto.Hash256(leafEnc[:])
+	}
+	for i := p.Depth - 1; i >= 0; i-- {
+		sib := p.Siblings[i]
+		if cur == zeroHash && sib == zeroHash {
+			return false
+		}
+		var branchEnc [branchNodeLen]byte
+		branchEnc[0] = nodeTypeBranch
+		if bit(addr, i) == 0 {
+			copy(branchEnc[1:], cur[:])
+			copy(branchEnc[33:], sib[:])
+		} else {
+			copy(branchEnc[1:], sib[:])
+			copy(branchEnc[33:], cur[:])
+		}
+		cur = crypto.Hash256(branchEnc[:])
+	}
 	return cur == expectedRoot
 }
 

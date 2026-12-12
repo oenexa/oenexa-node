@@ -105,15 +105,18 @@ func txMemoryBytes(tx *core.Transaction) int64 {
 	return int64(txStructOverhead + len(tx.Data) + len(tx.PublicKey) + len(tx.Signature))
 }
 
-func minRBFGasPrice(old uint64) uint64 {
-	bump := (old * RBFBumpPercent) / 100
+func minRBFGasPrice(old uint64) (uint64, bool) {
+	if old == math.MaxUint64 {
+		return 0, false
+	}
+	bump := (old/100)*RBFBumpPercent + ((old%100)*RBFBumpPercent)/100
 	if bump == 0 {
 		bump = 1
 	}
 	if old > math.MaxUint64-bump {
-		return math.MaxUint64
+		return math.MaxUint64, true
 	}
-	return old + bump
+	return old + bump, true
 }
 
 func requiredSenderBalance(tx *core.Transaction) (uint64, error) {
@@ -158,6 +161,65 @@ func ValidateTxState(tx *core.Transaction, st *state.DB, baseFee uint64) error {
 	return nil
 }
 
+// PendingSpend returns the cumulative balance currently committed across all
+// queued transactions from addr.
+func (mp *Mempool) PendingSpend(addr [crypto.AddressSize]byte) (uint64, error) {
+	if mp == nil {
+		return 0, nil
+	}
+	mp.mu.RLock()
+	defer mp.mu.RUnlock()
+	return mp.pendingSpendLocked(addr, false, 0)
+}
+
+func (mp *Mempool) pendingSpendLocked(addr [crypto.AddressSize]byte, exclude bool, excludeNonce uint64) (uint64, error) {
+	var total uint64
+	for nonce, entry := range mp.bySender[addr] {
+		if exclude && nonce == excludeNonce {
+			continue
+		}
+		req, err := requiredSenderBalance(entry.tx)
+		if err != nil {
+			return 0, err
+		}
+		var carry uint64
+		total, carry = bits.Add64(total, req, 0)
+		if carry != 0 {
+			return 0, errors.New("integer overflow in cumulative pending spend")
+		}
+	}
+	return total, nil
+}
+
+// ValidateTxStateForPool validates tx against current state while also accounting
+// for the sender's cumulative pending balance committed across queued nonces.
+func (mp *Mempool) ValidateTxStateForPool(tx *core.Transaction, st *state.DB, baseFee uint64) error {
+	if err := ValidateTxState(tx, st, baseFee); err != nil {
+		return err
+	}
+	if mp == nil {
+		return nil
+	}
+	required, err := requiredSenderBalance(tx)
+	if err != nil {
+		return err
+	}
+	mp.mu.RLock()
+	queued, err := mp.pendingSpendLocked(tx.From, true, tx.Nonce)
+	mp.mu.RUnlock()
+	if err != nil {
+		return err
+	}
+	total, carry := bits.Add64(queued, required, 0)
+	if carry != 0 {
+		return errors.New("integer overflow in cumulative pending spend")
+	}
+	if st.GetAccount(tx.From).Balance < total {
+		return errors.New("insufficient balance including pending transactions")
+	}
+	return nil
+}
+
 // Add validates and inserts a transaction into the pool, supporting replace-by-fee
 // for colliding (From, Nonce) pairs and enforcing count and byte capacity caps.
 func (mp *Mempool) Add(tx *core.Transaction) error {
@@ -169,13 +231,15 @@ func (mp *Mempool) Add(tx *core.Transaction) error {
 	}
 
 	// Fast duplicate check before expensive post-quantum signature verification.
-	if tx.Hash != [crypto.HashSize]byte{} {
-		mp.mu.RLock()
-		_, exists := mp.entries[tx.Hash]
-		mp.mu.RUnlock()
-		if exists {
-			return errors.New("duplicate transaction")
-		}
+	lookupHash := tx.Hash
+	if lookupHash == [crypto.HashSize]byte{} {
+		lookupHash = tx.ComputeHash()
+	}
+	mp.mu.RLock()
+	_, exists := mp.entries[lookupHash]
+	mp.mu.RUnlock()
+	if exists {
+		return errors.New("duplicate transaction")
 	}
 
 	if len(tx.Data) > MaxTxDataSize {
@@ -201,7 +265,10 @@ func (mp *Mempool) Add(tx *core.Transaction) error {
 	var replaced *poolEntry
 	if senderMap, ok := mp.bySender[tx.From]; ok {
 		if existing, hasNonce := senderMap[tx.Nonce]; hasNonce {
-			minPrice := minRBFGasPrice(existing.tx.GasPrice)
+			minPrice, ok := minRBFGasPrice(existing.tx.GasPrice)
+			if !ok {
+				return errors.New("replacement impossible: existing transaction already at max gas price")
+			}
 			if tx.GasPrice < minPrice {
 				return fmt.Errorf("replacement transaction underpriced: require gas price >= %d", minPrice)
 			}

@@ -70,7 +70,8 @@ type DB struct {
 
 	// dirtyStorage is the write-ahead buffer for contract storage slots.
 	// ContractAddr -> Slot -> Value
-	dirtyStorage map[[crypto.AddressSize]byte]map[uint32]uint64
+	dirtyStorage    map[[crypto.AddressSize]byte]map[uint32]uint64
+	storageBaseRoot map[[crypto.AddressSize]byte][crypto.HashSize]byte
 
 	// codes caches deployed WASM bytecode in memory (codeHash -> raw bytes),
 	// and dirtyCodes tracks uncommitted bytecode blobs for persistence.
@@ -112,13 +113,14 @@ func (s *DB) ShieldedVerifier() ShieldedProofVerifier {
 // genesis block construction. No data is persisted to disk.
 func NewStateDB() *DB {
 	return &DB{
-		trie:           mpt.New(nil), // nil backend → pure in-memory map
-		dirty:          make(map[[crypto.AddressSize]byte]*Account),
-		dirtyStorage:   make(map[[crypto.AddressSize]byte]map[uint32]uint64),
-		codes:          make(map[[crypto.HashSize]byte][]byte),
-		dirtyCodes:     make(map[[crypto.HashSize]byte][]byte),
-		nullifiers:     make(map[[32]byte]bool),
-		commitmentTree: shielded.NewNoteCommitmentTree(),
+		trie:            mpt.New(nil), // nil backend → pure in-memory map
+		dirty:           make(map[[crypto.AddressSize]byte]*Account),
+		dirtyStorage:    make(map[[crypto.AddressSize]byte]map[uint32]uint64),
+		storageBaseRoot: make(map[[crypto.AddressSize]byte][crypto.HashSize]byte),
+		codes:           make(map[[crypto.HashSize]byte][]byte),
+		dirtyCodes:      make(map[[crypto.HashSize]byte][]byte),
+		nullifiers:      make(map[[32]byte]bool),
+		commitmentTree:  shielded.NewNoteCommitmentTree(),
 	}
 }
 
@@ -131,13 +133,14 @@ func NewStateDB() *DB {
 //	stateDB := state.NewStateDBWithTrie(trie)
 func NewStateDBWithTrie(t *mpt.Trie) *DB {
 	return &DB{
-		trie:           t,
-		dirty:          make(map[[crypto.AddressSize]byte]*Account),
-		dirtyStorage:   make(map[[crypto.AddressSize]byte]map[uint32]uint64),
-		codes:          make(map[[crypto.HashSize]byte][]byte),
-		dirtyCodes:     make(map[[crypto.HashSize]byte][]byte),
-		nullifiers:     make(map[[32]byte]bool),
-		commitmentTree: shielded.NewNoteCommitmentTree(),
+		trie:            t,
+		dirty:           make(map[[crypto.AddressSize]byte]*Account),
+		dirtyStorage:    make(map[[crypto.AddressSize]byte]map[uint32]uint64),
+		storageBaseRoot: make(map[[crypto.AddressSize]byte][crypto.HashSize]byte),
+		codes:           make(map[[crypto.HashSize]byte][]byte),
+		dirtyCodes:      make(map[[crypto.HashSize]byte][]byte),
+		nullifiers:      make(map[[32]byte]bool),
+		commitmentTree:  shielded.NewNoteCommitmentTree(),
 	}
 }
 
