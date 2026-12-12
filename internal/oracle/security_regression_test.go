@@ -47,7 +47,7 @@ func TestSecurity_OracleAggregateSybilAndOverflow(t *testing.T) {
 
 func TestSecurity_FetchSovereignPriceEdges(t *testing.T) {
 	status := http.StatusOK
-	body := `{"oenexa":{"usd":2500000}}`
+	body := `{"oenexa":{"usd":2.5}}`
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		_, _ = fmt.Fprint(w, body)
@@ -71,7 +71,20 @@ func TestSecurity_FetchSovereignPriceEdges(t *testing.T) {
 
 	price, err := n.FetchSovereignPrice("ONXC-USD")
 	if err != nil || price != 2_500_000 {
-		t.Fatalf("expected valid price 2500000, got %d (err=%v)", price, err)
+		t.Fatalf("expected valid scaled price 2500000, got %d (err=%v)", price, err)
+	}
+
+	// Sub-dollar quote must preserve micro-unit resolution rather than truncating to 0.
+	body = `{"oenexa":{"usd":0.42}}`
+	subDollar, err := n.FetchSovereignPrice("ONXC-USD")
+	if err != nil || subDollar != 420_000 {
+		t.Fatalf("expected scaled sub-dollar price 420000, got %d (err=%v)", subDollar, err)
+	}
+
+	// Zero price rejected
+	body = `{"oenexa":{"usd":0}}`
+	if _, err := n.FetchSovereignPrice("ONXC-USD"); err == nil {
+		t.Fatal("expected error on zero oracle price")
 	}
 
 	// HTTP non-200 rejected

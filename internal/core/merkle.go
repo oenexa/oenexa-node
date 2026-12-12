@@ -16,6 +16,39 @@ func NewMerkleTree(leaves [][crypto.HashSize]byte) *MerkleTree {
 	return &MerkleTree{Root: root, leaves: leaves}
 }
 
+// ComputeStrictMerkleRoot computes a CVE-2012-2459-resistant, domain-separated
+// binary Merkle root (0x00 || leaf, 0x01 || left || right) without odd-leaf duplication.
+func ComputeStrictMerkleRoot(txHashes [][crypto.HashSize]byte) [crypto.HashSize]byte {
+	if len(txHashes) == 0 {
+		return EmptyMerkleRoot()
+	}
+	current := make([][crypto.HashSize]byte, len(txHashes))
+	for i, h := range txHashes {
+		var leafBuf [1 + crypto.HashSize]byte
+		leafBuf[0] = 0x00
+		copy(leafBuf[1:], h[:])
+		current[i] = crypto.Hash256(leafBuf[:])
+	}
+	for len(current) > 1 {
+		nextLen := (len(current) + 1) / 2
+		next := make([][crypto.HashSize]byte, 0, nextLen)
+		for i := 0; i < len(current); i += 2 {
+			if i+1 < len(current) {
+				var nodeBuf [1 + 2*crypto.HashSize]byte
+				nodeBuf[0] = 0x01
+				copy(nodeBuf[1:], current[i][:])
+				copy(nodeBuf[1+crypto.HashSize:], current[i+1][:])
+				next = append(next, crypto.Hash256(nodeBuf[:]))
+			} else {
+				// Promote single odd child unchanged (never duplicate it to prevent malleability).
+				next = append(next, current[i])
+			}
+		}
+		current = next
+	}
+	return current[0]
+}
+
 // ComputeMerkleRoot builds a root hash from a slice of transaction hashes.
 func ComputeMerkleRoot(txHashes [][crypto.HashSize]byte) [crypto.HashSize]byte {
 	return computeRoot(txHashes)

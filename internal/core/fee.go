@@ -116,6 +116,9 @@ func TargetBlockGas() uint64 { return BlockGasLimit / TargetGasRatioDenom }
 //   - gasUsed > target   → increase, capped at +12.5%
 //   - gasUsed < target   → decrease, capped at −12.5% (floor: MinBaseFee)
 func NextBaseFee(current, gasUsed uint64) uint64 {
+	if current < MinBaseFee {
+		current = MinBaseFee
+	}
 	target := TargetBlockGas()
 	if gasUsed == target {
 		return current
@@ -161,6 +164,11 @@ func NextBaseFee(current, gasUsed uint64) uint64 {
 		return MinBaseFee
 	}
 	delta := q.Uint64()
+	if delta == 0 && current > MinBaseFee && under >= target/2 {
+		// Round-up minimum 1-step decay when utilization falls below 25% so BaseFee can still reach MinBaseFee,
+		// while tiny fluctuations near TargetBlockGas remain unchanged.
+		delta = 1
+	}
 	if delta >= current-MinBaseFee {
 		return MinBaseFee
 	}
@@ -191,13 +199,21 @@ func FeeEstimate(baseFee uint64, tier FeeTier) (maxFeePerGas, priorityTip uint64
 		if tip == 0 {
 			tip = 1
 		}
-		return baseFee + tip, tip
+		maxFee, carry := bits.Add64(baseFee, tip, 0)
+		if carry != 0 {
+			maxFee = math.MaxUint64
+		}
+		return maxFee, tip
 	case FeeTierFast:
 		tip := baseFee / 2 // 50% of base fee as tip
 		if tip == 0 {
 			tip = 1
 		}
-		return baseFee + tip, tip
+		maxFee, carry := bits.Add64(baseFee, tip, 0)
+		if carry != 0 {
+			maxFee = math.MaxUint64
+		}
+		return maxFee, tip
 	default:
 		return baseFee, 0
 	}

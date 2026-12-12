@@ -37,21 +37,40 @@ func (e *Engine) produceBlock(_ context.Context) error {
 		return nil
 	}
 
-	blk, newState, txRes, err := e.buildBlockWithResults(height)
-	if err != nil {
-		return fmt.Errorf("buildBlock: %w", err)
+	// If a previously signed proposal or valid block owned by this proposer already exists
+	// at this height, reuse it instead of minting a conflicting timestamped hash.
+	var blk *core.Block
+	var newState *state.DB
+	var txRes []*state.TxResult
+	if candidate := e.validBlock; candidate != nil && candidate.Header.Height == height && candidate.Header.ValidatorAddr == e.validatorAddr {
+		blk = candidate
+	} else if e.proposal != nil && e.proposal.Header.Height == height && e.proposal.Header.ValidatorAddr == e.validatorAddr {
+		blk = e.proposal
+		newState = e.proposalState
+		txRes = e.proposalResults
 	}
-
-	e.proposal = blk
-	e.proposalState = newState
-	e.proposalResults = txRes
+	if blk == nil {
+		var err error
+		blk, newState, txRes, err = e.buildBlockWithResults(height)
+		if err != nil {
+			return fmt.Errorf("buildBlock: %w", err)
+		}
+		e.proposal = blk
+		e.proposalState = newState
+		e.proposalResults = txRes
+	}
 	e.step = StepPrevote
 
 	log.Printf("[consensus] Proposing block %d (%x)", height, blk.Hash[:4])
 	if e.OnBlockBroadcast != nil {
 		e.OnBlockBroadcast(blk)
 	}
-	e.castVoteLocked(VotePrevote, height, blk.Hash)
+	// Preserve Tendermint locking: never prevote against our locked block unless unlocked by a newer polka.
+	voteHash := blk.Hash
+	if e.lockedBlock != nil && e.lockedBlock.Hash != blk.Hash && !e.hasPolkaSinceLocked(blk.Hash) {
+		voteHash = crypto.ZeroHash
+	}
+	e.castVoteLocked(VotePrevote, height, voteHash)
 	return nil
 }
 
@@ -151,7 +170,20 @@ func (e *Engine) commit(blk *core.Block, snap *state.DB) error {
 }
 
 func (e *Engine) commitWithResultsLocked(blk *core.Block, snap *state.DB, results []*state.TxResult) error {
+	var rollbackSnap *state.DB
+	if e.OnBlockCommitted != nil && e.state != nil {
+		rollbackSnap = e.state.Snapshot()
+	}
 	e.state.Apply(snap)
+
+	if e.OnBlockCommitted != nil {
+		if err := e.OnBlockCommitted(blk, results); err != nil {
+			if rollbackSnap != nil {
+				e.state.Apply(rollbackSnap)
+			}
+			return err
+		}
+	}
 
 	for _, ev := range blk.Evidence {
 		k := evidenceKey(ev)
@@ -159,12 +191,6 @@ func (e *Engine) commitWithResultsLocked(blk *core.Block, snap *state.DB, result
 			e.validatorSet.Slash(ev.Voter, 1)
 			e.appliedEvidence[k] = true
 			delete(e.pendingEvidence, k)
-		}
-	}
-
-	if e.OnBlockCommitted != nil {
-		if err := e.OnBlockCommitted(blk, results); err != nil {
-			return err
 		}
 	}
 

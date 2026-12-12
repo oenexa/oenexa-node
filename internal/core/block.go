@@ -130,7 +130,41 @@ func (b *Block) ComputeHash() [crypto.HashSize]byte {
 	return crypto.Hash256(b.signingBytes())
 }
 
-// ValidateBasic verifies stateless structural invariants of the block header and hash.
+// ValidateTransactions verifies there are no nil/duplicate transactions and that
+// Header.MerkleRoot matches the canonical transaction Merkle root.
+func (b *Block) ValidateTransactions() error {
+	if b == nil {
+		return errors.New("nil block")
+	}
+	if len(b.Txs) == 0 {
+		if b.Header.MerkleRoot != EmptyMerkleRoot() {
+			return errors.New("empty block merkle root mismatch")
+		}
+		return nil
+	}
+	txHashes := make([][crypto.HashSize]byte, len(b.Txs))
+	seen := make(map[[crypto.HashSize]byte]bool, len(b.Txs))
+	for i, tx := range b.Txs {
+		if tx == nil {
+			return fmt.Errorf("nil transaction at index %d", i)
+		}
+		h := tx.Hash
+		if h == [crypto.HashSize]byte{} {
+			h = tx.ComputeHash()
+		}
+		if seen[h] {
+			return fmt.Errorf("duplicate transaction hash at index %d", i)
+		}
+		seen[h] = true
+		txHashes[i] = h
+	}
+	if ComputeMerkleRoot(txHashes) != b.Header.MerkleRoot {
+		return errors.New("block merkle root does not match transactions")
+	}
+	return nil
+}
+
+// ValidateBasic verifies stateless structural invariants of the block header, body commitment, and hash.
 func (b *Block) ValidateBasic() error {
 	if b == nil {
 		return errors.New("nil block")
@@ -146,6 +180,11 @@ func (b *Block) ValidateBasic() error {
 	}
 	if b.Header.BaseFee < MinBaseFee {
 		return fmt.Errorf("block base fee %d below minimum %d", b.Header.BaseFee, MinBaseFee)
+	}
+	if len(b.Txs) > 0 {
+		if err := b.ValidateTransactions(); err != nil {
+			return err
+		}
 	}
 	if b.Hash != b.ComputeHash() {
 		return errors.New("block hash does not match header contents")
@@ -190,10 +229,15 @@ func NewBlock(
 ) (*Block, error) {
 
 	txHashes := make([][crypto.HashSize]byte, len(txs))
+	seen := make(map[[crypto.HashSize]byte]bool, len(txs))
 	for i, tx := range txs {
 		if err := tx.BasicValidate(); err != nil {
 			return nil, err
 		}
+		if seen[tx.Hash] {
+			return nil, fmt.Errorf("duplicate transaction at index %d", i)
+		}
+		seen[tx.Hash] = true
 		txHashes[i] = tx.Hash
 	}
 

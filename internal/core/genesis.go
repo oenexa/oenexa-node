@@ -74,17 +74,42 @@ func (cfg *GenesisConfig) TotalAllocation() (uint64, error) {
 	return total, nil
 }
 
-// Validate checks that genesis allocations fit within MaxSupply and non-zero parameters hold.
+// Validate checks that genesis allocations fit within GenesisPremine (preserving MaxSupply after emissions)
+// and that ChainID, timestamps, and any configured genesis validators are well-formed.
 func (cfg *GenesisConfig) Validate() error {
 	total, err := cfg.TotalAllocation()
 	if err != nil {
 		return err
 	}
-	if total > MaxSupply {
-		return fmt.Errorf("genesis allocation %d exceeds MaxSupply %d", total, MaxSupply)
+	if total > GenesisPremine {
+		return fmt.Errorf("genesis allocation %d exceeds GenesisPremine %d", total, GenesisPremine)
+	}
+	if cfg.ChainID <= 0 {
+		return fmt.Errorf("genesis chain id %d must be positive", cfg.ChainID)
 	}
 	if cfg.Timestamp <= 0 {
 		return fmt.Errorf("genesis timestamp must be positive")
+	}
+	if bal, hasZero := cfg.Allocations[[crypto.AddressSize]byte{}]; hasZero && bal > 0 {
+		return fmt.Errorf("genesis allocation to zero address disallowed")
+	}
+	if len(cfg.Validators) > 0 {
+		seenVal := make(map[[crypto.AddressSize]byte]bool, len(cfg.Validators))
+		for i, v := range cfg.Validators {
+			if v.VotingPower == 0 {
+				return fmt.Errorf("genesis validator %d has zero voting power", i)
+			}
+			if seenVal[v.Address] {
+				return fmt.Errorf("duplicate genesis validator address at index %d", i)
+			}
+			seenVal[v.Address] = true
+			if len(v.PublicKey) != crypto.PublicKeySize {
+				return fmt.Errorf("genesis validator %d invalid public key size", i)
+			}
+			if crypto.DeriveAddress(v.PublicKey) != v.Address {
+				return fmt.Errorf("genesis validator %d address does not match public key", i)
+			}
+		}
 	}
 	return nil
 }

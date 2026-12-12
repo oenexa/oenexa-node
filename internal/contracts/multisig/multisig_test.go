@@ -42,16 +42,21 @@ func TestInitMultisig(t *testing.T) {
 		t.Errorf("expected -2, got %d", res)
 	}
 
-	// Valid payload
+	// Valid payload (distinct owners required)
 	validPayload := make([]byte, 8+2*1952)
 	binary.BigEndian.PutUint32(validPayload[0:4], 2) // threshold
 	binary.BigEndian.PutUint32(validPayload[4:8], 2) // ownerCount
+	validPayload[8] = 0x01
+	validPayload[8+1952] = 0x02
 
 	PtrToBytes = func(ptr, l uint32) []byte {
 		return validPayload
 	}
 
 	written := make(map[string][]byte)
+	ReadState = func(key []byte, maxLen uint32) ([]byte, error) {
+		return append([]byte(nil), written[string(key)]...), nil
+	}
 	WriteState = func(key, val []byte) {
 		written[string(key)] = append([]byte(nil), val...)
 	}
@@ -161,7 +166,10 @@ func TestExecuteTransfer(t *testing.T) {
 			binary.BigEndian.PutUint32(b, 1)
 			return b, nil
 		}
-		return nil, errors.New("read err")
+		if bytes.HasPrefix(key, []byte("owner_")) {
+			return nil, errors.New("read err")
+		}
+		return nil, nil
 	}
 	if res := ExecuteTransfer(0, uint32(len(validPayload))); res != -6 {
 		t.Errorf("expected -6, got %d", res)

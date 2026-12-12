@@ -88,53 +88,54 @@ func (s *DB) Apply(snap *DB) {
 	if s == snap || snap == nil {
 		return
 	}
+	// Stage snapshot copies before locking s so concurrent A.Apply(B)/B.Apply(A) cannot AB-BA deadlock.
 	snap.mu.RLock()
-	defer snap.mu.RUnlock()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// Replace the trie reference with the snapshot's.
-	s.trie = mpt.NewWithRoot(snap.trie.BackendRef(), snap.trie.Root())
-
-	// Copy dirty accounts.
-	s.dirty = make(map[[crypto.AddressSize]byte]*Account, len(snap.dirty))
+	trieBackend := snap.trie.BackendRef()
+	trieRoot := snap.trie.Root()
+	nextDirty := make(map[[crypto.AddressSize]byte]*Account, len(snap.dirty))
 	for k, v := range snap.dirty {
-		s.dirty[k] = v.Clone()
+		nextDirty[k] = v.Clone()
 	}
-
-	// Copy dirty storage.
-	s.dirtyStorage = make(map[[crypto.AddressSize]byte]map[uint32]uint64, len(snap.dirtyStorage))
+	nextStorage := make(map[[crypto.AddressSize]byte]map[uint32]uint64, len(snap.dirtyStorage))
 	for k, storageMap := range snap.dirtyStorage {
 		newMap := make(map[uint32]uint64, len(storageMap))
 		for slot, val := range storageMap {
 			newMap[slot] = val
 		}
-		s.dirtyStorage[k] = newMap
+		nextStorage[k] = newMap
 	}
-
-	s.codes = make(map[[crypto.HashSize]byte][]byte, len(snap.codes))
+	nextCodes := make(map[[crypto.HashSize]byte][]byte, len(snap.codes))
 	for k, v := range snap.codes {
 		cp := make([]byte, len(v))
 		copy(cp, v)
-		s.codes[k] = cp
+		nextCodes[k] = cp
 	}
-	s.dirtyCodes = make(map[[crypto.HashSize]byte][]byte, len(snap.dirtyCodes))
+	nextDirtyCodes := make(map[[crypto.HashSize]byte][]byte, len(snap.dirtyCodes))
 	for k, v := range snap.dirtyCodes {
 		cp := make([]byte, len(v))
 		copy(cp, v)
-		s.dirtyCodes[k] = cp
+		nextDirtyCodes[k] = cp
 	}
-
-	// Copy shielded state.
-	s.shieldedPool = snap.shieldedPool
-	s.nullifiers = make(map[[32]byte]bool, len(snap.nullifiers))
+	nextPool := snap.shieldedPool
+	nextNullifiers := make(map[[32]byte]bool, len(snap.nullifiers))
 	for k := range snap.nullifiers {
-		s.nullifiers[k] = true
+		nextNullifiers[k] = true
 	}
-	s.commitmentTree = snap.commitmentTree.Clone()
-	if snap.shieldedVerifier != nil {
-		s.shieldedVerifier = snap.shieldedVerifier
-	}
+	nextTree := snap.commitmentTree.Clone()
+	nextVerifier := snap.shieldedVerifier
+	snap.mu.RUnlock()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.trie = mpt.NewWithRoot(trieBackend, trieRoot)
+	s.dirty = nextDirty
+	s.dirtyStorage = nextStorage
+	s.codes = nextCodes
+	s.dirtyCodes = nextDirtyCodes
+	s.shieldedPool = nextPool
+	s.nullifiers = nextNullifiers
+	s.commitmentTree = nextTree
+	s.shieldedVerifier = nextVerifier
 }
 
 // Len returns the number of accounts currently in the dirty write buffer.

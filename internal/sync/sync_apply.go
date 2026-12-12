@@ -72,9 +72,10 @@ func (s *Syncer) ApplyBlocks(blocks []*core.Block) {
 			continue
 		}
 
-		// Verify transaction signatures, hashes, and Merkle root before execution.
+		// Verify transaction signatures, uniqueness, hashes, and Merkle root before execution.
 		expectedChainID := s.effectiveChainID()
 		txHashes := make([][crypto.HashSize]byte, len(blk.Txs))
+		seenTx := make(map[[crypto.HashSize]byte]bool, len(blk.Txs))
 		invalidTx := false
 		for i, tx := range blk.Txs {
 			if tx == nil {
@@ -86,6 +87,12 @@ func (s *Syncer) ApplyBlocks(blocks []*core.Block) {
 				invalidTx = true
 				break
 			}
+			if seenTx[tx.Hash] {
+				log.Printf("[sync] duplicate tx at h=%d idx=%d", blk.Header.Height, i)
+				invalidTx = true
+				break
+			}
+			seenTx[tx.Hash] = true
 			txHashes[i] = tx.Hash
 		}
 		if invalidTx {
@@ -183,38 +190,43 @@ func (s *Syncer) ApplyBlocks(blocks []*core.Block) {
 				continue
 			}
 
-			// Persist block and receipts before applying state mutations in memory.
+			// Persist block and receipts first, then commit state atomically (rolling back on disk error).
 			if s.store != nil {
 				if err := s.store.PutBlockWithReceipts(blk, receipts); err != nil {
 					log.Printf("[sync] store block h=%d: %v", blk.Header.Height, err)
 					continue
 				}
 			}
-
+			rollbackSnap := s.st.Snapshot()
 			s.st.Apply(snap)
-		} else if s.store != nil {
-			if err := s.store.PutBlockWithReceipts(blk, receipts); err != nil {
-				log.Printf("[sync] store block h=%d: %v", blk.Header.Height, err)
-				continue
-			}
-		}
-
-		// Commit state and tip atomically in order.
-		if s.st != nil {
 			if stateStore != nil {
 				if err := stateStore.SaveState(s.st); err != nil {
+					s.st.Apply(rollbackSnap)
 					log.Printf("[sync] stateStore.SaveState h=%d: %v", blk.Header.Height, err)
 					continue
 				}
 			} else if _, err := s.st.CommitAndFlush(); err != nil {
+				s.st.Apply(rollbackSnap)
 				log.Printf("[sync] failed to flush state db h=%d: %v", blk.Header.Height, err)
 				continue
 			}
-		}
-		if s.store != nil {
-			if err := s.store.UpdateTip(blk.Header.Height, blk.Hash); err != nil {
-				log.Printf("[sync] update tip h=%d: %v", blk.Header.Height, err)
-				continue
+			if s.store != nil {
+				if err := s.store.UpdateTip(blk.Header.Height, blk.Hash); err != nil {
+					s.st.Apply(rollbackSnap)
+					log.Printf("[sync] update tip h=%d: %v", blk.Header.Height, err)
+					continue
+				}
+			}
+		} else {
+			if s.store != nil {
+				if err := s.store.PutBlockWithReceipts(blk, receipts); err != nil {
+					log.Printf("[sync] store block h=%d: %v", blk.Header.Height, err)
+					continue
+				}
+				if err := s.store.UpdateTip(blk.Header.Height, blk.Hash); err != nil {
+					log.Printf("[sync] update tip h=%d: %v", blk.Header.Height, err)
+					continue
+				}
 			}
 		}
 

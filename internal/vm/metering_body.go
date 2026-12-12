@@ -74,14 +74,15 @@ func instrumentFuncBody(body []byte, numFuncImports, gasFuncIdx uint32) ([]byte,
 			continue
 		case 0x05: // else
 			flushBlock(false)
-			cur.buf = append(cur.buf, op)
+			if len(blocks) > 0 {
+				blocks[len(blocks)-1].buf = append(blocks[len(blocks)-1].buf, op)
+			}
 			continue
 		case 0x0b: // end
 			cur.ops++
-			flushBlock(false)
 			cur.buf = append(cur.buf, op)
+			flushBlock(false)
 			if depth == 0 {
-				blocks = append(blocks, cur)
 				var out []byte
 				out = append(out, localsHeader...)
 				for _, b := range blocks {

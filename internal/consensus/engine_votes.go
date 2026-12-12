@@ -150,16 +150,21 @@ func (e *Engine) checkPrevoteQuorumLocked(height uint64, round uint32, hash [cry
 	if round != e.round || e.step >= StepPrecommit {
 		return
 	}
-	if e.proposal != nil && e.proposal.Hash == hash {
+	if hash != crypto.ZeroHash && e.proposal != nil && e.proposal.Hash == hash {
 		e.lockedRound = int64(round)
 		e.lockedBlock = e.proposal
+		e.step = StepPrecommit
+		e.castVoteLocked(VotePrecommit, height, hash)
+		return
 	}
+	// Never cast a non-nil precommit for an unreceived or non-matching block hash
+	// without setting Tendermint locks; emit a nil precommit instead.
 	e.step = StepPrecommit
-	e.castVoteLocked(VotePrecommit, height, hash)
+	e.castVoteLocked(VotePrecommit, height, crypto.ZeroHash)
 }
 
 func (e *Engine) checkPrecommitQuorumLocked(height uint64, round uint32, hash [crypto.HashSize]byte) {
-	if e.step >= StepCommit {
+	if e.step >= StepCommit || hash == crypto.ZeroHash {
 		return
 	}
 	roundMap := e.precommits[round]
@@ -173,6 +178,7 @@ func (e *Engine) checkPrecommitQuorumLocked(height uint64, round uint32, hash [c
 		return
 	}
 
+	prevStep := e.step
 	e.step = StepCommit
 	log.Printf("[consensus] Quorum reached for block %d. Committing.", height)
 
@@ -182,6 +188,7 @@ func (e *Engine) checkPrecommitQuorumLocked(height uint64, round uint32, hash [c
 		replayed, replayedRes, err := e.replayProposalStateWithResultsLocked(e.proposal)
 		if err != nil {
 			log.Printf("[consensus] precommit quorum replay failed: %v", err)
+			e.step = prevStep
 			return
 		}
 		stateToCommit = replayed
@@ -191,22 +198,13 @@ func (e *Engine) checkPrecommitQuorumLocked(height uint64, round uint32, hash [c
 	if stateToCommit != nil {
 		if err := e.commitWithResultsLocked(e.proposal, stateToCommit, resultsToCommit); err != nil {
 			log.Printf("[consensus] commit failed: %v", err)
+			e.step = prevStep
+			return
 		}
 	}
 
 	// Reset per-height consensus state including locks for the new height.
-	e.step = StepPropose
-	e.round = 0
-	e.roundStartedAt = time.Now()
-	e.proposal = nil
-	e.proposalState = nil
-	e.proposalResults = nil
-	e.lockedRound = -1
-	e.lockedBlock = nil
-	e.validRound = -1
-	e.validBlock = nil
-	e.prevotes = make(map[uint32]map[[crypto.HashSize]byte]map[string]*Vote)
-	e.precommits = make(map[uint32]map[[crypto.HashSize]byte]map[string]*Vote)
+	e.resetRoundStateLocked()
 }
 
 // AdvanceRound advances BFT view-change round on timeout and resets step state

@@ -2,10 +2,11 @@ package multisig
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"hash/fnv"
+	"math"
 )
 
 // State Keys
@@ -15,6 +16,7 @@ var (
 	KeyNonce      = []byte("tx_nonce")
 	KeyChainID    = []byte("chain_id")
 	KeyContractID = []byte("contract_id")
+	KeyLocked     = []byte("tx_locked")
 	// owners are stored as "owner_0", "owner_1", etc.
 )
 
@@ -27,15 +29,17 @@ func ownerKey(i uint32) []byte {
 }
 
 func spentKey(msgToSign, sigs []byte) []byte {
-	// Deterministic 128-bit domain digest avoiding non-stdlib dependencies for TinyGo WASM compatibility.
-	h1 := fnv.New64a()
-	_, _ = h1.Write(msgToSign)
-	_, _ = h1.Write(sigs)
-	h2 := fnv.New64()
-	_, _ = h2.Write([]byte("OENEXA_MULTISIG_SPENT_V1:"))
-	_, _ = h2.Write(sigs)
-	_, _ = h2.Write(msgToSign)
-	return []byte(fmt.Sprintf("spent_%016x%016x", h1.Sum64(), h2.Sum64()))
+	h := sha256.New()
+	_, _ = h.Write([]byte("OENEXA_MULTISIG_SPENT_V2:"))
+	var b8 [8]byte
+	binary.BigEndian.PutUint64(b8[:], uint64(len(msgToSign)))
+	_, _ = h.Write(b8[:])
+	_, _ = h.Write(msgToSign)
+	binary.BigEndian.PutUint64(b8[:], uint64(len(sigs)))
+	_, _ = h.Write(b8[:])
+	_, _ = h.Write(sigs)
+	sum := h.Sum(nil)
+	return []byte(fmt.Sprintf("spent_%x", sum[:16]))
 }
 
 // InitMultisig initializes the M-of-N multisig wallet.
@@ -58,19 +62,33 @@ func InitMultisig(payloadPtr, payloadLen uint32) int32 {
 		return -1 // Invalid threshold bounds
 	}
 
-	// Guard against re-initialization if a non-zero threshold is already recorded.
-	if existing, err := ReadState(KeyThreshold, 4); err == nil && len(existing) == 4 {
-		if binary.BigEndian.Uint32(existing) > 0 {
-			return -3 // Already initialized
+	// Guard against re-initialization (fail closed on storage read errors).
+	existing, err := ReadState(KeyThreshold, 4)
+	if err != nil {
+		return -3
+	}
+	if len(existing) == 4 && binary.BigEndian.Uint32(existing) > 0 {
+		return -3 // Already initialized
+	}
+
+	// Reject duplicate owner public keys before mutating contract state.
+	seenOwners := make(map[string]bool, ownerCount)
+	offset := uint32(8)
+	for i := uint32(0); i < ownerCount; i++ {
+		pkStr := string(payload[offset : offset+1952])
+		if seenOwners[pkStr] {
+			return -4 // Duplicate owner public key
 		}
+		seenOwners[pkStr] = true
+		offset += 1952
 	}
 
 	// Write threshold and owner count to state (missing KeyNonce defaults to 0).
 	WriteState(KeyThreshold, payload[0:4])
 	WriteState(KeyOwners, payload[4:8])
 
-	// Write each owner's public key
-	offset := uint32(8)
+	// Write each distinct owner's public key
+	offset = uint32(8)
 	for i := uint32(0); i < ownerCount; i++ {
 		pubKey := payload[offset : offset+1952]
 		WriteState(ownerKey(i), pubKey)
@@ -118,18 +136,36 @@ func ExecuteTransfer(payloadPtr, payloadLen uint32) int32 {
 		return -5
 	}
 
-	// Bind domain, optional chain/contract identifiers, and monotonic nonce into msgToSign.
+	// Enforce reentrancy mutex before touching any signature or state hooks.
+	lockBytes, lockErr := ReadState(KeyLocked, 1)
+	if lockErr != nil {
+		return -10
+	}
+	if len(lockBytes) == 1 && lockBytes[0] == 1 {
+		return -10 // Reentrant call blocked
+	}
+
+	// Bind domain, optional chain/contract identifiers, and monotonic nonce into msgToSign (fail closed on read errors).
 	var chainID [8]byte
-	if b, err := ReadState(KeyChainID, 8); err == nil && len(b) == 8 {
+	if b, readErr := ReadState(KeyChainID, 8); readErr != nil {
+		return -8
+	} else if len(b) == 8 {
 		copy(chainID[:], b)
 	}
 	var contractID [32]byte
-	if b, err := ReadState(KeyContractID, 32); err == nil && len(b) == 32 {
+	if b, readErr := ReadState(KeyContractID, 32); readErr != nil {
+		return -8
+	} else if len(b) == 32 {
 		copy(contractID[:], b)
 	}
 	var nonce uint64
-	if b, err := ReadState(KeyNonce, 8); err == nil && len(b) == 8 {
+	if b, readErr := ReadState(KeyNonce, 8); readErr != nil {
+		return -8
+	} else if len(b) == 8 {
 		nonce = binary.BigEndian.Uint64(b)
+	}
+	if nonce == math.MaxUint64 {
+		return -9 // Nonce exhausted
 	}
 
 	msgToSign := make([]byte, 0, 19+8+32+8+32+8)
@@ -142,31 +178,37 @@ func ExecuteTransfer(payloadPtr, payloadLen uint32) int32 {
 	msgToSign = append(msgToSign, toAddr...)
 	msgToSign = append(msgToSign, payload[32:40]...)
 
-	// Reject any already-executed immutable payload digest even before checking signatures.
+	// Reject any already-executed immutable payload digest for this (chain, contract) even before verifying signatures.
 	sKey := spentKey(msgToSign[:19+8+32], payload)
-	if spentBytes, err := ReadState(sKey, spentSentinelLen); err == nil && bytes.Equal(spentBytes, spentSentinel) {
+	spentBytes, spentErr := ReadState(sKey, spentSentinelLen)
+	if spentErr != nil {
+		return -8
+	}
+	if bytes.Equal(spentBytes, spentSentinel) {
 		return -8 // Replayed transfer
 	}
 
-	// Verify signatures against distinct owner public keys (prevent duplicate-owner replay).
+	// Verify signatures against distinct owner public keys (prevent duplicate-owner key replay).
 	validSigs := uint32(0)
 	sigOffset := uint32(44)
-	usedOwners := make(map[uint32]bool, ownerCount)
+	usedOwners := make(map[string]bool, ownerCount)
 
 	for s := uint32(0); s < numSigs; s++ {
 		sig := payload[sigOffset : sigOffset+3309]
 
 		for o := uint32(0); o < ownerCount; o++ {
-			if usedOwners[o] {
+			pubKey, pkErr := ReadState(ownerKey(o), 1952)
+			if pkErr != nil || len(pubKey) != 1952 {
 				continue
 			}
-			pubKey, err := ReadState(ownerKey(o), 1952)
-			if err == nil && len(pubKey) == 1952 {
-				if VerifySig(pubKey, msgToSign, sig) {
-					usedOwners[o] = true
-					validSigs++
-					break
-				}
+			pkStr := string(pubKey)
+			if usedOwners[pkStr] {
+				continue
+			}
+			if VerifySig(pubKey, msgToSign, sig) {
+				usedOwners[pkStr] = true
+				validSigs++
+				break
 			}
 		}
 		sigOffset += 3309
@@ -176,11 +218,14 @@ func ExecuteTransfer(payloadPtr, payloadLen uint32) int32 {
 		return -6 // Signature verification failed
 	}
 
-	if success := DoTransfer(toAddr, amount); !success {
+	WriteState(KeyLocked, []byte{1})
+	success := DoTransfer(toAddr, amount)
+	WriteState(KeyLocked, []byte{0})
+	if !success {
 		return -7
 	}
 
-	// Mark digest spent and advance monotonic nonce after transfer execution.
+	// Mark digest spent and advance monotonic nonce cleanly.
 	WriteState(sKey, spentSentinel)
 	var nextNonce [8]byte
 	binary.BigEndian.PutUint64(nextNonce[:], nonce+1)

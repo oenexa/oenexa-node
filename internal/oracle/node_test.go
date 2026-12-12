@@ -29,7 +29,7 @@ func TestSovereignValuationPairs_Known(t *testing.T) {
 		pair   string
 		wantID string
 	}{
-		{"ONXC", "oenexa"},
+		{"ONXC", "usd"},
 		{"ONXC-USD", "usd"},
 		{"ONXC-EUR", "eur"},
 		{"ONXC-GBP", "gbp"},

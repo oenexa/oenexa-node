@@ -18,7 +18,7 @@ import (
 
 // Supported sovereign valuation pairs for OENEXA Layer-1.
 var SovereignValuationPairs = map[string]string{
-	"ONXC":      "oenexa",
+	"ONXC":      "usd",
 	"ONXC-USD":  "usd",
 	"ONXC-EUR":  "eur",
 	"ONXC-GBP":  "gbp",
@@ -163,11 +163,16 @@ func (n *OracleNode) FetchSovereignPrice(pair string) (uint64, error) {
 	if !exists {
 		return 0, fmt.Errorf("valuation for pair %q (%q) not returned by feed", pair, curr)
 	}
-	if math.IsNaN(val) || math.IsInf(val, 0) || val < 0 || val >= float64(math.MaxUint64) {
+	scaled := val * 1_000_000
+	if math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 || math.IsInf(scaled, 0) || scaled >= float64(math.MaxUint64) {
 		return 0, fmt.Errorf("invalid price value %v for pair %q", val, pair)
 	}
 
-	return uint64(val), nil
+	rounded := math.Round(scaled)
+	if rounded < 1 {
+		return 0, fmt.Errorf("price value %v below minimum micro-unit resolution", val)
+	}
+	return uint64(rounded), nil
 }
 
 // FetchFinancialData is the backward-compatible entry point for querying sovereign pair prices.
@@ -184,9 +189,17 @@ func AggregateReports(reports []*OracleReport) (uint64, error) {
 
 	seenReporters := make(map[[crypto.AddressSize]byte]bool, len(reports))
 	prices := make([]uint64, 0, len(reports))
+	expectedPair := ""
 	for i, r := range reports {
 		if r == nil {
 			return 0, fmt.Errorf("nil oracle report at index %d", i)
+		}
+		if r.Pair != "" {
+			if expectedPair == "" {
+				expectedPair = r.Pair
+			} else if r.Pair != expectedPair {
+				return 0, fmt.Errorf("conflicting oracle pairs %q vs %q at index %d", expectedPair, r.Pair, i)
+			}
 		}
 		if seenReporters[r.Reporter] {
 			return 0, fmt.Errorf("duplicate oracle reporter at index %d", i)
@@ -220,10 +233,30 @@ func AggregateSignedReports(
 	if len(trustedReporters) == 0 {
 		return 0, errors.New("no trusted oracle reporters configured")
 	}
+	if maxAge <= 0 {
+		return 0, errors.New("maxAge must be positive")
+	}
 
+	requiredQuorum := len(trustedReporters)/2 + 1
+	if len(reports) < requiredQuorum {
+		return 0, fmt.Errorf("insufficient oracle quorum: got %d, require %d of %d", len(reports), requiredQuorum, len(trustedReporters))
+	}
+
+	expectedPair := ""
 	for i, r := range reports {
 		if r == nil {
 			return 0, fmt.Errorf("nil oracle report at index %d", i)
+		}
+		if strings.TrimSpace(r.Pair) == "" {
+			return 0, fmt.Errorf("report %d missing pair", i)
+		}
+		if expectedPair == "" {
+			expectedPair = r.Pair
+		} else if r.Pair != expectedPair {
+			return 0, fmt.Errorf("conflicting oracle pair %q vs %q at index %d", expectedPair, r.Pair, i)
+		}
+		if r.Price == 0 {
+			return 0, fmt.Errorf("report %d zero price rejected", i)
 		}
 		pubKey, trusted := trustedReporters[r.Reporter]
 		if !trusted {
@@ -236,7 +269,7 @@ func AggregateSignedReports(
 		if repTime.After(now.Add(MaxOracleClockSkew)) {
 			return 0, fmt.Errorf("report %d timestamp %d is too far in the future", i, r.Timestamp)
 		}
-		if maxAge > 0 && now.Sub(repTime) > maxAge {
+		if now.Sub(repTime) > maxAge {
 			return 0, fmt.Errorf("report %d timestamp %d exceeds max age %v", i, r.Timestamp, maxAge)
 		}
 	}

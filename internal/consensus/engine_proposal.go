@@ -71,9 +71,10 @@ func (e *Engine) ProcessProposal(blk *core.Block) error {
 		}
 	}
 
-	// Transaction validation & Merkle root verification.
+	// Transaction validation & Merkle root verification (reject duplicates to neutralize CVE-2012-2459 malleability).
 	expectedChainID := e.effectiveChainIDLocked()
 	txHashes := make([][crypto.HashSize]byte, len(blk.Txs))
+	seenTx := make(map[[crypto.HashSize]byte]bool, len(blk.Txs))
 	for i, tx := range blk.Txs {
 		if tx == nil {
 			return fmt.Errorf("nil transaction at index %d", i)
@@ -81,6 +82,10 @@ func (e *Engine) ProcessProposal(blk *core.Block) error {
 		if err := tx.ValidateForChain(expectedChainID); err != nil {
 			return fmt.Errorf("invalid transaction at index %d (%s): %w", i, crypto.ToHex(tx.Hash), err)
 		}
+		if seenTx[tx.Hash] {
+			return fmt.Errorf("duplicate transaction at index %d (%s)", i, crypto.ToHex(tx.Hash))
+		}
+		seenTx[tx.Hash] = true
 		txHashes[i] = tx.Hash
 	}
 	expectedMerkle := core.ComputeMerkleRoot(txHashes)
@@ -100,11 +105,13 @@ func (e *Engine) ProcessProposal(blk *core.Block) error {
 			return fmt.Errorf("transaction execution failed (%s): %w", crypto.ToHex(tx.Hash), err)
 		}
 		txResults[i] = result
-		totalGas += result.GasUsed
-		totalBurned += result.BurnedFee
-		totalTip += result.ValidatorTip
-		if totalGas > core.BlockGasLimit {
-			return fmt.Errorf("block gas limit exceeded")
+		var c1, c2 uint64
+		totalGas, c1 = bits.Add64(totalGas, result.GasUsed, 0)
+		totalBurned, c2 = bits.Add64(totalBurned, result.BurnedFee, 0)
+		var c3 uint64
+		totalTip, c3 = bits.Add64(totalTip, result.ValidatorTip, 0)
+		if c1 != 0 || c2 != 0 || c3 != 0 || totalGas > core.BlockGasLimit {
+			return fmt.Errorf("block gas limit or fee accumulator overflow")
 		}
 	}
 
@@ -252,9 +259,14 @@ func (e *Engine) buildBlockWithResults(height uint64) (*core.Block, *state.DB, [
 			log.Printf("[consensus] buildBlock: skipping invalid/reverted tx %x: err=%v, resErr=%v", tx.Hash[:4], err, rErr)
 			continue
 		}
+		var cb1, cb2 uint64
+		totalBurned, cb1 = bits.Add64(totalBurned, result.BurnedFee, 0)
+		totalTip, cb2 = bits.Add64(totalTip, result.ValidatorTip, 0)
+		if cb1 != 0 || cb2 != 0 {
+			snap.Apply(txSnap)
+			break
+		}
 		totalGas += result.GasUsed
-		totalBurned += result.BurnedFee
-		totalTip += result.ValidatorTip
 		included = append(included, tx)
 		includedResults = append(includedResults, result)
 		if totalGas >= core.BlockGasLimit {
@@ -283,9 +295,13 @@ func (e *Engine) buildBlockWithResults(height uint64) (*core.Block, *state.DB, [
 	stateRoot := snap.PreviewRoot()
 	nextBaseFee := core.NextBaseFee(baseFee, totalGas)
 
+	blkTS := time.Now().UnixNano()
+	if blkTS <= prev.Header.Timestamp {
+		blkTS = prev.Header.Timestamp + 1
+	}
 	blk, err := newBlockFunc(
 		height, prevHash, stateRoot,
-		time.Now().UnixNano(),
+		blkTS,
 		e.validatorAddr, included, totalGas, nextBaseFee, totalBurned,
 	)
 	if err != nil {

@@ -3,6 +3,7 @@ package consensus
 import (
 	"errors"
 	"math/bits"
+	"sync"
 
 	"github.com/oenexa/oenexa/internal/crypto"
 )
@@ -14,8 +15,9 @@ type Validator struct {
 	VotingPower uint64
 }
 
-// ValidatorSet is an immutable set of validators for a given epoch.
+// ValidatorSet is a thread-safe validator set for a given epoch.
 type ValidatorSet struct {
+	mu           sync.RWMutex
 	validators   []*Validator
 	totalPower   uint64
 	addressIndex map[string]int
@@ -52,6 +54,11 @@ func NewValidatorSet(validators []*Validator) (*ValidatorSet, error) {
 
 // HasQuorum returns true if the given set of addresses holds > 2/3 of total power.
 func (vs *ValidatorSet) HasQuorum(addresses [][crypto.AddressSize]byte) bool {
+	if vs == nil {
+		return false
+	}
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
 	var power uint64
 	seen := make(map[string]bool)
 	for _, addr := range addresses {
@@ -79,7 +86,12 @@ func (vs *ValidatorSet) Proposer(height uint64) *Validator {
 // ProposerForRound returns the validator responsible for proposing at height+round
 // so offline or Byzantine proposers are rotated cleanly on view-change.
 func (vs *ValidatorSet) ProposerForRound(height uint64, round uint32) *Validator {
-	if vs == nil || len(vs.validators) == 0 {
+	if vs == nil {
+		return nil
+	}
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
+	if len(vs.validators) == 0 {
 		return nil
 	}
 	idx := (height + uint64(round)) % uint64(len(vs.validators))
@@ -88,6 +100,11 @@ func (vs *ValidatorSet) ProposerForRound(height uint64, round uint32) *Validator
 
 // Get returns the validator with the given address or nil.
 func (vs *ValidatorSet) Get(addr [crypto.AddressSize]byte) *Validator {
+	if vs == nil {
+		return nil
+	}
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
 	key := crypto.ToHex(addr)
 	if i, ok := vs.addressIndex[key]; ok {
 		return vs.validators[i]
@@ -100,19 +117,46 @@ func (vs *ValidatorSet) Contains(addr [crypto.AddressSize]byte) bool {
 	return vs.Get(addr) != nil
 }
 
+// Len returns the active number of validators in the set.
+func (vs *ValidatorSet) Len() int {
+	if vs == nil {
+		return 0
+	}
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
+	return len(vs.validators)
+}
+
 // All returns all validators.
 func (vs *ValidatorSet) All() []*Validator {
+	if vs == nil {
+		return nil
+	}
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
 	out := make([]*Validator, len(vs.validators))
 	copy(out, vs.validators)
 	return out
 }
 
 // TotalPower returns the aggregate voting power.
-func (vs *ValidatorSet) TotalPower() uint64 { return vs.totalPower }
+func (vs *ValidatorSet) TotalPower() uint64 {
+	if vs == nil {
+		return 0
+	}
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
+	return vs.totalPower
+}
 
 // Slash reduces a validator's voting power by penalty.
 // Returns true if the validator was found and slashed.
 func (vs *ValidatorSet) Slash(addr [crypto.AddressSize]byte, penalty uint64) bool {
+	if vs == nil {
+		return false
+	}
+	vs.mu.Lock()
+	defer vs.mu.Unlock()
 	key := crypto.ToHex(addr)
 	idx, ok := vs.addressIndex[key]
 	if !ok {
@@ -126,4 +170,3 @@ func (vs *ValidatorSet) Slash(addr [crypto.AddressSize]byte, penalty uint64) boo
 	vs.totalPower -= penalty
 	return true
 }
-

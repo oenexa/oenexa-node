@@ -39,21 +39,30 @@ func ApplyBlock(
 	validatorAddr [crypto.AddressSize]byte,
 	execVM *vm.VM,
 ) (*BlockResult, error) {
+	if st == nil || blk == nil {
+		return nil, errors.New("state DB and block must not be nil")
+	}
 
+	// Execute on a disposable snapshot so failed blocks leave caller state untouched.
+	snap := st.Snapshot()
 	baseFee := blk.Header.BaseFee
 	remainingGas := core.BlockGasLimit
 	result := &BlockResult{}
 
 	for _, tx := range blk.Txs {
-		txRes, err := ApplyTransaction(st, tx, remainingGas, execVM, baseFee)
+		txRes, err := ApplyTransaction(snap, tx, remainingGas, execVM, baseFee)
 		if err != nil {
 			return nil, fmt.Errorf("tx %s failed: %w", crypto.ToHex(tx.Hash), err)
 		}
 		remainingGas -= txRes.GasUsed
-		result.GasUsed += txRes.GasUsed
-		result.FeeCollected += txRes.FeeCollected
-		result.BurnedFees += txRes.BurnedFee
-		result.ValidatorTip += txRes.ValidatorTip
+		var c1, c2, c3, c4 uint64
+		result.GasUsed, c1 = bits.Add64(result.GasUsed, txRes.GasUsed, 0)
+		result.FeeCollected, c2 = bits.Add64(result.FeeCollected, txRes.FeeCollected, 0)
+		result.BurnedFees, c3 = bits.Add64(result.BurnedFees, txRes.BurnedFee, 0)
+		result.ValidatorTip, c4 = bits.Add64(result.ValidatorTip, txRes.ValidatorTip, 0)
+		if c1 != 0 || c2 != 0 || c3 != 0 || c4 != 0 {
+			return nil, errors.New("block fee accumulator overflow")
+		}
 		result.TxResults = append(result.TxResults, txRes)
 	}
 
@@ -67,15 +76,16 @@ func ApplyBlock(
 		return nil, errors.New("validator income overflow")
 	}
 	if income > 0 {
-		validator := st.GetAccount(validatorAddr)
+		validator := snap.GetAccount(validatorAddr)
 		newBal, balCarry := bits.Add64(validator.Balance, income, 0)
 		if balCarry != 0 {
 			return nil, errors.New("validator balance overflow")
 		}
 		validator.Balance = newBal
-		st.SetAccount(validatorAddr, validator)
+		snap.SetAccount(validatorAddr, validator)
 	}
 
-	result.ShieldedBalance = st.GetShieldedBalance()
+	result.ShieldedBalance = snap.GetShieldedBalance()
+	st.Apply(snap)
 	return result, nil
 }

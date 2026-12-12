@@ -149,6 +149,7 @@ func (v *VM) Call(
 ) ([]uint64, error) {
 	if ec != nil {
 		ec.lastErr = nil
+		ctx = WithExecCtx(ctx, ec)
 	}
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc

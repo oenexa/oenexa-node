@@ -16,10 +16,11 @@ func applyDeploy(
 	st *DB,
 	tx *core.Transaction,
 	execVM *vm.VM,
+	intrinsic uint64,
 ) (uint64, []byte, error) {
 
 	if len(tx.Data) == 0 {
-		return core.GasDeploy, nil, errors.New("deploy tx has no bytecode")
+		return intrinsic, nil, errors.New("deploy tx has no bytecode")
 	}
 
 	// Contract address = SHA-3-256(deployer ‖ nonce).
@@ -31,14 +32,14 @@ func applyDeploy(
 
 	contract := st.GetAccount(contractAddr)
 	if contract.CodeHash != crypto.ZeroHash {
-		return core.GasDeploy, nil, errors.New("contract address already deployed")
+		return intrinsic, nil, errors.New("contract address already deployed")
 	}
 	contract.CodeHash = codeHash
 
 	if tx.Amount > 0 {
 		sender := st.GetAccount(tx.From)
 		if sender.Balance < tx.Amount {
-			return core.GasDeploy, nil, errors.New("insufficient balance for deploy endowment")
+			return intrinsic, nil, errors.New("insufficient balance for deploy endowment")
 		}
 		sender.Balance -= tx.Amount
 		st.SetAccount(tx.From, sender)
@@ -47,18 +48,18 @@ func applyDeploy(
 		contract.CodeHash = codeHash
 		newBal, carry := bits.Add64(contract.Balance, tx.Amount, 0)
 		if carry != 0 {
-			return core.GasDeploy, nil, errors.New("integer overflow in contract endowment")
+			return intrinsic, nil, errors.New("integer overflow in contract endowment")
 		}
 		contract.Balance = newBal
 	}
 	st.SetAccount(contractAddr, contract)
 	st.SetCode(codeHash, tx.Data)
 
-	gasUsed := core.GasDeploy
+	gasUsed := intrinsic
 	if execVM != nil {
 		ctx := context.Background()
 		if err := execVM.Deploy(ctx, contractAddr, tx.Data); err != nil {
-			return core.GasDeploy, nil, fmt.Errorf("deploy failed: %w", err)
+			return intrinsic, nil, fmt.Errorf("deploy failed: %w", err)
 		}
 		ec := &vm.ExecutionContext{
 			State:        st,
@@ -66,7 +67,7 @@ func applyDeploy(
 			CallerAddr:   tx.From,
 			Value:        tx.Amount,
 			BlockHeight:  0,
-			GasLimit:     tx.GasLimit - core.GasDeploy,
+			GasLimit:     tx.GasLimit - intrinsic,
 		}
 		_, initErr := execVM.Call(context.WithValue(ctx, vm.ExecCtxKey{}, ec),
 			ec, codeHash, "_init")

@@ -155,6 +155,7 @@ func (e *Engine) SetSigner(s ValidatorSigner) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.signer = s
+	e.validatorPriv = nil
 	if s != nil {
 		e.validatorAddr = s.Address()
 		e.validatorPub = s.PublicKey()
@@ -244,7 +245,10 @@ func (e *Engine) Signer() ValidatorSigner {
 func (e *Engine) Run(ctx context.Context) {
 	ticker := time.NewTicker(blockInterval)
 	defer ticker.Stop()
-	log.Printf("[consensus] engine started, validator=%s", crypto.ToHex(e.validatorAddr))
+	e.mu.Lock()
+	valAddr := e.validatorAddr
+	e.mu.Unlock()
+	log.Printf("[consensus] engine started, validator=%s", crypto.ToHex(valAddr))
 	for {
 		select {
 		case <-ctx.Done():
@@ -265,7 +269,30 @@ func (e *Engine) CommitCh() <-chan *core.Block { return e.commitCh }
 func (e *Engine) InjectBlock(blk *core.Block) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if blk != nil {
+		for _, ev := range blk.Evidence {
+			k := evidenceKey(ev)
+			e.appliedEvidence[k] = true
+			delete(e.pendingEvidence, k)
+		}
+	}
 	e.appendChainLocked(blk)
+	e.resetRoundStateLocked()
+}
+
+func (e *Engine) resetRoundStateLocked() {
+	e.step = StepPropose
+	e.round = 0
+	e.roundStartedAt = time.Now()
+	e.proposal = nil
+	e.proposalState = nil
+	e.proposalResults = nil
+	e.lockedRound = -1
+	e.lockedBlock = nil
+	e.validRound = -1
+	e.validBlock = nil
+	e.prevotes = make(map[uint32]map[[crypto.HashSize]byte]map[string]*Vote)
+	e.precommits = make(map[uint32]map[[crypto.HashSize]byte]map[string]*Vote)
 }
 
 // BlockByHeight returns the block at the given height or nil.
@@ -306,13 +333,21 @@ func (e *Engine) AcceptVote(v *Vote) error {
 
 // ValidatorAddr returns the engine's local validator address.
 func (e *Engine) ValidatorAddr() [crypto.AddressSize]byte {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	return e.validatorAddr
 }
 
 // ValidatorCount returns the count of active validators in the validator set.
 func (e *Engine) ValidatorCount() int {
-	if e == nil || e.validatorSet == nil {
+	if e == nil {
 		return 0
 	}
-	return len(e.validatorSet.validators)
+	e.mu.Lock()
+	vs := e.validatorSet
+	e.mu.Unlock()
+	if vs == nil {
+		return 0
+	}
+	return vs.Len()
 }

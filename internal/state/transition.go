@@ -101,7 +101,7 @@ func ApplyTransaction(
 		gasUsed, execErr = applyTransfer(st, tx)
 
 	case core.TxDeploy:
-		gasUsed, returnData, execErr = applyDeploy(st, tx, execVM)
+		gasUsed, returnData, execErr = applyDeploy(st, tx, execVM, intrinsic)
 
 	case core.TxCall:
 		gasUsed, returnData, execErr = applyCall(st, tx, execVM, tx.GasLimit-intrinsic, intrinsic)
@@ -139,6 +139,9 @@ func ApplyTransaction(
 		sender = st.GetAccount(tx.From)
 		newBal, carry := bits.Add64(sender.Balance, refund, 0)
 		if carry != 0 {
+			if execSnap != nil {
+				st.Apply(execSnap)
+			}
 			return nil, errors.New("integer overflow in gas refund")
 		}
 		sender.Balance = newBal
