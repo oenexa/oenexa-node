@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Deterministic wallet backup recovery (`GenerateRecoverableWallet` / `RecoverWalletFromBackup` with SHA-3-256 checksums + HKDF-SHA3-256) and `WalletFromSeed`.
 - Optional RPC Bearer authentication, `/livez` and `/readyz` Kubernetes probes, indexed `O(1)` transaction/receipt lookups, `db {backup,restore,verify,reindex}` CLI subcommands, structured `log/slog` JSON logging, and detached `ML-DSA-65` `.sig` release verification (`trusted_release_pubkeys`).
 - Documentation suite: [`docs/PROTOCOL.md`](docs/PROTOCOL.md), [`docs/OPERATOR_GUIDE.md`](docs/OPERATOR_GUIDE.md), [`docs/API.md`](docs/API.md), and [`docs/RELEASE_CHECKLIST.md`](docs/RELEASE_CHECKLIST.md).
+- Incremental delta test/fuzz runner and content-addressed task checkpoint system ([`scripts/delta-check.sh`](scripts/delta-check.sh)), plus `Makefile` cached/delta/stamp targets (`test-changed`, `test-stamp`, `verify-stamp`, `verify-full`, `stamp-status`, `clean-stamps`).
 
 ### Fixed
 - **Phase 1 Audit Remediations:**
@@ -54,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Raised the Go toolchain requirement to `go 1.27.5` in the root module and `deploy/extractions/oenexa-identity` (matching the builder image `golang:1.27.5-alpine3.24`), and updated transitive dependencies (`pion/dtls/v3@v3.1.16`, `golang.org/x/net@v0.65.0`) to clear `govulncheck` advisories.
 - Migrated `.golangci.yml` to golangci-lint v2 and fixed staticcheck/gosec findings across `cmd/` and `internal/`.
 - Hardened `.github/workflows/ci.yml` with `CGO_ENABLED=0` builds/vet/security scans, `CGO_ENABLED=1 -race` tests, fuzz smoke runs, `gosec`, `govulncheck`, and tracked-secret gates.
+- Upgraded `Makefile` to retain Go's test cache by default and enhanced `.github/workflows/ci.yml` with docs-only fast paths, scanner binary/Buildx GHA caching, and dependency-scoped PR `-race`/fuzz verification.
 
 ## [1.0.0] - 2026-11-15
 ### Added

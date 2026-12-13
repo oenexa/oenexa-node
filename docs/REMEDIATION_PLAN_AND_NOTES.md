@@ -7,11 +7,11 @@
 
 ## 1. Roadmap Overview (3 Phases)
 
-| Phase | Scope | Status |
-|:---|:---|:---|
-| **Phase 1** | BFT Consensus Safety & Re-Proposal Liveness, WASM `else`/`end` Gas Bypass & Deploy Cost, Merkle Malleability Guard, EIP-1559 `fee.go` Deadlock & Genesis Cap, `StateDB`/`Syncer` Atomicity, Multisig Reentrancy & Owner Dedup, Sovereign Oracle Scaling & Quorum | **Implemented & Tested** |
-| **Phase 2** | `internal/mpt` `VerifyProof` Single-Leaf/Exclusion Fix, Unified LevelDB `WriteSync` Atomicity (`statestore.go`), Mempool Cumulative Balance & Fast Dedup, P2P `TopicValidator`s + IPv6 `/48` Subnet Caps + `Syncer` Rotation, Argon2id Backup Derivation & Keystore AEAD AAD, Go `1.27.5` + `govulncheck` Remediation | **Implemented & Tested** |
-| **Phase 3** | Shielded Witness/Value-Binding Verifier & Asymmetric Disclosure + Turnstile Overflow Guard (`internal/shielded`, `internal/state`), Rollup Fee Settlement/Strict Nonce/Queue Retention + Forced Inclusion/Challenge Window (`internal/rollup`), Rosetta Exact-64-Bit Integer Construction, Zero-Sum Validation & `/construction/parse` (`internal/rosetta`), Signed-Only/HTTPS Upgrades, Timelock Wraparound Fix & Clean Pre-Apply Shutdown (`internal/upgrade`, `internal/node`) | **Implemented & Tested** |
+| Phase | Scope | Verified Checkpoint | Status |
+|:---|:---|:---|:---|
+| **Phase 1** | BFT Consensus Safety & Re-Proposal Liveness, WASM `else`/`end` Gas Bypass & Deploy Cost, Merkle Malleability Guard, EIP-1559 `fee.go` Deadlock & Genesis Cap, `StateDB`/`Syncer` Atomicity, Multisig Reentrancy & Owner Dedup, Sovereign Oracle Scaling & Quorum | `6e3ba51` (locked) | **Implemented & Verified** |
+| **Phase 2** | `internal/mpt` `VerifyProof` Single-Leaf/Exclusion Fix, Unified LevelDB `WriteSync` Atomicity (`statestore.go`), Mempool Cumulative Balance & Fast Dedup, P2P `TopicValidator`s + IPv6 `/48` Subnet Caps + `Syncer` Rotation, Argon2id Backup Derivation & Keystore AEAD AAD, Go `1.27.5` + `govulncheck` Remediation | `01aa3c5` (locked) | **Implemented & Verified** |
+| **Phase 3** | Shielded Witness/Value-Binding Verifier & Asymmetric Disclosure + Turnstile Overflow Guard (`internal/shielded`, `internal/state`), Rollup Fee Settlement/Strict Nonce/Queue Retention + Forced Inclusion/Challenge Window (`internal/rollup`), Rosetta Exact-64-Bit Integer Construction, Zero-Sum Validation & `/construction/parse` (`internal/rosetta`), Signed-Only/HTTPS Upgrades, Timelock Wraparound Fix & Clean Pre-Apply Shutdown (`internal/upgrade`, `internal/node`) | `8157761` (locked) | **Implemented & Verified** |
 
 ---
 
@@ -92,3 +92,21 @@
 ### 4.4 Binary Upgrade HTTPS, Timelock Overflow & Pre-Apply Shutdown (`internal/upgrade/`, `internal/node/`)
 * **`internal/upgrade/{release.go, downloader.go, manager.go, scheduler.go}`:** Added `validateUpgradeURL` & `newSecureHTTPClient` enforcing HTTPS for all non-loopback release/download/signature endpoints (and blocking HTTPS-to-HTTP redirects), added `RequireSignedReleases` policy enforcement, fixed `uint64` timelock wraparound in `Scheduler.AddProposal` (`p.TargetHeight < s.currentHeight || p.TargetHeight - s.currentHeight < s.minActivationDelay`), guarded nil proposals, and added `PreApplyHook`.
 * **`internal/node/{node.go, init_network.go}`:** Wired `PreApplyHook: n.closeForUpgrade` and `RequireSignedReleases: n.cfg.Upgrade.AutoApply` so RPC, P2P, WASM VM, and LevelDB databases close without `WaitGroup` self-deadlock immediately before binary replacement/re-exec.
+
+---
+
+## 5. Incremental Verification & Task-Deduplication Controls
+
+Completed phases are locked at the verified commits above and do not require manual re-testing unless their source packages or transitive dependencies change:
+
+* **Dependency-Aware Delta Runner (`scripts/delta-check.sh`):**
+  * `changed-pkgs [base-ref]` computes modified Go package directories plus all transitive reverse dependents via `go list`, automatically expanding to `./...` only when root build/lint/workflow files (`go.mod`, `go.sum`, `Makefile`, `.golangci.yml`, `.github/workflows/*`, `scripts/delta-check.sh`) change.
+  * `test-changed` and `fuzz-changed` execute tests and fuzz targets strictly for affected packages (plus `deploy/extractions/oenexa-identity` only when touched).
+  * `stamp <task> <scopes...> -- <cmd...>` and `stamp-pkgs` record SHA-256 content-addressed fingerprints in `.cache/stamps/` (git-ignored under `.cache/`), skipping already-finished unchanged tasks with `[cached/skipped]`. Set `DELTA_FORCE=1` (or run `clean-stamps`) to force re-execution.
+* **Local Workflow (`Makefile`):**
+  * `make test`, `make test-submodules`, and `make verify` now retain Go's native build/test cache instead of forcing `-count=1` on unchanged packages.
+  * `make test-changed`, `make test-race-changed`, `make fuzz-changed`, `make test-stamp`, and `make verify-stamp` run only unverified/affected tasks locally; `make test-full`, `make verify-full`, and `make release` remain explicit uncached full gates.
+* **CI/CD Optimization (`.github/workflows/ci.yml`):**
+  * **Docs-Only Fast Path:** Commits/PRs changing only `*.md` / `docs/**` still verify line ceiling (`< 385` lines) and secret/cross-repo checks while skipping redundant Go builds, scanners, race/fuzz tests, Docker image builds, and VPS redeploys (keeping required `quality-and-tests` status green).
+  * **Tool & Docker Layer Caching:** Caches `golangci-lint`, `gosec`, and `govulncheck` binaries + `~/.cache/golangci-lint` via `actions/cache@v4`, and enables GitHub Actions Buildx layer caching (`type=gha`) in `build-and-push`.
+  * **Scoped PR Verification vs. Full Branch Gates:** Pull requests run `-race` tests and fuzz targets scoped via `delta-check.sh`, while pushes to `main`/`develop` and `workflow_dispatch` preserve the full uncached `-race` and fuzz smoke suites.

@@ -55,6 +55,7 @@ keystore.json
 # Build output
 bin/
 coverage/
+.cache/
 
 # Node data directories (contain chain DB, state, keys)
 data/

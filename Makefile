@@ -13,8 +13,13 @@ GOOS     ?= $(shell go env GOOS)
 GOARCH   ?= $(shell go env GOARCH)
 BIN_EXT  := $(if $(filter windows,$(GOOS)),.exe,)
 
+TEST_FLAGS ?= -timeout=180s
+BASE_REF   ?=
+
 .PHONY: all build build-cli build-healthcheck build-all build-linux build-darwin build-windows \
-        test test-v test-race test-cover test-submodules bench lint vet gosec govulncheck verify \
+        test test-full test-changed test-stamp test-v test-race test-race-changed test-cover \
+        test-submodules fuzz-changed bench lint vet gosec govulncheck \
+        verify verify-changed verify-stamp verify-full stamp-status clean-stamps \
         fmt tidy deadcode docker docker-push run-local run-node testnet-up testnet-down testnet-logs \
         wallet-new wallet-show release clean help
 
@@ -56,19 +61,39 @@ build-all: build-linux build-darwin build-windows  ## Build for all platforms
 
 ## ── Testing ──────────────────────────────────────────────────────────────────
 
-test:             ## Run all unit tests
-	@echo "▶ Running tests…"
-	go test $(GOFLAGS) -count=1 -timeout=180s ./...
+test:             ## Run all unit tests (uses Go native test cache)
+	@echo "▶ Running tests (Go cached)…"
+	go test $(GOFLAGS) $(TEST_FLAGS) ./...
 
-test-submodules:  ## Run standalone extraction module tests
-	@echo "▶ Running oenexa-identity submodule tests…"
+test-full:        ## Run all unit tests uncached (-count=1)
+	@echo "▶ Running uncached full unit test suite…"
+	go test $(GOFLAGS) -count=1 $(TEST_FLAGS) ./...
 	cd deploy/extractions/oenexa-identity && go test $(GOFLAGS) -count=1 -timeout=60s ./...
 
-test-v:           ## Run tests with verbose output
-	go test $(GOFLAGS) -v -count=1 -timeout=180s ./...
+test-changed:     ## Run tests only for changed packages and reverse dependents
+	@echo "▶ Running delta tests for affected packages…"
+	bash scripts/delta-check.sh test-changed "$(BASE_REF)" -- $(GOFLAGS) $(TEST_FLAGS)
+
+test-stamp:       ## Test packages with content-addressed task checkpoints (skips finished unchanged packages)
+	@echo "▶ Running checkpointed package tests…"
+	bash scripts/delta-check.sh stamp-pkgs
+
+fuzz-changed:     ## Run fuzz smoke tests only for affected packages
+	@echo "▶ Running delta fuzz smoke tests…"
+	bash scripts/delta-check.sh fuzz-changed "$(BASE_REF)"
+
+test-submodules:  ## Run standalone extraction module tests (cached)
+	@echo "▶ Running oenexa-identity submodule tests…"
+	cd deploy/extractions/oenexa-identity && go test $(GOFLAGS) -timeout=60s ./...
+
+test-v:           ## Run tests with verbose output (cached; set TEST_FLAGS="-count=1 -timeout=180s" to force)
+	go test $(GOFLAGS) -v $(TEST_FLAGS) ./...
 
 test-race:        ## Run tests with race detector (requires CGO / gcc)
-	go test $(GOFLAGS) -race -count=1 -timeout=300s ./...
+	go test $(GOFLAGS) -race -timeout=300s ./...
+
+test-race-changed: ## Run race tests only for changed packages and reverse dependents
+	bash scripts/delta-check.sh test-changed "$(BASE_REF)" -- $(GOFLAGS) -race -timeout=300s
 
 test-cover:       ## Run tests with HTML coverage report
 	@mkdir -p coverage
@@ -100,8 +125,28 @@ govulncheck:      ## Run govulncheck vulnerability scanner (must be installed)
 	  (echo "govulncheck not found — install with: go install golang.org/x/vuln/cmd/govulncheck@latest" && exit 1)
 	govulncheck ./...
 
-verify: vet test test-submodules ## Run module verification, vet, and all test suites
+verify: vet test test-submodules ## Run cached module verification, vet, and test suites
 	go mod verify
+
+verify-changed:   ## Run go vet + delta package tests for changed packages only
+	go vet $(GOFLAGS) ./...
+	bash scripts/delta-check.sh test-changed "$(BASE_REF)" -- $(GOFLAGS) $(TEST_FLAGS)
+
+verify-stamp:     ## Run checkpointed vet, package tests, and mod verify (skips finished tasks)
+	bash scripts/delta-check.sh stamp vet go.mod go.sum . -- go vet $(GOFLAGS) ./...
+	bash scripts/delta-check.sh stamp vet-submodule deploy/extractions/oenexa-identity -- bash -c 'cd deploy/extractions/oenexa-identity && go vet $(GOFLAGS) ./...'
+	bash scripts/delta-check.sh stamp-pkgs
+	bash scripts/delta-check.sh stamp mod-verify go.mod go.sum -- go mod verify
+
+verify-full: vet test-full ## Force uncached full verification gate for release builds
+	go mod verify
+	cd deploy/extractions/oenexa-identity && go mod verify
+
+stamp-status:     ## Show recorded task checkpoints and fingerprints
+	bash scripts/delta-check.sh stamp-status
+
+clean-stamps:     ## Clear cached task checkpoints (forces re-run on next stamp target)
+	bash scripts/delta-check.sh stamp-clear
 
 fmt:              ## Format all Go source files
 	gofmt -w .
@@ -170,7 +215,7 @@ wallet-show: build ## Show the address in the default keystore
 
 ## ── Release ──────────────────────────────────────────────────────────────────
 
-release: verify build-all ## Full release: verify + test + cross-compile all platforms
+release: verify-full build-all ## Full release: uncached verify + cross-compile all platforms
 	@echo "▶ Release $(VERSION) artifacts:"
 	@ls -lh bin/
 

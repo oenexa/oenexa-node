@@ -18,6 +18,10 @@ env:
 jobs:
   quality-and-tests:
     runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+      full_mode: ${{ steps.scope.outputs.full_mode }}
+      run_image_build: ${{ steps.scope.outputs.run_image_build }}
     env:
       # Isolate from any parent go.work and keep static builds/vet/scanners pure Go.
       # The race-detector step overrides CGO_ENABLED to 1 (it requires cgo).
@@ -25,18 +29,83 @@ jobs:
       CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify Change Scope
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          base_ref=""
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_REF" ]; then
+            git fetch --no-tags origin "$PR_BASE_REF" >/dev/null 2>&1 || true
+            base_ref="origin/$PR_BASE_REF"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            base_ref="$PUSH_BEFORE"
+          fi
+          echo "base_ref=$base_ref" >> "$GITHUB_OUTPUT"
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            echo "full_mode=true" >> "$GITHUB_OUTPUT"
+            echo "run_image_build=true" >> "$GITHUB_OUTPUT"
+            echo "Scope: manual dispatch -> full verification"
+          elif bash scripts/delta-check.sh docs-only "$base_ref"; then
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+            echo "full_mode=false" >> "$GITHUB_OUTPUT"
+            echo "run_image_build=false" >> "$GITHUB_OUTPUT"
+            echo "Scope: docs-only change -> skipping redundant Go/Docker tasks"
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            echo "full_mode=false" >> "$GITHUB_OUTPUT"
+            echo "run_image_build=false" >> "$GITHUB_OUTPUT"
+            echo "Scope: pull request -> delta race tests + delta fuzzing (base=$base_ref)"
+          else
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            echo "full_mode=true" >> "$GITHUB_OUTPUT"
+            echo "run_image_build=true" >> "$GITHUB_OUTPUT"
+            echo "Scope: branch push -> full release verification (base=$base_ref)"
+          fi
 
       - name: Set up Go
+        id: setup_go
+        if: steps.scope.outputs.docs_only != 'true'
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
 
+      - name: Resolve Go Tool Cache Paths
+        if: steps.scope.outputs.docs_only != 'true'
+        run: echo "GOPATH_BIN=$(go env GOPATH)/bin" >> "$GITHUB_ENV"
+
+      - name: Cache Static Analysis Tools
+        if: steps.scope.outputs.docs_only != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.GOPATH_BIN }}
+            ~/.cache/golangci-lint
+          key: tools-${{ runner.os }}-go${{ steps.setup_go.outputs.go-version }}-golangci-v2.15.0-gosec-v2.30.0-govulncheck-v1
+          restore-keys: |
+            tools-${{ runner.os }}-go${{ steps.setup_go.outputs.go-version }}-golangci-v2.15.0-gosec-v2.30.0-
+
       - name: Verify Module Graph and Build All Binaries
+        if: steps.scope.outputs.docs_only != 'true'
+        env:
+          BASE_REF: ${{ steps.scope.outputs.base_ref }}
         run: |
           go mod verify
           go build -mod=readonly -trimpath ./...
-          (cd deploy/extractions/oenexa-identity && go mod verify && go build -mod=readonly -trimpath ./...)
+          if [ "${{ steps.scope.outputs.full_mode }}" = "true" ] || bash scripts/delta-check.sh submodule-changed "$BASE_REF"; then
+            (cd deploy/extractions/oenexa-identity && go mod verify && go build -mod=readonly -trimpath ./...)
+          else
+            echo "[delta/skip] oenexa-identity submodule unchanged"
+          fi
 
       - name: Enforce Single Responsibility Line Ceiling (< 385 lines)
         run: |
@@ -48,18 +117,27 @@ jobs:
           fi
 
       - name: Go Vet
+        if: steps.scope.outputs.docs_only != 'true'
+        env:
+          BASE_REF: ${{ steps.scope.outputs.base_ref }}
         run: |
           go vet -mod=readonly ./...
-          (cd deploy/extractions/oenexa-identity && go vet -mod=readonly ./...)
+          if [ "${{ steps.scope.outputs.full_mode }}" = "true" ] || bash scripts/delta-check.sh submodule-changed "$BASE_REF"; then
+            (cd deploy/extractions/oenexa-identity && go vet -mod=readonly ./...)
+          else
+            echo "[delta/skip] oenexa-identity submodule vet unchanged"
+          fi
 
       - name: Static Analysis and Security Scan
+        if: steps.scope.outputs.docs_only != 'true'
         run: |
-          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
-          go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
-          go install golang.org/x/vuln/cmd/govulncheck@latest
-          "$(go env GOPATH)/bin/gosec" ./...
-          "$(go env GOPATH)/bin/govulncheck" ./...
-          "$(go env GOPATH)/bin/golangci-lint" run ./...
+          GOPATH_BIN="$(go env GOPATH)/bin"
+          [ -x "$GOPATH_BIN/golangci-lint" ] || go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+          [ -x "$GOPATH_BIN/gosec" ] || go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+          [ -x "$GOPATH_BIN/govulncheck" ] || go install golang.org/x/vuln/cmd/govulncheck@latest
+          "$GOPATH_BIN/gosec" ./...
+          "$GOPATH_BIN/govulncheck" ./...
+          "$GOPATH_BIN/golangci-lint" run ./...
 
       - name: Check for Tracked Secrets, Cross-Repo Deps, and Stale URLs
         run: |
@@ -79,21 +157,34 @@ jobs:
           fi
 
       - name: Run Go Tests with Race Detector
+        if: steps.scope.outputs.docs_only != 'true'
         env:
           # The race detector is implemented with cgo, so this step needs a C compiler.
           CGO_ENABLED: "1"
+          BASE_REF: ${{ steps.scope.outputs.base_ref }}
         run: |
-          go test -mod=readonly -race -count=1 -timeout 5m ./...
-          (cd deploy/extractions/oenexa-identity && go test -mod=readonly -race -count=1 ./...)
+          if [ "${{ steps.scope.outputs.full_mode }}" = "true" ]; then
+            go test -mod=readonly -race -count=1 -timeout 5m ./...
+            (cd deploy/extractions/oenexa-identity && go test -mod=readonly -race -count=1 ./...)
+          else
+            bash scripts/delta-check.sh test-changed "$BASE_REF" -- -mod=readonly -race -timeout 5m
+          fi
 
       - name: Fuzz Smoke Tests
+        if: steps.scope.outputs.docs_only != 'true'
+        env:
+          BASE_REF: ${{ steps.scope.outputs.base_ref }}
         run: |
-          go test -mod=readonly -run='^$' -fuzz=FuzzTransactionValidate -fuzztime=5s ./internal/core
-          go test -mod=readonly -run='^$' -fuzz=FuzzBinaryBlockDecode -fuzztime=5s ./internal/storage
-          go test -mod=readonly -run='^$' -fuzz=FuzzP2PPacketDecode -fuzztime=5s ./internal/p2p
-          go test -mod=readonly -run='^$' -fuzz=FuzzJSONRPCDispatch -fuzztime=5s ./internal/rpc
-          go test -mod=readonly -run='^$' -fuzz=FuzzWASMInstrumentGas -fuzztime=5s ./internal/vm
-          go test -mod=readonly -run='^$' -fuzz=FuzzTransactionGobDecode -fuzztime=5s ./test
+          if [ "${{ steps.scope.outputs.full_mode }}" = "true" ]; then
+            go test -mod=readonly -run='^$' -fuzz=FuzzTransactionValidate -fuzztime=5s ./internal/core
+            go test -mod=readonly -run='^$' -fuzz=FuzzBinaryBlockDecode -fuzztime=5s ./internal/storage
+            go test -mod=readonly -run='^$' -fuzz=FuzzP2PPacketDecode -fuzztime=5s ./internal/p2p
+            go test -mod=readonly -run='^$' -fuzz=FuzzJSONRPCDispatch -fuzztime=5s ./internal/rpc
+            go test -mod=readonly -run='^$' -fuzz=FuzzWASMInstrumentGas -fuzztime=5s ./internal/vm
+            go test -mod=readonly -run='^$' -fuzz=FuzzTransactionGobDecode -fuzztime=5s ./test
+          else
+            bash scripts/delta-check.sh fuzz-changed "$BASE_REF"
+          fi
 
   build-and-push:
     needs: quality-and-tests
@@ -101,7 +192,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && needs.quality-and-tests.outputs.run_image_build == 'true'
     steps:
       - uses: actions/checkout@v4
 
@@ -120,6 +211,8 @@ jobs:
         with:
           context: .
           push: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
