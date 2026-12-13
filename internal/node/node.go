@@ -44,22 +44,23 @@ import (
 
 // Node is a fully wired OENEXA full node.
 type Node struct {
-	cfg          *config.Config
-	wallet       *crypto.Wallet
-	st           *state.DB
-	pool         *mempool.Mempool
-	blockStore   *storage.BlockStore
-	stateStore   *storage.StateStore
-	blockDB      *storage.DB
-	stateDB      *storage.DB
-	p2pNode      *p2p.Node
-	engine       *consensus.Engine
-	execVM       *vm.VM
-	syncer       *chainsync.Syncer
-	rpcServer    *rpc.Server
-	upgradeMgr   *upgrade.Manager
-	wg           sync.WaitGroup
-	shutdownOnce sync.Once
+	cfg             *config.Config
+	wallet          *crypto.Wallet
+	st              *state.DB
+	pool            *mempool.Mempool
+	blockStore      *storage.BlockStore
+	stateStore      *storage.StateStore
+	blockDB         *storage.DB
+	stateDB         *storage.DB
+	p2pNode         *p2p.Node
+	engine          *consensus.Engine
+	execVM          *vm.VM
+	syncer          *chainsync.Syncer
+	rpcServer       *rpc.Server
+	upgradeMgr      *upgrade.Manager
+	wg              sync.WaitGroup
+	shutdownOnce    sync.Once
+	closeStoresOnce sync.Once
 }
 
 // ConfigureLogging initializes Go's structured JSON logger (slog) at level
@@ -252,31 +253,19 @@ func (n *Node) blockLoop(ctx context.Context) {
 	}
 }
 
-// shutdown releases all resources after stopping HTTP servers and waiting for
-// background subsystems to finish cleanly. Safe to call multiple times.
-func (n *Node) shutdown() {
-	n.shutdownOnce.Do(func() {
-		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+func (n *Node) closeNetworkAndRPC(timeout time.Duration) {
+	shutCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if n.rpcServer != nil {
+		_ = n.rpcServer.Shutdown(shutCtx)
+	}
+	if n.p2pNode != nil {
+		_ = n.p2pNode.Close()
+	}
+}
 
-		if n.rpcServer != nil {
-			_ = n.rpcServer.Shutdown(shutCtx)
-		}
-		if n.p2pNode != nil {
-			_ = n.p2pNode.Close()
-		}
-
-		wgDone := make(chan struct{})
-		go func() {
-			n.wg.Wait()
-			close(wgDone)
-		}()
-		select {
-		case <-wgDone:
-		case <-shutCtx.Done():
-			log.Println("[node] timed out waiting for background subsystems before closing databases")
-		}
-
+func (n *Node) closeStores() {
+	n.closeStoresOnce.Do(func() {
 		if n.execVM != nil {
 			n.execVM.Close(context.Background())
 		}
@@ -286,6 +275,34 @@ func (n *Node) shutdown() {
 		if n.stateDB != nil {
 			_ = n.stateDB.Close()
 		}
+	})
+}
+
+// closeForUpgrade releases network sockets and LevelDB locks before binary re-exec
+// without waiting on n.wg (avoiding self-deadlock inside upgradeMgr.Run).
+func (n *Node) closeForUpgrade() {
+	n.closeNetworkAndRPC(3 * time.Second)
+	n.closeStores()
+}
+
+// shutdown releases all resources after stopping HTTP servers and waiting for
+// background subsystems to finish cleanly. Safe to call multiple times.
+func (n *Node) shutdown() {
+	n.shutdownOnce.Do(func() {
+		n.closeNetworkAndRPC(5 * time.Second)
+
+		wgDone := make(chan struct{})
+		go func() {
+			n.wg.Wait()
+			close(wgDone)
+		}()
+		select {
+		case <-wgDone:
+		case <-time.After(5 * time.Second):
+			log.Println("[node] timed out waiting for background subsystems before closing databases")
+		}
+
+		n.closeStores()
 		log.Println("[node] shutdown complete")
 	})
 }

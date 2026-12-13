@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/gob"
 	"encoding/hex"
+	"errors"
 	"math"
+	"math/bits"
 	"net/http"
 	"strconv"
 	"strings"
@@ -44,13 +46,17 @@ func (h *Handler) handleConstructionPreprocess(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	var sender string
-	for _, op := range req.Operations {
-		if op.Amount != nil && strings.HasPrefix(op.Amount.Value, "-") && op.Account != nil {
-			sender = op.Account.Address
-			break
+	fromAddr, _, _, opErr := validateTransferOperations(req.Operations)
+	if opErr != nil {
+		var accErr accountParseErr
+		if errors.As(opErr, &accErr) {
+			h.writeError(w, ErrInvalidAccount)
+			return
 		}
+		h.writeError(w, ErrInvalidPayload)
+		return
 	}
+	sender := crypto.ToHex(fromAddr)
 
 	resp := &ConstructionPreprocessResponse{
 		Options: map[string]interface{}{
@@ -97,11 +103,15 @@ func (h *Handler) handleConstructionMetadata(w http.ResponseWriter, r *http.Requ
 	if gasPrice < core.MinGasPrice {
 		gasPrice = core.MinGasPrice
 	}
-	suggestedFee := gasPrice * core.GasTransfer
+	hi, suggestedFee := bits.Mul64(gasPrice, core.GasTransfer)
+	if hi != 0 {
+		suggestedFee = math.MaxUint64
+	}
 	metadata := map[string]interface{}{
 		"nonce":     nonce,
 		"gas_price": gasPrice,
 		"gas_limit": core.GasTransfer,
+		"chain_id":  core.ChainID,
 	}
 	if pubKey, ok := req.Options["public_key"]; ok {
 		metadata["public_key"] = pubKey
@@ -130,49 +140,29 @@ func (h *Handler) handleConstructionPayloads(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	var fromAddr, toAddr [crypto.AddressSize]byte
-	var amount uint64
-	for _, op := range req.Operations {
-		if op.Amount == nil || op.Account == nil {
-			continue
+	fromAddr, toAddr, amount, opErr := validateTransferOperations(req.Operations)
+	if opErr != nil {
+		var accErr accountParseErr
+		if errors.As(opErr, &accErr) {
+			h.writeError(w, ErrInvalidAccount)
+			return
 		}
-		if strings.HasPrefix(op.Amount.Value, "-") {
-			addr, err := crypto.HexToAddress(op.Account.Address)
-			if err != nil {
-				h.writeError(w, ErrInvalidAccount)
-				return
-			}
-			fromAddr = addr
-		} else {
-			addr, err := crypto.HexToAddress(op.Account.Address)
-			if err != nil {
-				h.writeError(w, ErrInvalidAccount)
-				return
-			}
-			toAddr = addr
-			v, err := strconv.ParseUint(op.Amount.Value, 10, 64)
-			if err != nil {
-				h.writeError(w, ErrInvalidPayload)
-				return
-			}
-			amount = v
-		}
+		h.writeError(w, ErrInvalidPayload)
+		return
 	}
 
-	var nonce, gasPrice uint64 = 0, core.MinGasPrice
-	if n, ok := req.Metadata["nonce"].(float64); ok {
-		if math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || n >= float64(math.MaxUint64) {
-			h.writeError(w, ErrInvalidPayload)
-			return
-		}
-		nonce = uint64(n)
+	nonce, _, err := parseMetadataUint64(req.Metadata, "nonce")
+	if err != nil {
+		h.writeError(w, ErrInvalidPayload)
+		return
 	}
-	if gp, ok := req.Metadata["gas_price"].(float64); ok {
-		if math.IsNaN(gp) || math.IsInf(gp, 0) || gp < 0 || gp >= float64(math.MaxUint64) {
-			h.writeError(w, ErrInvalidPayload)
-			return
-		}
-		gasPrice = uint64(gp)
+	gasPrice, hasGP, err := parseMetadataUint64(req.Metadata, "gas_price")
+	if err != nil {
+		h.writeError(w, ErrInvalidPayload)
+		return
+	}
+	if !hasGP {
+		gasPrice = core.MinGasPrice
 	}
 
 	var pubBytes []byte
@@ -184,19 +174,21 @@ func (h *Handler) handleConstructionPayloads(w http.ResponseWriter, r *http.Requ
 		}
 		pubBytes = decoded
 	}
-	if len(pubBytes) != crypto.PublicKeySize {
-		pubBytes = make([]byte, crypto.PublicKeySize)
-	} else {
-		fromAddr = crypto.DeriveAddress(pubBytes)
-	}
-
-	tx := core.NewTransfer(fromAddr, toAddr, pubBytes, nonce, amount, gasPrice)
-	if ts, ok := req.Metadata["timestamp"].(float64); ok {
-		if math.IsNaN(ts) || math.IsInf(ts, 0) || ts < 0 || ts >= float64(math.MaxInt64) {
+	if len(pubBytes) > 0 {
+		if len(pubBytes) != crypto.PublicKeySize || crypto.DeriveAddress(pubBytes) != fromAddr {
 			h.writeError(w, ErrInvalidPayload)
 			return
 		}
-		tx.Timestamp = int64(ts)
+	} else {
+		pubBytes = make([]byte, crypto.PublicKeySize)
+	}
+
+	tx := core.NewTransfer(fromAddr, toAddr, pubBytes, nonce, amount, gasPrice)
+	if ts, hasTS, err := parseMetadataInt64(req.Metadata, "timestamp"); err != nil {
+		h.writeError(w, ErrInvalidPayload)
+		return
+	} else if hasTS {
+		tx.Timestamp = ts
 	}
 
 	var buf bytes.Buffer

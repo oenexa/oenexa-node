@@ -33,10 +33,18 @@ type Config struct {
 	// AllowDowngrade: if true even older releases are applied (for rollback).
 	AllowDowngrade bool
 
-	// TrustedReleasePubKeys, when non-empty, requires downloaded release
-	// binaries to carry a valid detached ML-DSA-65 signature (<DownloadURL>.sig)
-	// verifiable against one of these public keys before execution.
+	// TrustedReleasePubKeys, when non-empty (or when RequireSignedReleases is true),
+	// requires downloaded release binaries to carry a valid detached ML-DSA-65
+	// signature (<DownloadURL>.sig) verifiable against one of these public keys.
 	TrustedReleasePubKeys [][]byte
+
+	// RequireSignedReleases fails closed if AutoApply attempts an upgrade without
+	// verified TrustedReleasePubKeys configured.
+	RequireSignedReleases bool
+
+	// PreApplyHook runs cleanly after verification succeeds and immediately before
+	// binary swap/re-exec so open databases and sockets can be released.
+	PreApplyHook func()
 
 	// Disabled explicitly turns off release polling (used by dev/test configs
 	// that set release_url = "" rather than falling back to the public endpoint).
@@ -176,7 +184,12 @@ func (m *Manager) applyRelease(ctx context.Context, rel *Release) {
 		return
 	}
 
-	// Verify detached ML-DSA-65 release signature if trusted maintainer keys are configured.
+	// Verify detached ML-DSA-65 release signature whenever trusted keys are set or required.
+	if m.cfg.RequireSignedReleases && len(m.cfg.TrustedReleasePubKeys) == 0 {
+		log.Println("[upgrade] release signature required but no trusted maintainer public keys configured — aborting")
+		_ = os.Remove(tmpPath)
+		return
+	}
 	if len(m.cfg.TrustedReleasePubKeys) > 0 {
 		sigBytes, sigErr := fetchReleaseSignature(ctx, rel.DownloadURL+".sig")
 		if sigErr != nil {
@@ -191,6 +204,10 @@ func (m *Manager) applyRelease(ctx context.Context, rel *Release) {
 		}
 	}
 	log.Printf("[upgrade] verified %s (SHA-3-256 ✓); applying…", rel.Version)
+
+	if m.cfg.PreApplyHook != nil {
+		m.cfg.PreApplyHook()
+	}
 
 	// Apply does not return on success (POSIX exec / Windows exit).
 	if err := applyBinaryFunc(tmpPath); err != nil {

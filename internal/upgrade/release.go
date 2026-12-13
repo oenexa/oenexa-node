@@ -50,8 +50,11 @@ func FetchLatestRelease(ctx context.Context, apiURL string) (*Release, error) {
 	if apiURL == "" {
 		apiURL = DefaultReleaseURL
 	}
+	if err := validateUpgradeURL(apiURL); err != nil {
+		return nil, fmt.Errorf("unsafe release URL: %w", err)
+	}
 
-	client := &http.Client{Timeout: httpTimeout}
+	client := newSecureHTTPClient(httpTimeout)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
@@ -128,6 +131,9 @@ func binaryAssetName() string {
 
 // fetchText GETs a URL and returns the body as a string.
 func fetchText(ctx context.Context, client *http.Client, url string) (string, error) {
+	if err := validateUpgradeURL(url); err != nil {
+		return "", fmt.Errorf("unsafe checksum URL: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err

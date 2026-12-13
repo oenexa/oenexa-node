@@ -11,7 +11,7 @@
 |:---|:---|:---|
 | **Phase 1** | BFT Consensus Safety & Re-Proposal Liveness, WASM `else`/`end` Gas Bypass & Deploy Cost, Merkle Malleability Guard, EIP-1559 `fee.go` Deadlock & Genesis Cap, `StateDB`/`Syncer` Atomicity, Multisig Reentrancy & Owner Dedup, Sovereign Oracle Scaling & Quorum | **Implemented & Tested** |
 | **Phase 2** | `internal/mpt` `VerifyProof` Single-Leaf/Exclusion Fix, Unified LevelDB `WriteSync` Atomicity (`statestore.go`), Mempool Cumulative Balance & Fast Dedup, P2P `TopicValidator`s + IPv6 `/48` Subnet Caps + `Syncer` Rotation, Argon2id Backup Derivation & Keystore AEAD AAD, Go `1.27.5` + `govulncheck` Remediation | **Implemented & Tested** |
-| **Phase 3** | Zero-Knowledge Circuit Integration (`internal/shielded` + `Turnstile`), Decentralized/Verified L2 `Rollup` Gas & Forced Inclusion (`internal/rollup`), Rosetta Exact-Integer Construction & `/construction/parse`, Signed-Only Upgrade Enforcements (`internal/upgrade`) | **Planned** |
+| **Phase 3** | Shielded Witness/Value-Binding Verifier & Asymmetric Disclosure + Turnstile Overflow Guard (`internal/shielded`, `internal/state`), Rollup Fee Settlement/Strict Nonce/Queue Retention + Forced Inclusion/Challenge Window (`internal/rollup`), Rosetta Exact-64-Bit Integer Construction, Zero-Sum Validation & `/construction/parse` (`internal/rosetta`), Signed-Only/HTTPS Upgrades, Timelock Wraparound Fix & Clean Pre-Apply Shutdown (`internal/upgrade`, `internal/node`) | **Implemented & Tested** |
 
 ---
 
@@ -70,3 +70,25 @@
 * **`internal/keystore/{keystore.go, keystore_crypto.go}`:** Bounded keystore JSON reads to `1 MiB` (`maxKeystoreFileBytes`), lowered Argon2id limits to `256 MiB` / `time <= 16` / `threads <= 16`, validated `PublicKeySize` and ciphertext length before running Argon2id, and bound keystore headers using AES-GCM AAD (`aad_version = 2`) while preserving decryption of legacy `aad_version = 0` files.
 * **`internal/crypto/wallet.go`:** Upgraded `GenerateRecoverableWallet` to `"onx2-..."` Argon2id + HKDF-SHA3-256 backup derivation (`deriveBackupKeySeedV2`) while keeping `RecoverWalletFromBackup` backward-compatible with legacy V1 backups.
 * **Toolchain & Static Analysis:** Fixed two `ineffassign` warnings in `internal/consensus/engine_commit.go`, upgraded root/`oenexa-identity` `go.mod` & `Dockerfile` builder to Go `1.27.5` (`golang:1.27.5-alpine3.24`), and bumped `pion/dtls/v3` (`v3.1.16`) and `golang.org/x/net` (`v0.65.0`) to clear all `govulncheck` CVEs.
+
+---
+
+## 4. Phase 3 Detailed Implementation Notes
+
+### 4.1 Shielded Proof Bundles, Asymmetric Disclosure & Turnstile Guards (`internal/shielded/`, `internal/state/`)
+* **`internal/shielded/{proof.go, turnstile.go, note.go, tree.go, viewingkey.go}` & `internal/state/shielded_verifier.go`:**
+  * Added structured `ONXZK1` binary witness codecs (`EncodeShieldData`/`DecodeShieldData`, `EncodeUnshieldData`/`DecodeUnshieldData`, `EncodeTransferData`/`DecodeTransferData`) and `state.NewStrictShieldedVerifier(zkHook)` verifying note commitment bindings, `VerifyWitness` inclusion against `CommitmentTreeRoot()`, unique non-zero nullifiers, amount conservation (`witness.Value == tx.Amount`), and optional external SNARK/STARK `ZKCircuitVerifier` hooks (preserving `nil` default fail-closed mode).
+  * Added ML-DSA-65 signed `AsymmetricPaymentProof` (`CreateAsymmetricPaymentProof` / `VerifyAsymmetricPaymentProof`) bound to opened `(Rho, Rcm, RecipientPK, Value)` so viewing-key holders cannot fabricate disclosure proofs; updated `VerifyPaymentProof` to use `subtle.ConstantTimeCompare` and non-zero checks.
+  * Guarded `Turnstile.Shield`, `Turnstile.Unshield`, and `Turnstile.VerifyInvariant` with `bits.Add64` overflow checks, handled `aes.NewCipher`/`cipher.NewGCM` errors explicitly in `note.go`, zeroed shared secrets, and fixed `uint64` index bounds checks in `tree.go`.
+
+### 4.2 Rollup Gas Settlement, Strict Nonces, Overflow Queue & L1 Bridge (`internal/rollup/`)
+* **`internal/rollup/sequencer.go`:** Enforced strict sequential L2 nonces (`tx.Nonce == sender.Nonce`, ordering consecutive ready nonces cleanly across out-of-order arrivals), implemented checked `bits.Mul64(tx.GasLimit, tx.GasPrice)` gas deduction and optional `SetFeeCollector` payout, isolated batch execution inside a disposable `l2State.Snapshot()` committed only after batch signing succeeds, and preserved unexecuted future-nonce and `MaxBatchTxs` overflow transactions cleanly in `s.mempool`.
+* **`internal/rollup/{l1_bridge.go, forced_inclusion.go}`:** Added permissionless `ForceTransaction` censorship protection (`SetForcedInclusionWindow`, rejecting non-compliant sequencer batches past deadline), duplicate `batch.Hash()` replay rejection, and configurable dispute/finality windows (`SetChallengeWindow`, `AdvanceL1Block`, `ChallengeBatch`, `FinalizedRoot`).
+
+### 4.3 Rosetta Precision, Bilateral Zero-Sum & `/construction/parse` (`internal/rosetta/`)
+* **`internal/rosetta/{handler.go, construction_api.go, construction_parse.go}`:** Replaced `float64` JSON decoding in `readBody` and `/construction/payloads` with `json.Decoder.UseNumber()` and exact 64-bit integer parsers (`parseMetadataUint64`, `parseMetadataInt64`), preserving values `> 2^53` (including high nonces and nanosecond timestamps).
+* Implemented `validateTransferOperations` using exact `math/big.Int` sum checks (`sum == 0`, strict `ONXC` 9-decimal currency checks, sender/pubkey address consistency) across `/construction/preprocess` and `/construction/payloads`, checked `bits.Mul64` in `/construction/metadata`, and registered `POST /construction/parse` (validating unsigned/signed transactions and emitting zero-sum bilateral operations + signers).
+
+### 4.4 Binary Upgrade HTTPS, Timelock Overflow & Pre-Apply Shutdown (`internal/upgrade/`, `internal/node/`)
+* **`internal/upgrade/{release.go, downloader.go, manager.go, scheduler.go}`:** Added `validateUpgradeURL` & `newSecureHTTPClient` enforcing HTTPS for all non-loopback release/download/signature endpoints (and blocking HTTPS-to-HTTP redirects), added `RequireSignedReleases` policy enforcement, fixed `uint64` timelock wraparound in `Scheduler.AddProposal` (`p.TargetHeight < s.currentHeight || p.TargetHeight - s.currentHeight < s.minActivationDelay`), guarded nil proposals, and added `PreApplyHook`.
+* **`internal/node/{node.go, init_network.go}`:** Wired `PreApplyHook: n.closeForUpgrade` and `RequireSignedReleases: n.cfg.Upgrade.AutoApply` so RPC, P2P, WASM VM, and LevelDB databases close without `WaitGroup` self-deadlock immediately before binary replacement/re-exec.

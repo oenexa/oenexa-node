@@ -20,8 +20,16 @@ type STARKVerifier func(batch *Batch) error
 type L1Bridge struct {
 	mu              sync.RWMutex
 	currentL2Root   [crypto.HashSize]byte
+	finalizedRoot   [crypto.HashSize]byte
 	batchHistory    map[uint64]*Batch
+	acceptedAtL1    map[uint64]uint64
+	seenBatchHashes map[[crypto.HashSize]byte]bool
 	lastBatchID     uint64
+	finalizedID     uint64
+	l1Block         uint64
+	challengeWindow uint64
+	forcedWindow    uint64
+	forcedQueue     []forcedTxEntry
 	sequencerPubKey []byte
 	starkVerifier   STARKVerifier
 	production      bool
@@ -31,9 +39,12 @@ type L1Bridge struct {
 // batch linkage, non-empty transitions, and cryptographic commitment verification.
 func NewL1Bridge(genesisRoot [crypto.HashSize]byte) *L1Bridge {
 	return &L1Bridge{
-		currentL2Root: genesisRoot,
-		batchHistory:  make(map[uint64]*Batch),
-		lastBatchID:   0,
+		currentL2Root:   genesisRoot,
+		finalizedRoot:   genesisRoot,
+		batchHistory:    make(map[uint64]*Batch),
+		acceptedAtL1:    make(map[uint64]uint64),
+		seenBatchHashes: make(map[[crypto.HashSize]byte]bool),
+		forcedWindow:    defaultForcedInclusionWindow,
 	}
 }
 
@@ -46,8 +57,11 @@ func NewProductionL1Bridge(genesisRoot [crypto.HashSize]byte, sequencerPubKey []
 	}
 	return &L1Bridge{
 		currentL2Root:   genesisRoot,
+		finalizedRoot:   genesisRoot,
 		batchHistory:    make(map[uint64]*Batch),
-		lastBatchID:     0,
+		acceptedAtL1:    make(map[uint64]uint64),
+		seenBatchHashes: make(map[[crypto.HashSize]byte]bool),
+		forcedWindow:    defaultForcedInclusionWindow,
 		sequencerPubKey: pkCopy,
 		starkVerifier:   verifier,
 		production:      true,
@@ -102,6 +116,15 @@ func (b *L1Bridge) SubmitBatch(batch *Batch) error {
 		seen[h] = true
 	}
 
+	if err := b.enforceForcedInclusionLocked(seen); err != nil {
+		return err
+	}
+
+	bHash := batch.Hash()
+	if b.seenBatchHashes[bHash] {
+		return errors.New("duplicate batch submission")
+	}
+
 	// Verify proof: production mode strictly requires an external audited STARKVerifier.
 	if b.production {
 		if b.starkVerifier == nil {
@@ -124,9 +147,16 @@ func (b *L1Bridge) SubmitBatch(batch *Batch) error {
 		}
 	}
 
+	b.consumeForcedLocked(seen)
+	b.seenBatchHashes[bHash] = true
 	b.currentL2Root = batch.PostRoot
 	b.batchHistory[batch.BatchID] = batch
+	b.acceptedAtL1[batch.BatchID] = b.l1Block
 	b.lastBatchID = batch.BatchID
+	if b.challengeWindow == 0 {
+		b.finalizedRoot = batch.PostRoot
+		b.finalizedID = batch.BatchID
+	}
 	return nil
 }
 

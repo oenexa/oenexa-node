@@ -165,10 +165,20 @@ func (n *Note) Encrypt(recipientPubKEMBytes []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("shielded: unmarshal KEM public key: %w", err)
 	}
-	ct, ss, _ := kemScheme.Encapsulate(pubKEM)
+	ct, ss, err := kemScheme.Encapsulate(pubKEM)
+	if err != nil {
+		return nil, fmt.Errorf("shielded: KEM encapsulate: %w", err)
+	}
+	defer clear(ss)
 
-	block, _ := aes.NewCipher(ss[:32])
-	gcm, _ := cipher.NewGCM(block)
+	block, err := aes.NewCipher(ss[:32])
+	if err != nil {
+		return nil, fmt.Errorf("shielded: AES cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("shielded: GCM mode: %w", err)
+	}
 
 	nonce := make([]byte, gcm.NonceSize())
 	if _, err := io.ReadFull(randReader, nonce); err != nil {
@@ -190,13 +200,15 @@ func (n *Note) Encrypt(recipientPubKEMBytes []byte) ([]byte, error) {
 
 // Decrypt decrypts an encrypted note using the recipient's ML-KEM-768 private key.
 func Decrypt(encData []byte, recipientPrivKEMBytes []byte) (*Note, error) {
-	if len(encData) < 4 {
+	const maxKEMCiphertextBytes uint32 = 4096
+	if len(encData) < 16 {
 		return nil, errors.New("shielded: encrypted data too short")
 	}
-	ctLen := int(binary.BigEndian.Uint32(encData[:4]))
-	if len(encData) < 4+ctLen+12 {
+	ctLenU32 := binary.BigEndian.Uint32(encData[:4])
+	if ctLenU32 == 0 || ctLenU32 > maxKEMCiphertextBytes || int(ctLenU32) > len(encData)-16 {
 		return nil, errors.New("shielded: corrupted encrypted payload")
 	}
+	ctLen := int(ctLenU32)
 
 	ct := encData[4 : 4+ctLen]
 	rest := encData[4+ctLen:]
@@ -211,9 +223,16 @@ func Decrypt(encData []byte, recipientPrivKEMBytes []byte) (*Note, error) {
 	if err != nil {
 		return nil, fmt.Errorf("shielded: KEM decapsulate: %w", err)
 	}
+	defer clear(ss)
 
-	block, _ := aes.NewCipher(ss[:32])
-	gcm, _ := cipher.NewGCM(block)
+	block, err := aes.NewCipher(ss[:32])
+	if err != nil {
+		return nil, fmt.Errorf("shielded: AES cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("shielded: GCM mode: %w", err)
+	}
 
 	plaintext, err := gcm.Open(nil, nonce, ciphertext, nil)
 	if err != nil {

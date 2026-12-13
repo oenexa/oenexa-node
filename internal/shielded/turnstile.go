@@ -3,6 +3,7 @@ package shielded
 import (
 	"errors"
 	"fmt"
+	"math/bits"
 	"sync"
 )
 
@@ -33,8 +34,12 @@ func (t *Turnstile) Shield(amount uint64) error {
 	if t.transparentSupply < amount {
 		return fmt.Errorf("shielded: insufficient transparent supply to shield: have %d, want %d", t.transparentSupply, amount)
 	}
+	newShielded, carry := bits.Add64(t.shieldedSupply, amount, 0)
+	if carry != 0 {
+		return errors.New("shielded: turnstile shielded supply overflow")
+	}
 	t.transparentSupply -= amount
-	t.shieldedSupply += amount
+	t.shieldedSupply = newShielded
 	return nil
 }
 
@@ -49,8 +54,12 @@ func (t *Turnstile) Unshield(amount uint64) error {
 	if t.shieldedSupply < amount {
 		return fmt.Errorf("shielded: insufficient shielded supply to unshield: have %d, want %d", t.shieldedSupply, amount)
 	}
+	newTransparent, carry := bits.Add64(t.transparentSupply, amount, 0)
+	if carry != 0 {
+		return errors.New("shielded: turnstile transparent supply overflow")
+	}
 	t.shieldedSupply -= amount
-	t.transparentSupply += amount
+	t.transparentSupply = newTransparent
 	return nil
 }
 
@@ -66,10 +75,10 @@ func (t *Turnstile) VerifyInvariant(expectedTotal uint64) error {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
-	sum := t.transparentSupply + t.shieldedSupply
-	if sum != expectedTotal {
-		return fmt.Errorf("shielded: turnstile invariant violation! sum=%d (transparent=%d, shielded=%d), expected=%d",
-			sum, t.transparentSupply, t.shieldedSupply, expectedTotal)
+	sum, carry := bits.Add64(t.transparentSupply, t.shieldedSupply, 0)
+	if carry != 0 || sum != expectedTotal {
+		return fmt.Errorf("shielded: turnstile invariant violation! sum=%d (carry=%d, transparent=%d, shielded=%d), expected=%d",
+			sum, carry, t.transparentSupply, t.shieldedSupply, expectedTotal)
 	}
 	return nil
 }

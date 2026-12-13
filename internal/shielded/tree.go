@@ -124,7 +124,7 @@ func (t *NoteCommitmentTree) Witness(index uint32) ([][32]byte, error) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
-	if int(index) >= len(t.leaves) {
+	if uint64(index) >= uint64(len(t.leaves)) {
 		return nil, fmt.Errorf("shielded: index %d out of bounds (%d leaves)", index, len(t.leaves))
 	}
 

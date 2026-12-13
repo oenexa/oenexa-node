@@ -43,7 +43,7 @@ func TestRollupEndToEnd(t *testing.T) {
 	tx := &core.Transaction{
 		Version:   1,
 		Type:      core.TxTransfer,
-		Nonce:     1,
+		Nonce:     0,
 		From:      addr1,
 		To:        addr2,
 		Amount:    100,

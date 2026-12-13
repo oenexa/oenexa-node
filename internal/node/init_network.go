@@ -101,6 +101,8 @@ func (n *Node) initUpgrade(validators []*consensus.Validator) error {
 		CheckInterval:         n.cfg.Upgrade.CheckInterval.Duration,
 		AutoApply:             n.cfg.Upgrade.AutoApply,
 		TrustedReleasePubKeys: trustedRelKeys,
+		RequireSignedReleases: n.cfg.Upgrade.AutoApply,
+		PreApplyHook:          n.closeForUpgrade,
 		Disabled:              n.cfg.Upgrade.Disabled,
 	}, scheduler)
 	return nil

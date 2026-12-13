@@ -1,6 +1,7 @@
 package rosetta
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"math"
@@ -143,6 +144,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/construction/preprocess", h.handleConstructionPreprocess)
 	mux.HandleFunc("/construction/metadata", h.handleConstructionMetadata)
 	mux.HandleFunc("/construction/payloads", h.handleConstructionPayloads)
+	mux.HandleFunc("/construction/parse", h.handleConstructionParse)
 	mux.HandleFunc("/construction/combine", h.handleConstructionCombine)
 	mux.HandleFunc("/construction/hash", h.handleConstructionHash)
 	mux.HandleFunc("/construction/submit", h.handleConstructionSubmit)
@@ -167,7 +169,9 @@ func readBody(r *http.Request, target interface{}) error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(body, target)
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	return dec.Decode(target)
 }
 
 func (h *Handler) checkNetwork(net NetworkIdentifier) bool {

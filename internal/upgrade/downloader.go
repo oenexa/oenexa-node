@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +18,43 @@ import (
 
 	"github.com/oenexa/oenexa/internal/crypto"
 )
+
+func validateUpgradeURL(rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return fmt.Errorf("invalid URL: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme == "https" {
+		if u.Hostname() == "" {
+			return errors.New("missing hostname in HTTPS URL")
+		}
+		return nil
+	}
+	if scheme == "http" {
+		host := strings.ToLower(u.Hostname())
+		if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+			return nil
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return nil
+		}
+		return fmt.Errorf("plaintext http disallowed for non-loopback host %q (use https)", host)
+	}
+	return fmt.Errorf("unsupported URL scheme %q (require https)", u.Scheme)
+}
+
+func newSecureHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("stopped after 5 redirects")
+			}
+			return validateUpgradeURL(req.URL.String())
+		},
+	}
+}
 
 const (
 	defaultDownloadTimeout = 10 * time.Minute
@@ -53,6 +92,9 @@ func Download(ctx context.Context, rel *Release) (string, error) {
 	if rel == nil || strings.TrimSpace(rel.DownloadURL) == "" {
 		return "", errors.New("missing release download URL")
 	}
+	if err := validateUpgradeURL(rel.DownloadURL); err != nil {
+		return "", fmt.Errorf("unsafe download URL: %w", err)
+	}
 	expectedChecksum := normalizeChecksum(rel.Checksum)
 	if expectedChecksum == "" {
 		return "", ErrMissingChecksum
@@ -85,7 +127,7 @@ func Download(ctx context.Context, rel *Release) (string, error) {
 	}()
 
 	// Stream the binary with an upper bound on both duration and payload size.
-	client := &http.Client{Timeout: defaultDownloadTimeout}
+	client := newSecureHTTPClient(defaultDownloadTimeout)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rel.DownloadURL, nil)
 	if err != nil {
 		return "", fmt.Errorf("build download request: %w", err)
@@ -167,7 +209,10 @@ func VerifyReleaseSignature(path string, sigBytes []byte, trustedPubKeys [][]byt
 
 // fetchReleaseSignature downloads a detached ML-DSA-65 signature from sigURL.
 func fetchReleaseSignature(ctx context.Context, sigURL string) ([]byte, error) {
-	client := &http.Client{Timeout: 30 * time.Second}
+	if err := validateUpgradeURL(sigURL); err != nil {
+		return nil, fmt.Errorf("unsafe signature URL: %w", err)
+	}
+	client := newSecureHTTPClient(30 * time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sigURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build signature request: %w", err)

@@ -24,6 +24,7 @@ type Sequencer struct {
 	lastRoot      [crypto.HashSize]byte
 	batchInterval time.Duration
 	sequencerPriv []byte
+	feeCollector  [crypto.AddressSize]byte
 
 	// Proof/commitment generator (defaults to ComputeDevBatchProof until audited STARK prover is wired).
 	proofGenerator func(pre, post [crypto.HashSize]byte, txs []*core.Transaction) []byte
@@ -48,6 +49,20 @@ func NewSequencerWithKey(privKey []byte) (*Sequencer, error) {
 	s := NewSequencer()
 	s.sequencerPriv = append([]byte(nil), privKey...)
 	return s, nil
+}
+
+// SetFeeCollector configures the L2 address receiving gas fees paid by batch txs.
+func (s *Sequencer) SetFeeCollector(addr [crypto.AddressSize]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.feeCollector = addr
+}
+
+// PendingLen returns the number of transactions currently queued in the L2 mempool.
+func (s *Sequencer) PendingLen() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.mempool)
 }
 
 // SetLastRoot sets the initial L2 root (e.g. Genesis).
@@ -104,63 +119,111 @@ func (s *Sequencer) BuildBatch() (*Batch, error) {
 	}
 
 	preRoot := s.lastRoot
+	snap := s.l2State.Snapshot()
 
 	txs := make([]*core.Transaction, len(s.mempool))
 	copy(txs, s.mempool)
 	s.mempool = s.mempool[:0]
-	for _, tx := range txs {
-		if tx != nil {
-			delete(s.seenHashes, tx.Hash)
+
+	executed := make([]*core.Transaction, 0, len(txs))
+	done := make([]bool, len(txs))
+	drop := make([]bool, len(txs))
+
+	// Execute sequential nonces cleanly across out-of-order queue arrivals up to MaxBatchTxs.
+	for len(executed) < MaxBatchTxs {
+		progressed := false
+		for i, tx := range txs {
+			if done[i] || drop[i] || len(executed) >= MaxBatchTxs {
+				continue
+			}
+			if tx == nil || tx.Type != core.TxTransfer {
+				drop[i] = true
+				continue
+			}
+			sender := snap.GetAccount(tx.From)
+			if tx.Nonce < sender.Nonce {
+				drop[i] = true // stale nonce
+				continue
+			}
+			if tx.Nonce > sender.Nonce {
+				continue // keep queued for later sequential execution
+			}
+
+			hi, gasFee := bits.Mul64(tx.GasLimit, tx.GasPrice)
+			if hi != 0 {
+				drop[i] = true
+				continue
+			}
+			required, carry := bits.Add64(tx.Amount, gasFee, 0)
+			if carry != 0 || sender.Balance < required {
+				drop[i] = true
+				continue
+			}
+
+			if tx.From != tx.To {
+				receiver := snap.GetAccount(tx.To)
+				newRecvBal, c2 := bits.Add64(receiver.Balance, tx.Amount, 0)
+				if c2 != 0 {
+					drop[i] = true
+					continue
+				}
+				receiver.Balance = newRecvBal
+				snap.SetAccount(tx.To, receiver)
+				sender.Balance -= required
+			} else {
+				sender.Balance -= gasFee
+			}
+
+			sender.Nonce = tx.Nonce + 1
+			snap.SetAccount(tx.From, sender)
+
+			if gasFee > 0 && s.feeCollector != ([crypto.AddressSize]byte{}) {
+				if s.feeCollector == tx.From {
+					if nb, c3 := bits.Add64(sender.Balance, gasFee, 0); c3 == 0 {
+						sender.Balance = nb
+						snap.SetAccount(tx.From, sender)
+					}
+				} else {
+					coll := snap.GetAccount(s.feeCollector)
+					if nb, c3 := bits.Add64(coll.Balance, gasFee, 0); c3 == 0 {
+						coll.Balance = nb
+						snap.SetAccount(s.feeCollector, coll)
+					}
+				}
+			}
+
+			done[i] = true
+			drop[i] = true
+			executed = append(executed, tx)
+			progressed = true
+		}
+		if !progressed {
+			break
 		}
 	}
 
-	executed := make([]*core.Transaction, 0, len(txs))
-	for _, tx := range txs {
-		if len(executed) >= MaxBatchTxs {
-			break
-		}
-		if tx == nil || tx.Type != core.TxTransfer {
+	// Preserve unexecuted future nonces and MaxBatchTxs overflow transactions in FIFO order.
+	for i, tx := range txs {
+		if tx == nil {
 			continue
 		}
-		sender := s.l2State.GetAccount(tx.From)
-		if tx.Nonce < sender.Nonce {
-			continue
-		}
-		required, carry := bits.Add64(tx.Amount, tx.GasLimit, 0)
-		if carry != 0 || sender.Balance < required {
-			continue
-		}
-
-		if tx.From != tx.To {
-			receiver := s.l2State.GetAccount(tx.To)
-			newRecvBal, c2 := bits.Add64(receiver.Balance, tx.Amount, 0)
-			if c2 != 0 {
-				continue
-			}
-			sender.Balance -= tx.Amount
-			sender.Nonce = tx.Nonce + 1
-			receiver.Balance = newRecvBal
-			s.l2State.SetAccount(tx.From, sender)
-			s.l2State.SetAccount(tx.To, receiver)
+		if done[i] || drop[i] {
+			delete(s.seenHashes, tx.Hash)
 		} else {
-			sender.Nonce = tx.Nonce + 1
-			s.l2State.SetAccount(tx.From, sender)
+			s.mempool = append(s.mempool, tx)
 		}
-		executed = append(executed, tx)
 	}
 
 	if len(executed) == 0 {
 		return nil, errors.New("no executable transactions in batch")
 	}
 
-	postRoot := s.l2State.CommitRoot()
-	s.lastBatchID++
-	s.lastRoot = postRoot
-
+	postRoot := snap.CommitRoot()
+	nextBatchID := s.lastBatchID + 1
 	proof := s.proofGenerator(preRoot, postRoot, executed)
 
 	batch := &Batch{
-		BatchID:      s.lastBatchID,
+		BatchID:      nextBatchID,
 		PreRoot:      preRoot,
 		PostRoot:     postRoot,
 		Transactions: executed,
@@ -169,10 +232,15 @@ func (s *Sequencer) BuildBatch() (*Batch, error) {
 	if len(s.sequencerPriv) == crypto.PrivateKeySize {
 		sig, err := crypto.Sign(s.sequencerPriv, batch.SigningPayload())
 		if err != nil {
+			// Restore executed transactions on fatal signing error before mutating l2State.
 			return nil, fmt.Errorf("sign rollup batch: %w", err)
 		}
 		batch.Signature = sig
 	}
+
+	s.l2State.Apply(snap)
+	s.lastBatchID = nextBatchID
+	s.lastRoot = postRoot
 
 	return batch, nil
 }

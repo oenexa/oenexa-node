@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"strings"
 	"sync"
 
@@ -155,6 +156,9 @@ func (s *Scheduler) Veto(versionKey string, reason string) error {
 // AddProposal records a signed upgrade proposal.
 // Returns true if this proposal now has quorum (> 2/3 of validators).
 func (s *Scheduler) AddProposal(p *Proposal) (bool, error) {
+	if p == nil {
+		return false, errors.New("nil upgrade proposal")
+	}
 	ok, err := p.Verify()
 	if err != nil || !ok {
 		return false, err
@@ -200,9 +204,13 @@ func (s *Scheduler) AddProposal(p *Proposal) (bool, error) {
 	shouldSchedule := s.scheduled == nil ||
 		(s.scheduled.TargetVersion.String() == version && p.TargetHeight < s.scheduled.TargetHeight)
 	if shouldSchedule {
-		if s.minActivationDelay > 0 && p.TargetHeight < s.currentHeight+s.minActivationDelay {
+		if s.minActivationDelay > 0 && (p.TargetHeight < s.currentHeight || p.TargetHeight-s.currentHeight < s.minActivationDelay) {
+			minHeight := uint64(math.MaxUint64)
+			if s.currentHeight <= math.MaxUint64-s.minActivationDelay {
+				minHeight = s.currentHeight + s.minActivationDelay
+			}
 			return false, fmt.Errorf("%w: target %d < required %d (current %d + delay %d)",
-				ErrTimelockViolation, p.TargetHeight, s.currentHeight+s.minActivationDelay, s.currentHeight, s.minActivationDelay)
+				ErrTimelockViolation, p.TargetHeight, minHeight, s.currentHeight, s.minActivationDelay)
 		}
 		s.scheduled = p
 		s.quorumHeights[key] = s.currentHeight
