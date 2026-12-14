@@ -26,6 +26,8 @@
 | `GET /livez` | None | `200 OK` (`alive`) | Kubernetes `livenessProbe` endpoint |
 | `GET /readyz` | None | `200 OK` (`ready`) | Returns `503 Service Unavailable` until chain + LevelDB stores are ready |
 | `GET /api/status` | Bearer (if set) | JSON telemetry object | Returns chain height, base fee, peers, mempool size, and node metrics |
+| `GET /api/events` | Bearer (if set) | `text/event-stream` | Server-Sent Events stream emitting initial tip and real-time committed `block` payloads |
+| `GET /ws` | Bearer + CORS origin | `101 Switching Protocols` | WebSocket (`newHead` frames & `eth_subscribe` / `onxc_subscribe` `["newHeads"]`) |
 
 ---
 

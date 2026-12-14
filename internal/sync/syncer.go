@@ -42,6 +42,7 @@ type Syncer struct {
 	peerCursor     int
 	chainID        uint64
 	fastSyncMinGap uint64
+	onBlockApplied func(*core.Block)
 }
 
 // New creates a Syncer. execVM may be nil if smart-contract replay is not needed.
@@ -90,6 +91,13 @@ func (s *Syncer) SetStateStore(ss *storage.StateStore) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stateStore = ss
+}
+
+// SetOnBlockApplied registers an optional callback invoked after a synced block is committed.
+func (s *Syncer) SetOnBlockApplied(fn func(*core.Block)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onBlockApplied = fn
 }
 
 // SetFastSyncMinGap sets the block height lag at genesis required to attempt snapshot fast sync.

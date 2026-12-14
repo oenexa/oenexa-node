@@ -248,6 +248,16 @@ Completed phases are locked at the verified commits above and do not require man
 
 ---
 
-## 15. Remaining Pre-Mainnet & Governance Gate (Outside Automated Implementation)
+## 15. Phase 7.7 Detailed Implementation Notes — Real-Time WebSocket & SSE Block Streaming (`internal/rpc`, `internal/sync`, `internal/node`)
+
+- **Bounded Non-Blocking Event Broker & Dual Stream Endpoints (`internal/rpc/stream.go`, `internal/rpc/server.go`):**
+  - Added bounded subscriber management (`maxStreamSubscribers = 128`, non-blocking `32`-slot channels) so slow/stalled clients drop frames safely without blocking consensus commits.
+  - Added `GET /api/events` (`text/event-stream` SSE with `http.NewResponseController` deadline clearing and `15s` keepalive heartbeats) and `GET /ws` (RFC 6455 WebSocket via `gorilla/websocket` supporting both native `newHead` frames and `eth_subscribe` / `onxc_subscribe` `["newHeads"]`), enforcing Bearer auth and origin allowlist validation (`checkWSOrigin`) against CSWSH.
+  - Wired `Server.PublishBlock` from both `Node.blockLoop` (`internal/node/node.go`) and `Syncer.ApplyBlocks` (`internal/sync/{syncer.go, sync_apply.go}`, `internal/node/init_network.go`), and documented `/api/events` and `/ws` in `api/v1/openapi.json` and `docs/API.md`.
+- **Verification:** Covered by `TestRPC_SSEStreamReceivesInitialAndPublishedBlocks`, `TestRPC_WebSocketNewHeadsAndETHSubscribeFlow`, and `TestRPC_StreamSecurityOriginAndBearerAuth` (`internal/rpc/stream_test.go`).
+
+---
+
+## 16. Remaining Pre-Mainnet & Governance Gate (Outside Automated Implementation)
 
 1. **Independent Third-Party Circuit Audit & MPC Trusted Setup Ceremony:** Before setting `[zk] enabled = true` on public mainnet or activating ZK-validity L2 batches in production, independent cryptographers must audit all `internal/zk` R1CS circuits (`ShieldCircuit`, `UnshieldCircuit`, `ShieldedTransferCircuit`, `RollupTxStepCircuit`) and execute a verifiable multi-party trusted setup ceremony to distribute pinned `verifying_key_sha3` artifacts (`shield.vk`, `unshield.vk`, `transfer.vk`, `rollup_tx.vk`). Note: Groth16 BN254 relies on pairing assumptions (pre-quantum, whereas L1 `ML-DSA-65`/`ML-KEM-768`/`SHA-3-256` remain NIST Category-3 post-quantum); any future migration to post-quantum transparent SNARK/STARK proving systems or mainnet activation requires formal governance sign-off and legal/compliance review per [`docs/RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md).

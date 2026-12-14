@@ -329,4 +329,9 @@ func (n *Node) initRPC(chainID uint64) {
 		corsOrigins = []string{"http://localhost:3000", "http://127.0.0.1:3000"}
 	}
 	n.rpcServer.SetCORSAllowedOrigins(corsOrigins)
+	if n.syncer != nil {
+		n.syncer.SetOnBlockApplied(func(blk *core.Block) {
+			n.rpcServer.PublishBlock(blk)
+		})
+	}
 }

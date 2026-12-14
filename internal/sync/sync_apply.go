@@ -24,6 +24,7 @@ func (s *Syncer) ApplyBlocks(blocks []*core.Block) {
 	dm := s.delegationMgr
 	pool := s.pool
 	stateStore := s.stateStore
+	onBlockApplied := s.onBlockApplied
 	s.mu.Unlock()
 
 	for _, blk := range blocks {
@@ -256,6 +257,9 @@ func (s *Syncer) ApplyBlocks(blocks []*core.Block) {
 		}
 		if s.engine != nil {
 			s.engine.InjectBlock(blk)
+		}
+		if onBlockApplied != nil {
+			onBlockApplied(blk)
 		}
 		log.Printf("[sync] applied block h=%d hash=%s txs=%d burned=%d reward=%d",
 			blk.Header.Height, crypto.ToHex(blk.Hash)[:12]+"…", len(blk.Txs), burnedFees, reward)

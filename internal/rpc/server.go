@@ -40,6 +40,9 @@ type Server struct {
 	tlsKeyFile   string
 	readyFn      func() bool
 	networkName  string
+	streamMu     sync.RWMutex
+	streamSeq    uint64
+	streamSubs   map[uint64]chan *BlockInfo
 }
 
 // NewServer creates a JSON-RPC HTTP server that listens on addr.
@@ -60,6 +63,7 @@ func NewServer(addr string, api *API, readTimeout, writeTimeout time.Duration) *
 		rateBurst:   250,
 		buckets:     make(map[string]*ipBucket),
 		networkName: "mainnet",
+		streamSubs:  make(map[uint64]chan *BlockInfo),
 	}
 	mux.HandleFunc("/", s.handleRPC)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -82,6 +86,8 @@ func NewServer(addr string, api *API, readTimeout, writeTimeout time.Duration) *
 		_, _ = w.Write([]byte("ready"))
 	})
 	mux.HandleFunc("/api/status", s.handleStatus)
+	mux.HandleFunc("/api/events", s.handleEventsSSE)
+	mux.HandleFunc("/ws", s.handleWebSocket)
 
 	// Mount Coinbase Rosetta v1.4.14 Data & Construction API endpoints
 	if api != nil {

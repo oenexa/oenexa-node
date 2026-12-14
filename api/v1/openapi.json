@@ -152,6 +152,22 @@
         "responses": { "200": { "description": "Node telemetry JSON payload" } }
       }
     },
+    "/api/events": {
+      "get": {
+        "summary": "Server-Sent Events real-time committed block stream",
+        "operationId": "apiEventsSSE",
+        "security": [{}, { "bearerAuth": [] }],
+        "responses": { "200": { "description": "text/event-stream emitting block events" } }
+      }
+    },
+    "/ws": {
+      "get": {
+        "summary": "WebSocket RFC 6455 real-time block and eth_subscribe(newHeads) stream",
+        "operationId": "websocketNewHeads",
+        "security": [{}, { "bearerAuth": [] }],
+        "responses": { "101": { "description": "Switching Protocols to WebSocket" } }
+      }
+    },
     "/network/list": { "post": { "summary": "Rosetta Data API: /network/list", "responses": { "200": { "description": "OK" } } } },
     "/network/status": { "post": { "summary": "Rosetta Data API: /network/status", "responses": { "200": { "description": "OK" } } } },
     "/network/options": { "post": { "summary": "Rosetta Data API: /network/options", "responses": { "200": { "description": "OK" } } } },

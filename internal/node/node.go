@@ -256,6 +256,9 @@ func (n *Node) blockLoop(ctx context.Context) {
 				metrics.PeerCount.Set(float64(n.p2pNode.PeerCount()))
 			}
 			metrics.MempoolSize.Set(float64(n.pool.Len()))
+			if n.rpcServer != nil {
+				n.rpcServer.PublishBlock(blk)
+			}
 
 			if h > 0 && h%100 == 0 && strings.EqualFold(n.cfg.Storage.PruningMode, "pruned") && n.blockStore != nil {
 				if pruned, pErr := n.blockStore.PruneOldBlocks(n.cfg.Storage.RetainBlocks); pErr != nil {
