@@ -98,6 +98,8 @@ func (a *API) Dispatch(req *Request) *Response {
 	// ── Shielded / Turnstile (Dual-Pool) ───────────────────────────
 	case "onxc_getShieldedBalance":
 		return a.getShieldedBalance(req)
+	case "onxc_getShieldedWitness":
+		return a.getShieldedWitness(req)
 	case "onxc_getTurnstileStatus":
 		return a.getTurnstileStatus(req)
 	// ── Tokenomics & Supply (Exchange Integration) ────────────────────────

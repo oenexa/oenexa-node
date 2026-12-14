@@ -45,6 +45,7 @@ const (
 const (
 	maxGroth16ProofBytes = 16 * 1024
 	maxVerifyingKeyBytes = 4 * 1024 * 1024
+	maxProvingKeyBytes   = 64 * 1024 * 1024
 )
 
 var bn254ScalarField = ecc.BN254.ScalarField()
@@ -228,7 +229,35 @@ func UnmarshalVerifyingKey(data []byte) (groth16.VerifyingKey, error) {
 	return vk, nil
 }
 
+// MarshalProvingKey serializes a BN254 Groth16 ProvingKey safely.
+func MarshalProvingKey(pk groth16.ProvingKey) ([]byte, error) {
+	if pk == nil {
+		return nil, errors.New("zk: nil proving key")
+	}
+	var buf bytes.Buffer
+	if _, err := pk.WriteTo(&buf); err != nil {
+		return nil, fmt.Errorf("zk: encode proving key: %w", err)
+	}
+	return buf.Bytes(), nil
+}
+
+// UnmarshalProvingKey deserializes and validates a BN254 Groth16 ProvingKey.
+func UnmarshalProvingKey(data []byte) (groth16.ProvingKey, error) {
+	if len(data) == 0 || len(data) > maxProvingKeyBytes {
+		return nil, errors.New("zk: invalid proving key length")
+	}
+	pk := groth16.NewProvingKey(ecc.BN254)
+	if _, err := pk.ReadFrom(bytes.NewReader(data)); err != nil {
+		return nil, fmt.Errorf("zk: decode proving key: %w", err)
+	}
+	return pk, nil
+}
+
 func readBoundedKeyFile(dir, name string) ([]byte, error) {
+	return readBoundedFileWithLimit(dir, name, maxVerifyingKeyBytes)
+}
+
+func readBoundedFileWithLimit(dir, name string, limit int64) ([]byte, error) {
 	cleanDir := filepath.Clean(dir)
 	fullPath := filepath.Join(cleanDir, name)
 	rel, err := filepath.Rel(cleanDir, fullPath)
@@ -239,8 +268,8 @@ func readBoundedKeyFile(dir, name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info.Size() <= 0 || info.Size() > maxVerifyingKeyBytes {
-		return nil, fmt.Errorf("zk: verifying key %s size %d out of bounds", name, info.Size())
+	if info.Size() <= 0 || info.Size() > limit {
+		return nil, fmt.Errorf("zk: key file %s size %d out of bounds", name, info.Size())
 	}
 	data, err := os.ReadFile(fullPath) // #nosec G304 -- validated relative file inside operator-configured key directory
 	if err != nil {

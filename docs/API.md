@@ -59,7 +59,8 @@ Implemented in `internal/rpc/api.go` and `internal/rpc/quantum_telemetry.go`. Bo
 - **`onxc_feeEstimate`**: Returns `low`, `standard`, and `fast` fee suggestions derived from current tip `base_fee`.
 - **`onxc_gasPrice` / `eth_gasPrice`**: Returns current `base_fee` and suggested tip.
 - **`onxc_getCirculatingSupply` / `eth_circulatingSupply`**, **`onxc_getTotalSupply` / `eth_totalSupply`**, **`onxc_getTokenomics`**: Real-time minted, burned, net circulating, and max supply figures.
-- **`onxc_getShieldedBalance`**: Returns total shielded pool reserve (`total_shielded_nano_onxc`).
+- **`onxc_getShieldedBalance`**: Returns total shielded pool reserve (`shielded_balance_nano_onxc`), `tree_leaf_count`, and `tree_root`.
+- **`onxc_getShieldedWitness`**: `[leafIndexOrCommitmentHex]` -> returns `{ "leaf_index", "commitment", "tree_root", "tree_leaf_count", "merkle_path", "verified" }` (`32`-element SHA-3-256 Merkle inclusion proof for building `TxUnshield` / `TxShieldedTransfer` payloads).
 - **`onxc_getTurnstileStatus`**: Reports transparent sum, shielded pool, burned fees, and Turnstile conservation invariant status.
 - **`onxc_getStakingInfo`**, **`onxc_getDelegations`**, **`onxc_getTotalDelegated`**: Query validator delegation registry when attached.
 

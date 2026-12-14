@@ -122,6 +122,16 @@ ONXC_PASSWORD="<strong-passphrase>" ./bin/oenexa-node wallet new --datadir /var/
 # Derive / display ML-KEM-768 shielded receiving public key
 ONXC_PASSWORD="<strong-passphrase>" ./bin/oenexa-node wallet kem-pubkey --datadir /var/lib/oenexa
 
+# Generate NON-PRODUCTION devnet Groth16 proving/verifying keys (not for mainnet)
+./bin/oenexa-node zk setup-dev --out /var/lib/oenexa/zk-keys
+
+# Verify VerifyingKey integrity and print canonical SHA-3-256 fingerprint pin
+./bin/oenexa-node zk verify-keys --dir /var/lib/oenexa/zk-keys
+
+# Execute ZK Groth16 shield and unshield over JSON-RPC (fetches onxc_getShieldedWitness)
+ONXC_PASSWORD="<strong-passphrase>" ./bin/oenexa-node wallet shield --zk-dir /var/lib/oenexa/zk-keys --amount 1000000000
+ONXC_PASSWORD="<strong-passphrase>" ./bin/oenexa-node wallet unshield --zk-dir /var/lib/oenexa/zk-keys --rho 0x<rho> --rcm 0x<rcm> --to 0x<recipient> --amount 1000000000
+
 # Generate an offline recoverable backup wallet with checksum & optional passphrase
 ONXC_PASSWORD="<strong-passphrase>" ./bin/oenexa-cli keygen --backup --keystore wallet.json
 

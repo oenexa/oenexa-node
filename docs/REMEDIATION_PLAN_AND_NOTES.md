@@ -19,7 +19,8 @@
 | **Phase 7.1** | Reproducible Multi-Node Benchmark Suite (`internal/benchmark`, `cmd/onx-bench`, `scripts/run-benchmarks.sh`, `docs/BENCHMARKS.md`, consensus/storage/cluster benchmarks per Policy Sec. 21) | `4aa1323` (locked) | **Implemented & Verified** |
 | **Phase 7.2** | Optional Kademlia DHT Peer Routing (native ONX Network Kademlia XOR k-buckets + `/oenexa/dht/1.0.0` iterative `FIND_NODE` / `routing.PeerRouting`, zero-CVE `govulncheck`) | `2395805` (locked) | **Implemented & Verified** |
 | **Phase 7.3** | Rollup Fraud-Proof `ChallengeBatchWithProof` Verification (`internal/mpt` SMT witnesses + shared `executeL2Transfer` replay + fail-closed legacy `ChallengeBatch`) | `8f9cf3c` (locked) | **Implemented & Verified** |
-| **Phase 7.4** | Library-Backed Groth16 BN254 `ZKCircuitVerifier` & Rollup State Verifier (`internal/zk`, `internal/shielded`, `internal/state`, `internal/rollup`, `internal/node`, `internal/mempool`) | Current Sprint | **Implemented & Tested (Fail-Closed Default Pending Audit/Ceremony)** |
+| **Phase 7.4** | Library-Backed Groth16 BN254 `ZKCircuitVerifier` & Rollup State Verifier (`internal/zk`, `internal/shielded`, `internal/state`, `internal/rollup`, `internal/node`, `internal/mempool`) | `728ba5c` (locked) | **Implemented & Verified (Fail-Closed Default Pending Audit/Ceremony)** |
+| **Phase 7.5** | Shielded Witness RPC (`onxc_getShieldedWitness`), Proving-Key Bundle Persistence & `zk` / `wallet` Groth16 CLI Workflows (`internal/shielded`, `internal/zk`, `internal/rpc`, `cmd/node`) | Current Sprint | **Implemented & Tested** |
 
 ---
 
@@ -223,6 +224,19 @@ Completed phases are locked at the verified commits above and do not require man
 
 ---
 
-## 13. Remaining Pre-Mainnet & Governance Gate (Outside Automated Implementation)
+## 13. Phase 7.5 Detailed Implementation Notes — Shielded Witness RPC & CLI Workflows (`internal/shielded`, `internal/zk`, `internal/rpc`, `cmd/node`)
+
+- **Commitment Lookup & Proving-Key Persistence (`internal/shielded/tree.go`, `internal/zk/{codec.go, shielded_keys.go}`):**
+  - Added `(NoteCommitmentTree).FindCommitment(cm)` for commitment-to-leaf-index lookup, plus subgroup-checked `MarshalProvingKey`/`UnmarshalProvingKey` (`64 MiB` cap), `(ShieldedKeys).SaveBundleDir`, and `LoadShieldedKeys` (enforcing SHA-3-256 VerifyingKey pinning alongside `.pk` loading).
+- **Shielded Merkle Witness RPC (`internal/rpc/{api.go, api_chain.go}`, `api/v1/openapi.json`, `docs/API.md`):**
+  - Added `onxc_getShieldedWitness` accepting either a `uint32` leaf index or a 32-byte commitment hex and returning `{ leaf_index, commitment, tree_root, tree_leaf_count, merkle_path, verified }`, failing closed on unknown commitments or out-of-range indexes.
+- **CLI Ceremony Inspection & Groth16 Wallet Commands (`cmd/node/{main.go, zk_cmd.go, wallet_cmd.go, wallet_zk_helpers.go}`):**
+  - Added `oenexa-node zk verify-keys --dir ... [--sha3 ...]` and `oenexa-node zk setup-dev --out ... [--include-rollup]` (printing non-production development warnings and ready-to-use `[zk]` TOML snippets).
+  - Upgraded `wallet shield` and `wallet unshield` with `--zk-dir`, `--zk-sha3`, `--rho`, `--rcm`, and `--leaf-index` (auto-fetching Merkle paths via `onxc_getShieldedWitness`) plus new `wallet shielded-transfer`, preserving legacy behavior when `--zk-dir` is omitted.
+- **Verification:** Covered by `TestTree_FindCommitment` (`internal/shielded/tree_turnstile_test.go`), `LoadShieldedKeys`/`SaveBundleDir` tests in `internal/zk/zk_test.go`, `TestPhase7_RPCShieldedWitnessAndProofTelemetry` (`internal/rpc/remediation_phase7_test.go`), and `TestPhase7_CLIZKSetupVerifyAndWalletShieldUnshieldFlow` (`cmd/node/remediation_phase7_test.go`).
+
+---
+
+## 14. Remaining Pre-Mainnet & Governance Gate (Outside Automated Implementation)
 
 1. **Independent Third-Party Circuit Audit & MPC Trusted Setup Ceremony:** Before setting `[zk] enabled = true` on public mainnet or activating ZK-validity L2 batches in production, independent cryptographers must audit all `internal/zk` R1CS circuits (`ShieldCircuit`, `UnshieldCircuit`, `ShieldedTransferCircuit`, `RollupTxStepCircuit`) and execute a verifiable multi-party trusted setup ceremony to distribute pinned `verifying_key_sha3` artifacts (`shield.vk`, `unshield.vk`, `transfer.vk`, `rollup_tx.vk`). Note: Groth16 BN254 relies on pairing assumptions (pre-quantum, whereas L1 `ML-DSA-65`/`ML-KEM-768`/`SHA-3-256` remain NIST Category-3 post-quantum); any future migration to post-quantum transparent SNARK/STARK proving systems or mainnet activation requires formal governance sign-off and legal/compliance review per [`docs/RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md).

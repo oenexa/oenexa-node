@@ -53,6 +53,7 @@
               "onxc_getLatestBlocks",
               "onxc_getQuantumSecurityReport",
               "onxc_getShieldedBalance",
+              "onxc_getShieldedWitness",
               "onxc_getStakingInfo",
               "onxc_getTokenomics",
               "onxc_getTotalDelegated",

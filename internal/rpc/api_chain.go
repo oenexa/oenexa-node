@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/oenexa/oenexa/internal/core"
 	"github.com/oenexa/oenexa/internal/crypto"
+	"github.com/oenexa/oenexa/internal/shielded"
 )
 
 func (a *API) chainInfo(req *Request) *Response {
@@ -176,6 +178,71 @@ func (a *API) getShieldedBalance(req *Request) *Response {
 		"shielded_balance_nano_onxc": a.st.GetShieldedBalance(),
 		"tree_leaf_count":            a.st.CommitmentTree().LeafCount(),
 		"tree_root":                  crypto.ToHex(a.st.CommitmentTreeRoot()),
+	})
+}
+
+func (a *API) getShieldedWitness(req *Request) *Response {
+	if a.st == nil || a.st.CommitmentTree() == nil {
+		return errResponse(req.ID, CodeInternalError, "shielded commitment tree unavailable")
+	}
+	var rawParams []json.RawMessage
+	if err := json.Unmarshal(req.Params, &rawParams); err != nil || len(rawParams) == 0 {
+		return errResponse(req.ID, CodeInvalidParams, "params: [leaf_index_or_commitment_hex]")
+	}
+	tree := a.st.CommitmentTree()
+
+	var idx uint32
+	var cm [32]byte
+	var haveCm bool
+
+	var asUint uint64
+	if err := json.Unmarshal(rawParams[0], &asUint); err == nil {
+		if asUint > math.MaxUint32 {
+			return errResponse(req.ID, CodeInvalidParams, "leaf index overflow")
+		}
+		idx = uint32(asUint) // #nosec G115 -- guarded by asUint <= MaxUint32
+	} else {
+		var hexStr string
+		if err := json.Unmarshal(rawParams[0], &hexStr); err != nil {
+			return errResponse(req.ID, CodeInvalidParams, "params[0] must be leaf index uint32 or 32-byte commitment hex")
+		}
+		clean := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(hexStr), "0x"), "0X")
+		rawCm, decErr := hex.DecodeString(clean)
+		if decErr != nil || len(rawCm) != 32 {
+			return errResponse(req.ID, CodeInvalidParams, "commitment must be a 32-byte hex string")
+		}
+		copy(cm[:], rawCm)
+		foundIdx, ok := tree.FindCommitment(cm)
+		if !ok {
+			return errResponse(req.ID, CodeInternalError, "shielded note commitment not found in tree")
+		}
+		idx = foundIdx
+		haveCm = true
+	}
+
+	leaves := tree.Leaves()
+	if int(idx) >= len(leaves) {
+		return errResponse(req.ID, CodeInvalidParams, fmt.Sprintf("leaf index %d out of range (%d leaves)", idx, len(leaves)))
+	}
+	if !haveCm {
+		cm = leaves[idx]
+	}
+	pathSlice, err := tree.Witness(idx)
+	if err != nil {
+		return errResponse(req.ID, CodeInternalError, "build shielded witness: "+err.Error())
+	}
+	root := tree.Root()
+	pathHex := make([]string, len(pathSlice))
+	for i, node := range pathSlice {
+		pathHex[i] = crypto.ToHex(node)
+	}
+	return okResponse(req.ID, map[string]interface{}{
+		"leaf_index":      idx,
+		"commitment":      crypto.ToHex(cm),
+		"tree_root":       crypto.ToHex(root),
+		"tree_leaf_count": uint32(len(leaves)), // #nosec G115 -- bounded by tree size
+		"merkle_path":     pathHex,
+		"verified":        shielded.VerifyWitness(cm, idx, root, pathSlice),
 	})
 }
 

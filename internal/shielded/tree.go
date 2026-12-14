@@ -80,6 +80,18 @@ func (t *NoteCommitmentTree) Leaves() [][32]byte {
 	return out
 }
 
+// FindCommitment looks up the leaf index of cm inside the commitment tree.
+func (t *NoteCommitmentTree) FindCommitment(cm [32]byte) (uint32, bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	for i, leaf := range t.leaves {
+		if leaf == cm && uint64(i) <= uint64(^uint32(0)) {
+			return uint32(i), true // #nosec G115 -- guarded by i >= 0 and <= MaxUint32
+		}
+	}
+	return 0, false
+}
+
 // Clone returns an independent deep copy of the commitment tree.
 func (t *NoteCommitmentTree) Clone() *NoteCommitmentTree {
 	t.mu.RLock()

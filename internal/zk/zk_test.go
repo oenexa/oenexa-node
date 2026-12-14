@@ -76,6 +76,28 @@ func TestZK_ShieldedGroth16LifecycleAndTamperResistance(t *testing.T) {
 	if err := verifier(&badChainShield, tree.Root(), shieldProof); err == nil {
 		t.Fatal("expected wrong ChainID on TxShield to fail Groth16 verification")
 	}
+
+	// Full Proving+Verifying bundle roundtrip preserves proving & digest checks cleanly.
+	if err := keys.SaveBundleDir(dir); err != nil {
+		t.Fatalf("SaveBundleDir: %v", err)
+	}
+	if _, err := LoadShieldedKeys(dir, "1111111111111111111111111111111111111111111111111111111111111111"); err == nil {
+		t.Fatal("expected LoadShieldedKeys digest mismatch to fail closed")
+	}
+	reloadedKeys, err := LoadShieldedKeys(dir, digestHex)
+	if err != nil {
+		t.Fatalf("LoadShieldedKeys: %v", err)
+	}
+	cmReloaded, pReloaded, err := ProveShield(reloadedKeys, 1000, alice.Address, core.ChainID, aliceOwner, rho1, rcm1)
+	if err != nil || cmReloaded != cm1 {
+		t.Fatalf("reloaded ProveShield failed: err=%v", err)
+	}
+	sReloadedData, _ := shielded.EncodeShieldData(cmReloaded, 1000, pReloaded)
+	txReloaded := *txShield
+	txReloaded.Data = sReloadedData
+	if err := verifier(&txReloaded, tree.Root(), pReloaded); err != nil {
+		t.Fatalf("expected proof from reloaded PK bundle to verify: %v", err)
+	}
 	badSenderShield := *txShield
 	badSenderShield.From = bob.Address
 	if err := verifier(&badSenderShield, tree.Root(), shieldProof); err == nil {

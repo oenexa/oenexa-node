@@ -83,11 +83,17 @@ var walletShowCmd = &cobra.Command{
 }
 
 var (
-	flagShieldAmount uint64
-	flagShieldZAddr  string
-	flagUnshieldTo   string
-	flagUnshieldNull string
-	flagShieldNonce  uint64
+	flagShieldAmount    uint64
+	flagShieldZAddr     string
+	flagUnshieldTo      string
+	flagUnshieldNull    string
+	flagShieldNonce     uint64
+	flagWalletZKDir     string
+	flagWalletZKSHA3    string
+	flagShieldRho       string
+	flagShieldRcm       string
+	flagShieldLeafIndex uint32
+	flagShieldRecvOwner string
 )
 
 var walletShieldCmd = &cobra.Command{
@@ -102,6 +108,10 @@ var walletShieldCmd = &cobra.Command{
 			return err
 		}
 		defer w.Zeroize()
+
+		if flagWalletZKDir != "" {
+			return executeZKShield(cmd, w)
+		}
 
 		recipientPK, _, err := shielded.DeriveKEMKeypair(w.PrivateKey)
 		if err != nil {
@@ -163,6 +173,10 @@ var walletUnshieldCmd = &cobra.Command{
 			return err
 		}
 		defer w.Zeroize()
+
+		if flagWalletZKDir != "" {
+			return executeZKUnshield(cmd, w, toAddr)
+		}
 
 		var nf [crypto.HashSize]byte
 		if flagUnshieldNull != "" {
@@ -243,20 +257,52 @@ var walletKemPubCmd = &cobra.Command{
 	},
 }
 
+var walletShieldedTransferCmd = &cobra.Command{
+	Use:   "shielded-transfer",
+	Short: "Transfer a shielded note privately using a Groth16 ZK proof",
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		w, err := unlockKeystore()
+		if err != nil {
+			return err
+		}
+		defer w.Zeroize()
+		return executeZKShieldedTransfer(cmd, w)
+	},
+}
+
 func init() {
 	walletShieldCmd.Flags().Uint64Var(&flagShieldAmount, "amount", 0, "amount in nano-ONXC")
 	walletShieldCmd.Flags().StringVar(&flagShieldZAddr, "zaddr", "", "recipient ML-KEM-768 shielded public key (hex; defaults to derived local wallet KEM key)")
 	walletShieldCmd.Flags().Uint64Var(&flagShieldNonce, "nonce", 0, "sender nonce (auto-fetched if omitted)")
+	walletShieldCmd.Flags().StringVar(&flagWalletZKDir, "zk-dir", "", "optional Groth16 proving/verifying key directory for ONXZK1 proofs")
+	walletShieldCmd.Flags().StringVar(&flagWalletZKSHA3, "zk-sha3", "", "optional SHA-3-256 fingerprint pin for --zk-dir")
+	walletShieldCmd.Flags().StringVar(&flagShieldRho, "rho", "", "optional 32-byte canonical scalar hex trapdoor")
+	walletShieldCmd.Flags().StringVar(&flagShieldRcm, "rcm", "", "optional 32-byte canonical scalar hex commitment trapdoor")
 
 	walletUnshieldCmd.Flags().Uint64Var(&flagShieldAmount, "amount", 0, "amount in nano-ONXC")
 	walletUnshieldCmd.Flags().StringVar(&flagUnshieldTo, "to", "", "recipient transparent address (hex)")
 	walletUnshieldCmd.Flags().StringVar(&flagUnshieldNull, "nullifier", "", "note nullifier (32-byte hex; derived if omitted)")
 	walletUnshieldCmd.Flags().Uint64Var(&flagShieldNonce, "nonce", 0, "sender nonce (auto-fetched if omitted)")
+	walletUnshieldCmd.Flags().StringVar(&flagWalletZKDir, "zk-dir", "", "Groth16 proving/verifying key directory for ONXZK1 unshield proof")
+	walletUnshieldCmd.Flags().StringVar(&flagWalletZKSHA3, "zk-sha3", "", "optional SHA-3-256 fingerprint pin for --zk-dir")
+	walletUnshieldCmd.Flags().StringVar(&flagShieldRho, "rho", "", "32-byte canonical scalar hex rho from note creation")
+	walletUnshieldCmd.Flags().StringVar(&flagShieldRcm, "rcm", "", "32-byte canonical scalar hex rcm from note creation")
+	walletUnshieldCmd.Flags().Uint32Var(&flagShieldLeafIndex, "leaf-index", 0, "commitment tree leaf index (auto-resolved via RPC if omitted)")
+
+	walletShieldedTransferCmd.Flags().Uint64Var(&flagShieldAmount, "amount", 0, "note amount in nano-ONXC")
+	walletShieldedTransferCmd.Flags().Uint64Var(&flagShieldNonce, "nonce", 0, "sender nonce (auto-fetched if omitted)")
+	walletShieldedTransferCmd.Flags().StringVar(&flagWalletZKDir, "zk-dir", "", "Groth16 proving/verifying key directory")
+	walletShieldedTransferCmd.Flags().StringVar(&flagWalletZKSHA3, "zk-sha3", "", "optional SHA-3-256 fingerprint pin for --zk-dir")
+	walletShieldedTransferCmd.Flags().StringVar(&flagShieldRho, "rho", "", "32-byte canonical scalar hex rho of spent note")
+	walletShieldedTransferCmd.Flags().StringVar(&flagShieldRcm, "rcm", "", "32-byte canonical scalar hex rcm of spent note")
+	walletShieldedTransferCmd.Flags().Uint32Var(&flagShieldLeafIndex, "leaf-index", 0, "spent note leaf index (auto-resolved via RPC if omitted)")
+	walletShieldedTransferCmd.Flags().StringVar(&flagShieldRecvOwner, "recipient-owner", "", "recipient BN254 MiMC owner scalar hex (defaults to self)")
 
 	walletCmd.AddCommand(walletNewCmd)
 	walletCmd.AddCommand(walletShowCmd)
 	walletCmd.AddCommand(walletShieldCmd)
 	walletCmd.AddCommand(walletUnshieldCmd)
+	walletCmd.AddCommand(walletShieldedTransferCmd)
 	walletCmd.AddCommand(walletExportVKCmd)
 	walletCmd.AddCommand(walletKemPubCmd)
 }

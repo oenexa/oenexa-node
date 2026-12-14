@@ -194,6 +194,28 @@ func TestTree_FullError(t *testing.T) {
 	}
 }
 
+func TestTree_FindCommitment(t *testing.T) {
+	tree := NewNoteCommitmentTree()
+	var cm1, cm2, missing [32]byte
+	cm1[0] = 0x11
+	cm2[0] = 0x22
+	missing[0] = 0x99
+
+	if _, err := tree.Append(cm1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tree.Append(cm2); err != nil {
+		t.Fatal(err)
+	}
+	idx, ok := tree.FindCommitment(cm2)
+	if !ok || idx != 1 {
+		t.Fatalf("expected cm2 at index 1, got ok=%v idx=%d", ok, idx)
+	}
+	if _, ok := tree.FindCommitment(missing); ok {
+		t.Fatal("expected missing commitment not found")
+	}
+}
+
 func TestNote_RandErrors(t *testing.T) {
 	// Exercise NewNote error branches using failing entropy reader
 	origReader := rand.Reader
