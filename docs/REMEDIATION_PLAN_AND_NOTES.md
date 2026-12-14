@@ -24,7 +24,8 @@
 | **Phase 7.6** | Multi-Network `ChainID` Auto-Discovery Across CLI/Loadtest Senders & `oenexa-cli` Security/Witness Parity (`cmd/node`, `cmd/oenexa-cli`, `cmd/loadtest`) | `470729c` (prior) | **Implemented & Verified** |
 | **Phase 7.7** | Real-Time WebSocket (`/ws` `newHeads`/`eth_subscribe`) & SSE (`/api/events`) Block Streaming (`internal/rpc`, `internal/sync`, `internal/node`) | `470729c` (prior) | **Implemented & Verified** |
 | **Phase 7.8** | Reproducible Signed Release Artifacts (`.sha3sum`, `SHA3SUMS`, ML-DSA-65 `.sig` CLI & tag CI/CD pipeline in `internal/upgrade`, `cmd/node`, `scripts/build-release.sh`, `.github/workflows/release.yml`) | `e801f75` (locked) | **Implemented & Verified** |
-| **Phase 7.9** | Multi-Region Validator Chaos, Split-Brain Safety, `>1/3` Round Catch-Up, Snapshot Pruning Integrity, P2P Firewall & Soak Campaigns (`internal/consensus`, `internal/p2p`, `internal/storage`, `internal/sync`, `test/`, `scripts/run-chaos-soak.sh`) | Current Sprint | **Implemented & Tested** |
+| **Phase 7.9** | Multi-Region Validator Chaos, Split-Brain Safety, `>1/3` Round Catch-Up, Snapshot Pruning Integrity, P2P Firewall & Soak Campaigns (`internal/consensus`, `internal/p2p`, `internal/storage`, `internal/sync`, `test/`, `scripts/run-chaos-soak.sh`) | `d7ff755` (locked) | **Implemented & Tested** |
+| **Phase 7.10** | ZK R1CS Audit Diagnostics, Multi-Party Groth16 Setup Ceremony Engine (`mpcsetup`), Signed Audit Manifest & Node Startup Gate (`internal/zk`, `internal/config`, `internal/node`, `cmd/node`, `docs/ZK_CIRCUIT_AUDIT_SPEC.md`) | Current Sprint | **Tooling Implemented; External Audit/Ceremony Gate Open** |
 
 ---
 
@@ -289,6 +290,17 @@ Completed phases are locked at the verified commits above and do not require man
 
 ---
 
-## 18. Remaining Pre-Mainnet & Governance Gate (Outside Automated Implementation)
+## 18. Phase 7.10 Detailed Implementation Notes — ZK R1CS Audit Tooling & MPC Ceremony Gate (`internal/zk`, `internal/config`, `internal/node`, `cmd/node`)
 
-1. **Independent Third-Party Circuit Audit & MPC Trusted Setup Ceremony:** Before setting `[zk] enabled = true` on public mainnet or activating ZK-validity L2 batches in production, independent cryptographers must audit all `internal/zk` R1CS circuits (`ShieldCircuit`, `UnshieldCircuit`, `ShieldedTransferCircuit`, `RollupTxStepCircuit`) and execute a verifiable multi-party trusted setup ceremony to distribute pinned `verifying_key_sha3` artifacts (`shield.vk`, `unshield.vk`, `transfer.vk`, `rollup_tx.vk`). Note: Groth16 BN254 relies on pairing assumptions (pre-quantum, whereas L1 `ML-DSA-65`/`ML-KEM-768`/`SHA-3-256` remain NIST Category-3 post-quantum); any future migration to post-quantum transparent SNARK/STARK proving systems or mainnet activation requires formal governance sign-off and legal/compliance review per [`docs/RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md).
+- **Reproducible R1CS Audit Dossier & Adversarial Probes (`internal/zk/circuit_audit.go`):**
+  - Implemented `CompileNamedCircuit`, deterministic domain-separated `R1CSDigest` (`"OENEXA-ZK-R1CS-V1:"`), `NextPowerOfTwo`, `VerifyCircuitSoundness`, and `AuditAllCircuits()` across `ShieldCircuit` (`3,041` constraints, `N=4096`), `UnshieldCircuit` (`5,353`, `N=8192`), `ShieldedTransferCircuit` (`6,019`, `N=8192`), and `RollupTxStepCircuit` (`110,970`, `N=131072`), checking `CheckUnconstrainedWires()` (`clean` across all 4) and 12 positive/adversarial solver probes with explicit `INTERNAL_R1CS_VERIFIED_PENDING_EXTERNAL_AUDIT` status.
+- **Verifiable Multi-Party Groth16 Ceremony Engine (`internal/zk/mpc_ceremony.go`):**
+  - Wrapped `github.com/consensys/gnark/backend/groth16/bn254/mpcsetup` into streaming SHA-3-tracked `InitPhase1` / `ContributePhase1` / `FinalizePhase1` and circuit-specialized `InitPhase2` / `ContributePhase2` / `FinalizePhase2` workflows enforcing power-of-two domain bounds, pairing verification, and `>= 16`-byte beacon challenges.
+- **Ceremony Manifest & Runtime Fail-Closed Audit Gate (`internal/zk/ceremony_manifest.go`, `internal/config/config.go`, `internal/node/init_zk.go`, `cmd/node/{zk_audit_cmd.go, zk_ceremony_cmd.go, zk_cmd.go}`):**
+  - Added `CeremonyManifest` (`ONX-ZK-CEREMONY-V1`), post-quantum `ML-DSA-65` external auditor attestations (`SignAuditAttestation` with `"OENEXA-ZK-AUDIT-V1:"` domain separation), strict verification of compiled `R1CSDigest`s + on-disk `*.vk` digests + `trusted_audit_pubkeys`, `[zk].require_audit_manifest` / `audit_manifest_path` / `trusted_audit_pubkeys` startup enforcement in `initZK()`, CLI subcommands (`oenexa-node zk audit`, `oenexa-node zk mpc ...`), and [`docs/ZK_CIRCUIT_AUDIT_SPEC.md`](ZK_CIRCUIT_AUDIT_SPEC.md).
+
+---
+
+## 19. Remaining Pre-Mainnet & Governance Gate (Outside Automated Implementation)
+
+1. **Independent Third-Party Circuit Audit Execution & Public MPC Trusted Setup Ceremony Sign-Off:** Tooling and fail-closed verification gates (`Phase 7.10`) are shipped, while automated production defaults remain `[zk] enabled = false`. Before setting `[zk] enabled = true` on public mainnet or activating ZK-validity L2 batches in production, independent cryptographers must audit all `internal/zk` R1CS circuits (`ShieldCircuit`, `UnshieldCircuit`, `ShieldedTransferCircuit`, `RollupTxStepCircuit`), execute a public multi-party trusted setup ceremony via `oenexa-node zk mpc`, and co-sign `ceremony_manifest.json` (`attest-audit`) for verification via `require_audit_manifest = true` and `trusted_audit_pubkeys`. Note: Groth16 BN254 relies on pairing assumptions (pre-quantum, whereas L1 `ML-DSA-65`/`ML-KEM-768`/`SHA-3-256` remain NIST Category-3 post-quantum); any future migration to post-quantum transparent SNARK/STARK proving systems or mainnet activation requires formal governance sign-off and legal/compliance review per [`docs/RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md).

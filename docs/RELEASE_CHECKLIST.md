@@ -79,7 +79,7 @@ Run every command from a clean checkout (`GOWORK=off` isolates from any parent `
 Do **NOT** declare public mainnet readiness until independent third parties complete:
 
 1. **Independent Security & Cryptographic Audit:**
-   - Independent third-party audit of `internal/zk` R1CS circuits (`ShieldCircuit`, `UnshieldCircuit`, `ShieldedTransferCircuit`, `RollupTxStepCircuit`), MPC trusted setup ceremony, and pinned `verifying_key_sha3` artifacts before setting `[zk] enabled = true` in production (default remains fail-closed `zk.enabled = false`)
+   - Independent third-party audit of `internal/zk` R1CS circuits (`ShieldCircuit`, `UnshieldCircuit`, `ShieldedTransferCircuit`, `RollupTxStepCircuit`), execution of a verifiable multi-party trusted setup ceremony (`oenexa-node zk audit` + `oenexa-node zk mpc` per [`docs/ZK_CIRCUIT_AUDIT_SPEC.md`](ZK_CIRCUIT_AUDIT_SPEC.md)), and verification of signed `ceremony_manifest.json` (`require_audit_manifest = true` + `trusted_audit_pubkeys`) before setting `[zk] enabled = true` in production (default remains fail-closed `zk.enabled = false`)
    - BFT consensus safety/liveness edge cases (`internal/consensus`), Sparse Merkle Trie edge cases (`internal/mpt`), WASM fuel instrumentation (`internal/vm/metering.go`), and keystore/HWM persistence (`internal/keystore`, `internal/consensus/signer.go`)
    - P2P GossipSub & direct stream anti-DoS/Sybil enforcement (`internal/p2p`, `internal/sync`)
    - Integration review of prototype modules (`internal/rollup`, `internal/oracle`, `internal/contracts/*`) if activated on-chain

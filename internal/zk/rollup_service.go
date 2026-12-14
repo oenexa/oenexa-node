@@ -189,42 +189,63 @@ func ProveRollupStep(
 	tx *core.Transaction,
 	feeCollector [crypto.AddressSize]byte,
 ) (preRoot, postRoot [32]byte, proofBytes []byte, err error) {
-	if keys == nil || keys.CS == nil || keys.PK == nil || tree == nil || tx == nil {
+	if keys == nil || keys.CS == nil || keys.PK == nil {
 		return preRoot, postRoot, nil, errors.New("zk rollup: nil keys, tree, or tx")
 	}
+	work, preRoot, postRoot, assign, err := buildRollupStepAssignment(tree, tx, feeCollector)
+	if err != nil {
+		return preRoot, postRoot, nil, err
+	}
+	proofBytes, err = proveCircuit(keys.CS, keys.PK, assign)
+	if err != nil {
+		return preRoot, postRoot, nil, err
+	}
+	// Commit mutated tree only after Groth16 proving succeeds.
+	tree.replaceFrom(work)
+	return preRoot, postRoot, proofBytes, nil
+}
+
+func buildRollupStepAssignment(
+	tree *ZKStateTree,
+	tx *core.Transaction,
+	feeCollector [crypto.AddressSize]byte,
+) (work *ZKStateTree, preRoot, postRoot [32]byte, assign *RollupTxStepCircuit, err error) {
+	if tree == nil || tx == nil {
+		return nil, preRoot, postRoot, nil, errors.New("zk rollup: nil keys, tree, or tx")
+	}
 	if tx.Version != core.ProtocolVersion || tx.Type != core.TxTransfer {
-		return preRoot, postRoot, nil, errors.New("zk rollup: unsupported tx version or type")
+		return nil, preRoot, postRoot, nil, errors.New("zk rollup: unsupported tx version or type")
 	}
 	zeroAddr := [crypto.AddressSize]byte{}
 	if tx.From == zeroAddr || tx.To == zeroAddr {
-		return preRoot, postRoot, nil, errors.New("zk rollup: zero sender or recipient address")
+		return nil, preRoot, postRoot, nil, errors.New("zk rollup: zero sender or recipient address")
 	}
 	hi, gasFee := bits.Mul64(tx.GasLimit, tx.GasPrice)
 	if hi != 0 {
-		return preRoot, postRoot, nil, errors.New("zk rollup: gas fee overflow")
+		return nil, preRoot, postRoot, nil, errors.New("zk rollup: gas fee overflow")
 	}
 
-	work := tree.Clone()
+	work = tree.Clone()
 	preRootFr, err := work.RootScalar()
 	if err != nil {
-		return preRoot, postRoot, nil, err
+		return nil, preRoot, postRoot, nil, err
 	}
 	preRoot, err = CanonicalBytesFromBigInt(preRootFr)
 	if err != nil {
-		return preRoot, postRoot, nil, err
+		return nil, preRoot, postRoot, nil, err
 	}
 
 	// Step 1: Sender pre-state & update.
 	senderAcct, senderSlot, err := work.GetAccount(tx.From)
 	if err != nil || !senderAcct.Initialized {
-		return preRoot, postRoot, nil, errors.New("zk rollup: uninitialized or colliding sender")
+		return nil, preRoot, postRoot, nil, errors.New("zk rollup: uninitialized or colliding sender")
 	}
 	if senderAcct.Nonce != tx.Nonce {
-		return preRoot, postRoot, nil, fmt.Errorf("zk rollup: invalid nonce %d (want %d)", tx.Nonce, senderAcct.Nonce)
+		return nil, preRoot, postRoot, nil, fmt.Errorf("zk rollup: invalid nonce %d (want %d)", tx.Nonce, senderAcct.Nonce)
 	}
 	senderSibs, err := work.WitnessSiblings(senderSlot)
 	if err != nil {
-		return preRoot, postRoot, nil, err
+		return nil, preRoot, postRoot, nil, err
 	}
 	isSelf := tx.From == tx.To
 	debit := gasFee
@@ -232,27 +253,27 @@ func ProveRollupStep(
 		var carry uint64
 		debit, carry = bits.Add64(tx.Amount, gasFee, 0)
 		if carry != 0 {
-			return preRoot, postRoot, nil, errors.New("zk rollup: debit overflow")
+			return nil, preRoot, postRoot, nil, errors.New("zk rollup: debit overflow")
 		}
 	}
 	if senderAcct.Balance < debit {
-		return preRoot, postRoot, nil, errors.New("zk rollup: insufficient sender balance")
+		return nil, preRoot, postRoot, nil, errors.New("zk rollup: insufficient sender balance")
 	}
 	if tx.Nonce == ^uint64(0) {
-		return preRoot, postRoot, nil, errors.New("zk rollup: nonce overflow")
+		return nil, preRoot, postRoot, nil, errors.New("zk rollup: nonce overflow")
 	}
 	if err := work.SetAccount(tx.From, tx.Nonce+1, senderAcct.Balance-debit); err != nil {
-		return preRoot, postRoot, nil, err
+		return nil, preRoot, postRoot, nil, err
 	}
 
 	// Step 2: Receiver pre-state & update from midSenderRoot.
 	recvAcct, recvSlot, err := work.GetAccount(tx.To)
 	if err != nil {
-		return preRoot, postRoot, nil, err
+		return nil, preRoot, postRoot, nil, err
 	}
 	recvSibs, err := work.WitnessSiblings(recvSlot)
 	if err != nil {
-		return preRoot, postRoot, nil, err
+		return nil, preRoot, postRoot, nil, err
 	}
 	recvExists := uint64(0)
 	var rAddrHi, rAddrLo, rPreNonce, rPreBal *big.Int
@@ -268,10 +289,10 @@ func ProveRollupStep(
 	if !isSelf {
 		newRBal, c2 := bits.Add64(recvAcct.Balance, tx.Amount, 0)
 		if c2 != 0 {
-			return preRoot, postRoot, nil, errors.New("zk rollup: recipient balance overflow")
+			return nil, preRoot, postRoot, nil, errors.New("zk rollup: recipient balance overflow")
 		}
 		if err := work.SetAccount(tx.To, recvAcct.Nonce, newRBal); err != nil {
-			return preRoot, postRoot, nil, err
+			return nil, preRoot, postRoot, nil, err
 		}
 	}
 
@@ -284,11 +305,11 @@ func ProveRollupStep(
 	if hasFee {
 		feeAcct, feeSlot, err := work.GetAccount(feeCollector)
 		if err != nil {
-			return preRoot, postRoot, nil, err
+			return nil, preRoot, postRoot, nil, err
 		}
 		feeSibs, err := work.WitnessSiblings(feeSlot)
 		if err != nil {
-			return preRoot, postRoot, nil, err
+			return nil, preRoot, postRoot, nil, err
 		}
 		feeSibVars = witnessToVars(feeSibs)
 		if feeAcct.Initialized {
@@ -299,30 +320,30 @@ func ProveRollupStep(
 		}
 		newFBal, c3 := bits.Add64(feeAcct.Balance, gasFee, 0)
 		if c3 != 0 {
-			return preRoot, postRoot, nil, errors.New("zk rollup: fee collector overflow")
+			return nil, preRoot, postRoot, nil, errors.New("zk rollup: fee collector overflow")
 		}
 		if err := work.SetAccount(feeCollector, feeAcct.Nonce, newFBal); err != nil {
-			return preRoot, postRoot, nil, err
+			return nil, preRoot, postRoot, nil, err
 		}
 	}
 
 	postRootFr, err := work.RootScalar()
 	if err != nil {
-		return preRoot, postRoot, nil, err
+		return nil, preRoot, postRoot, nil, err
 	}
 	postRoot, err = CanonicalBytesFromBigInt(postRootFr)
 	if err != nil {
-		return preRoot, postRoot, nil, err
+		return nil, preRoot, postRoot, nil, err
 	}
 	txCommit, err := computeTxCommitment(tx.From, tx.To, feeCollector, tx.Nonce, tx.Amount, gasFee, tx.ChainID)
 	if err != nil {
-		return preRoot, postRoot, nil, err
+		return nil, preRoot, postRoot, nil, err
 	}
 	fHi, fLo := AddressTo128Limbs(tx.From)
 	tHi, tLo := AddressTo128Limbs(tx.To)
 	fcHi, fcLo := AddressTo128Limbs(feeCollector)
 
-	assign := &RollupTxStepCircuit{
+	assign = &RollupTxStepCircuit{
 		PreRoot:        preRootFr,
 		PostRoot:       postRootFr,
 		TxCommitment:   txCommit,
@@ -352,11 +373,5 @@ func ProveRollupStep(
 		FeeExists:      feeExists,
 		FeeSiblings:    feeSibVars,
 	}
-	proofBytes, err = proveCircuit(keys.CS, keys.PK, assign)
-	if err != nil {
-		return preRoot, postRoot, nil, err
-	}
-	// Commit mutated tree only after Groth16 proving succeeds.
-	tree.replaceFrom(work)
-	return preRoot, postRoot, proofBytes, nil
+	return work, preRoot, postRoot, assign, nil
 }

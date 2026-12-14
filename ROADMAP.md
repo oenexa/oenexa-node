@@ -7,6 +7,7 @@
 - [x] JSON-RPC 2.0, Coinbase Rosetta v1.4.14, Prometheus metrics/alerts, Kubernetes Kustomize overlays, and standalone `scratch` Docker image.
 - [x] Reproducible cross-platform release artifacts (`SHA3SUMS`, `.sha3sum`, ML-DSA-65 `.sig` CLI signing/verification, and tag CI/CD pipeline in `.github/workflows/release.yml`).
 - [x] Multi-region validator chaos, network-partition safety/auto-heal, snapshot fast-sync integrity, and sustained soak test campaigns (`make chaos` / `scripts/run-chaos-soak.sh`).
+- [x] ZK R1CS audit dossier, streaming Groth16 multi-party trusted setup tooling (`oenexa-node zk audit` / `oenexa-node zk mpc`), and fail-closed ML-DSA-65 audit-manifest gate (`require_audit_manifest`).
 
 ## Pre-Mainnet External Gate
-- [ ] Independent third-party cryptographic audit of `internal/zk` R1CS circuits & multi-party trusted setup ceremony before activating production `ShieldedVerifier` (`[zk] enabled = true`).
+- [ ] Independent third-party cryptographic audit execution & public multi-party trusted setup ceremony sign-off before activating production `ShieldedVerifier` (`[zk] enabled = true`).

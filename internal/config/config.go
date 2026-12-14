@@ -151,9 +151,12 @@ type KMSConfig struct {
 // ZKConfig configures optional Groth16 BN254 shielded verifying keys.
 // Disabled (fail-closed) by default until an audited VerifyingKey ceremony bundle is provisioned.
 type ZKConfig struct {
-	Enabled          bool   `toml:"enabled"`
-	VerifyingKeyDir  string `toml:"verifying_key_dir"`
-	VerifyingKeySHA3 string `toml:"verifying_key_sha3"`
+	Enabled              bool     `toml:"enabled"`
+	VerifyingKeyDir      string   `toml:"verifying_key_dir"`
+	VerifyingKeySHA3     string   `toml:"verifying_key_sha3"`
+	RequireAuditManifest bool     `toml:"require_audit_manifest"`
+	AuditManifestPath    string   `toml:"audit_manifest_path"`
+	TrustedAuditPubKeys  []string `toml:"trusted_audit_pubkeys"`
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

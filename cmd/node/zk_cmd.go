@@ -127,4 +127,6 @@ func init() {
 
 	zkCmd.AddCommand(zkVerifyKeysCmd)
 	zkCmd.AddCommand(zkSetupDevCmd)
+	zkCmd.AddCommand(newZKAuditCmd())
+	zkCmd.AddCommand(newZKMPCCmd())
 }
