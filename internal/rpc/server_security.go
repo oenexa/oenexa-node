@@ -82,15 +82,6 @@ func (s *Server) authorized(r *http.Request) bool {
 	return checkBearerToken(r, expected)
 }
 
-func (s *Server) isAdminMethod(method string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.adminToken == "" {
-		return false
-	}
-	return s.adminMethods[method]
-}
-
 func (s *Server) authorizedAdminMethod(r *http.Request, method string) bool {
 	s.mu.Lock()
 	adminTok := s.adminToken
