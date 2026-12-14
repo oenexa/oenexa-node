@@ -57,6 +57,15 @@ func (s *Sequencer) SetFeeCollector(addr [crypto.AddressSize]byte) {
 	s.feeCollector = addr
 }
 
+// SetProofGenerator overrides the batch proof builder (e.g. for custom provers).
+func (s *Sequencer) SetProofGenerator(fn func(pre, post [crypto.HashSize]byte, txs []*core.Transaction) []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if fn != nil {
+		s.proofGenerator = fn
+	}
+}
+
 // PendingLen returns the number of transactions currently queued in the L2 mempool.
 func (s *Sequencer) PendingLen() int {
 	s.mu.RLock()

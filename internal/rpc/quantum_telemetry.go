@@ -25,6 +25,10 @@ func (a *API) getQuantumSecurityReport(req *Request) *Response {
 		netLabel = "mainnet"
 	}
 	shieldedActive := a.st != nil && a.st.ShieldedVerifier() != nil
+	shieldedSystem := "disabled-fail-closed"
+	if shieldedActive {
+		shieldedSystem = "groth16-bn254"
+	}
 
 	chainID := a.effectiveChainID()
 	report := &QuantumSecurityReport{
@@ -41,6 +45,7 @@ func (a *API) getQuantumSecurityReport(req *Request) *Response {
 		AntiMevProtection:       true,
 		DynamicFeeEviction:      true,
 		ShieldedPoolActive:      shieldedActive,
+		ShieldedProofSystem:     shieldedSystem,
 	}
 
 	return okResponse(req.ID, report)

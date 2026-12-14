@@ -158,6 +158,15 @@ func ValidateTxState(tx *core.Transaction, st *state.DB, baseFee uint64) error {
 	if sender.Balance < required {
 		return errors.New("insufficient balance")
 	}
+	if tx.Type == core.TxShield || tx.Type == core.TxUnshield || tx.Type == core.TxShieldedTransfer {
+		verifier := st.ShieldedVerifier()
+		if verifier == nil {
+			return state.ErrShieldedPoolDisabled
+		}
+		if err := verifier(st, tx); err != nil {
+			return fmt.Errorf("shielded proof verification failed: %w", err)
+		}
+	}
 	return nil
 }
 

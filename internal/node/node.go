@@ -113,6 +113,10 @@ func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 		n.shutdown()
 		return nil, err
 	}
+	if err := n.initZK(); err != nil {
+		n.shutdown()
+		return nil, err
+	}
 
 	n.pool = mempool.New(0)
 	// Use a background context for VM initialization since it outlives individual requests.

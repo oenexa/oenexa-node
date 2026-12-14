@@ -18,8 +18,8 @@
 | **Phase 6** | Fast Verifiable State Snapshot Sync (`/oenexa/snapshot/1.0.0`), LevelDB Block Pruning (`archive` vs. `pruned`), Category-A ONX Chain / ONX Protocol / ONX Network Documentation & CLI Alignment | `aea2eaa` (locked) | **Implemented & Verified** |
 | **Phase 7.1** | Reproducible Multi-Node Benchmark Suite (`internal/benchmark`, `cmd/onx-bench`, `scripts/run-benchmarks.sh`, `docs/BENCHMARKS.md`, consensus/storage/cluster benchmarks per Policy Sec. 21) | `4aa1323` (locked) | **Implemented & Verified** |
 | **Phase 7.2** | Optional Kademlia DHT Peer Routing (native ONX Network Kademlia XOR k-buckets + `/oenexa/dht/1.0.0` iterative `FIND_NODE` / `routing.PeerRouting`, zero-CVE `govulncheck`) | `2395805` (locked) | **Implemented & Verified** |
-| **Phase 7.3** | Rollup Fraud-Proof `ChallengeBatchWithProof` Verification (`internal/mpt` SMT witnesses + shared `executeL2Transfer` replay + fail-closed legacy `ChallengeBatch`) | Current Sprint | **Implemented & Tested** |
-| **Phase 7.4** | Audited External SNARK/STARK `ZKCircuitVerifier` (`internal/shielded`, `internal/rollup`) | Planned | **Remaining** |
+| **Phase 7.3** | Rollup Fraud-Proof `ChallengeBatchWithProof` Verification (`internal/mpt` SMT witnesses + shared `executeL2Transfer` replay + fail-closed legacy `ChallengeBatch`) | `8f9cf3c` (locked) | **Implemented & Verified** |
+| **Phase 7.4** | Library-Backed Groth16 BN254 `ZKCircuitVerifier` & Rollup State Verifier (`internal/zk`, `internal/shielded`, `internal/state`, `internal/rollup`, `internal/node`, `internal/mempool`) | Current Sprint | **Implemented & Tested (Fail-Closed Default Pending Audit/Ceremony)** |
 
 ---
 
@@ -209,6 +209,20 @@ Completed phases are locked at the verified commits above and do not require man
 
 ---
 
-## 12. Remaining Development Roadmap (Phase 7.4)
+## 12. Phase 7.4 Detailed Implementation Notes — Library-Backed Groth16 BN254 Circuits (`internal/zk`, `internal/state`, `internal/rollup`, `internal/node`)
 
-1. **Audited External `ZKCircuitVerifier` (`internal/shielded`, `internal/rollup`):** Replace the fail-closed placeholder verifier gap with an externally audited Groth16/Plonk/STARK circuit verifier (`shielded.ZKCircuitVerifier` / `rollup.STARKVerifier`) before activating public shielded transactions or production L2 ZK batches.
+- **Shared Field & Key-Pinning Codec (`internal/zk/codec.go`):**
+  - Uses audited Consensys `gnark v0.16.5` (BN254 Groth16, MiMC-BN254 domain-separated & arity-prefixed hashes `TagOwner`, `TagShieldCM`, `TagNullifier`, `TagShieldBind`, `TagUnshieldBind`, `TagTransferBind`, `TagL2Leaf`, `TagL2AddrSlot`, `TagL2Tx`, `TagL2Merkle`), canonical `WriteTo`/`ReadFrom` subgroup-validated proof/key decoding, lossless 2×128-bit digest/address limb splitting, and strict `< Fr.Modulus()` validation (`Bytes32ToCanonicalFr`) blocking modular-aliasing nullifier double-spends (`nf + r`).
+- **Shielded Pool Groth16 Circuits & Fail-Closed Node Wiring (`internal/zk/{shielded_circuits.go, shielded_service.go, shielded_verifier.go}`, `internal/config/config.go`, `internal/node/init_zk.go`, `internal/mempool/mempool.go`, `internal/rpc/{types.go, quantum_telemetry.go}`):**
+  - Implemented `ShieldCircuit`, `UnshieldCircuit`, and `ShieldedTransferCircuit` proving note commitment openings, spending authorization, nullifier determinism, 64-bit `uint64` range checks, private hidden-amount conservation (`InValue == OutValue` for `TxShieldedTransfer`), and public `(TreeRoot, Recipient, Sender, ChainID)` bindings, exported via `zk.NewShieldedZKVerifier` into `state.NewStrictShieldedVerifier`.
+  - Added `[zk]` configuration (`enabled = false` default, `verifying_key_dir`, `verifying_key_sha3`) and `Node.initZK()` verifying `.vk` bundles against optional SHA-3-256 pins on startup while remaining **fail-closed (`ErrShieldedPoolDisabled`)** when unconfigured. Wired mempool pre-admission proof validation in `mempool.ValidateTxState` and exposed `shielded_proof_system` telemetry in `onxc_getQuantumSecurityReport`.
+- **Rollup Validity Groth16 Verifier & `ZKSequencer` (`internal/zk/{rollup_tree.go, rollup_circuit.go, rollup_service.go, rollup_batch.go}`, `internal/rollup/{zk_sequencer.go, sequencer.go}`):**
+  - Implemented `ZKStateTree` (depth-24 MiMC Sparse Merkle Tree) and `RollupTxStepCircuit` verifying step-by-step `PreRoot -> PostRoot` Merkle transitions, in-circuit deterministic account slot derivation, sequential nonce increments, 64-bit overflow-safe debit/credit accounting, self-transfer safety, `FeeCollector` settlement, and public `TxCommitment` binding encoded in `"ONXRB1"` batch proofs.
+  - Added `rollup.NewGroth16STARKVerifier` (compatible with `NewProductionL1Bridge`), `rollup.ZKSequencer`, and `(Sequencer).SetProofGenerator` without altering existing `ChallengeBatchWithProof` optimistic fraud-proof behavior.
+- **Verification:** Covered by `TestZK_ShieldedGroth16LifecycleAndTamperResistance`, `TestZK_RollupGroth16LifecycleAndFraudRejection` (`internal/zk/zk_test.go`), `TestPhase7_ShieldedGroth16StateTransitionLifecycle` (`internal/state/remediation_phase7_test.go`), `TestPhase7_ProductionZKSequencerAndL1BridgeGroth16Verification` (`internal/rollup/remediation_phase7_test.go`), `TestPhase7_MempoolShieldedZKAdmissionAndFailClosed` (`internal/mempool/remediation_phase7_test.go`), `TestPhase7_NodeZKConfigFailClosedAndPinnedStartup` (`internal/node/remediation_phase7_test.go`), and `TestLoad_ZKOptionsAndDefaultFailClosed` (`internal/config/config_test.go`).
+
+---
+
+## 13. Remaining Pre-Mainnet & Governance Gate (Outside Automated Implementation)
+
+1. **Independent Third-Party Circuit Audit & MPC Trusted Setup Ceremony:** Before setting `[zk] enabled = true` on public mainnet or activating ZK-validity L2 batches in production, independent cryptographers must audit all `internal/zk` R1CS circuits (`ShieldCircuit`, `UnshieldCircuit`, `ShieldedTransferCircuit`, `RollupTxStepCircuit`) and execute a verifiable multi-party trusted setup ceremony to distribute pinned `verifying_key_sha3` artifacts (`shield.vk`, `unshield.vk`, `transfer.vk`, `rollup_tx.vk`). Note: Groth16 BN254 relies on pairing assumptions (pre-quantum, whereas L1 `ML-DSA-65`/`ML-KEM-768`/`SHA-3-256` remain NIST Category-3 post-quantum); any future migration to post-quantum transparent SNARK/STARK proving systems or mainnet activation requires formal governance sign-off and legal/compliance review per [`docs/RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md).

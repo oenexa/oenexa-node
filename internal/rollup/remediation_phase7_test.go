@@ -7,6 +7,7 @@ import (
 	"github.com/oenexa/oenexa/internal/crypto"
 	"github.com/oenexa/oenexa/internal/rollup"
 	"github.com/oenexa/oenexa/internal/state"
+	"github.com/oenexa/oenexa/internal/zk"
 )
 
 func setupRollupState(t *testing.T, bal1, bal2 uint64) (*rollup.Sequencer, *state.DB, *crypto.Wallet, *crypto.Wallet, [crypto.HashSize]byte) {
@@ -212,5 +213,66 @@ func TestPhase7_WitnessForgeryAndFinalizedWindowRejection(t *testing.T) {
 	}
 	if err := bridge.ChallengeBatchWithProof(fp); err == nil {
 		t.Fatal("expected finalized batch to reject fraud challenge")
+	}
+}
+
+func TestPhase7_ProductionZKSequencerAndL1BridgeGroth16Verification(t *testing.T) {
+	keys, err := zk.SetupDevRollupKeys()
+	if err != nil {
+		t.Fatalf("SetupDevRollupKeys: %v", err)
+	}
+
+	seqWallet, _ := crypto.NewWallet()
+	alice, _ := crypto.NewWallet()
+	bob, _ := crypto.NewWallet()
+	collector, _ := crypto.NewWallet()
+
+	zkSeq, err := rollup.NewZKSequencer(keys, seqWallet.PrivateKey)
+	if err != nil {
+		t.Fatalf("NewZKSequencer: %v", err)
+	}
+	zkSeq.SetFeeCollector(collector.Address)
+	if err := zkSeq.SetAccount(alice.Address, 0, 5000); err != nil {
+		t.Fatal(err)
+	}
+	genRoot, err := zkSeq.Root()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	prodBridge := rollup.NewProductionL1Bridge(genRoot, seqWallet.PublicKey, rollup.NewGroth16STARKVerifier(keys.VK))
+
+	// Queue out-of-order nonce 1 then nonce 0 plus future nonce gap 4.
+	tx1 := signedTransfer(t, alice, bob.Address, 1, 200, 10, 5)
+	tx0 := signedTransfer(t, alice, bob.Address, 0, 300, 10, 5)
+	txGap := signedTransfer(t, alice, bob.Address, 4, 50, 10, 5)
+	for _, tx := range []*core.Transaction{tx1, txGap, tx0} {
+		if err := zkSeq.SubmitTransaction(tx); err != nil {
+			t.Fatalf("SubmitTransaction nonce %d: %v", tx.Nonce, err)
+		}
+	}
+
+	batch, err := zkSeq.BuildBatch()
+	if err != nil {
+		t.Fatalf("ZKSequencer.BuildBatch: %v", err)
+	}
+	if len(batch.Transactions) != 2 || zkSeq.PendingLen() != 1 {
+		t.Fatalf("expected 2 executed txs and 1 remaining gap tx, got executed=%d pending=%d", len(batch.Transactions), zkSeq.PendingLen())
+	}
+
+	// Forged PostRoot or tampered Groth16 proof fails even if sequencer resigns!
+	forgedBatch := *batch
+	forgedBatch.PostRoot[0] ^= 0xff
+	forgedBatch.Signature, _ = crypto.Sign(seqWallet.PrivateKey, forgedBatch.SigningPayload())
+	if err := prodBridge.SubmitBatch(&forgedBatch); err == nil {
+		t.Fatal("expected ProductionL1Bridge to reject forged PostRoot under Groth16 verifier")
+	}
+
+	// Valid batch advances production L1Bridge root cleanly!
+	if err := prodBridge.SubmitBatch(batch); err != nil {
+		t.Fatalf("ProductionL1Bridge.SubmitBatch failed on valid Groth16 batch: %v", err)
+	}
+	if prodBridge.GetL2Root() != batch.PostRoot {
+		t.Fatal("ProductionL1Bridge L2 root did not advance to verified PostRoot")
 	}
 }

@@ -68,7 +68,7 @@ Run every command from a clean checkout (`GOWORK=off` isolates from any parent `
 Do **NOT** declare public mainnet readiness until independent third parties complete:
 
 1. **Independent Security & Cryptographic Audit:**
-   - Audited ZK proof circuit + verifier plugged into `StateDB.SetShieldedVerifier` (currently fail-closed placeholder in standalone node)
+   - Independent third-party audit of `internal/zk` R1CS circuits (`ShieldCircuit`, `UnshieldCircuit`, `ShieldedTransferCircuit`, `RollupTxStepCircuit`), MPC trusted setup ceremony, and pinned `verifying_key_sha3` artifacts before setting `[zk] enabled = true` in production (default remains fail-closed `zk.enabled = false`)
    - BFT consensus safety/liveness edge cases (`internal/consensus`), Sparse Merkle Trie edge cases (`internal/mpt`), WASM fuel instrumentation (`internal/vm/metering.go`), and keystore/HWM persistence (`internal/keystore`, `internal/consensus/signer.go`)
    - P2P GossipSub & direct stream anti-DoS/Sybil enforcement (`internal/p2p`, `internal/sync`)
    - Integration review of prototype modules (`internal/rollup`, `internal/oracle`, `internal/contracts/*`) if activated on-chain

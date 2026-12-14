@@ -68,6 +68,10 @@ Key sections (`internal/config/config.go`):
   - `cors_origins`: strict origin allowlist; empty defaults to local origins (`http://localhost:3000`, `http://127.0.0.1:3000`) when unauthenticated or denies cross-origin requests when `auth_token` is enabled.
 - `[kms]`:
   - `enabled`, `endpoint`, `key_uri`, `auth_token`, `tls_ca_cert`, `tls_cert`, `tls_key`, `timeout`: optional HTTPS/mTLS Cloud KMS / HSM validator signing (`OpenPersistentKMSSigner` with disk-persisted `validator_hwm.json` guard).
+- `[zk]`:
+  - `enabled`: toggles the Groth16 BN254 shielded circuit verifier (`false` fail-closed default -> `ErrShieldedPoolDisabled`).
+  - `verifying_key_dir`: directory containing `shield.vk`, `unshield.vk`, and `transfer.vk` (required when `enabled = true`).
+  - `verifying_key_sha3`: optional lowercase `64`-char SHA-3-256 pin computed over the canonical `.vk` bundle; node startup fails closed on any mismatch.
 - `[metrics]`:
   - `enabled`, `listen_addr` (default `"0.0.0.0:9090"` exposing `/metrics`, `/healthz`, `/livez`).
 - `[upgrade]`:

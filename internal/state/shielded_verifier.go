@@ -69,6 +69,9 @@ func NewStrictShieldedVerifier(zkHook ZKCircuitVerifier) ShieldedProofVerifier {
 			return nil
 
 		case core.TxShieldedTransfer:
+			if tx.Amount != 0 {
+				return errors.New("shielded verifier: shielded transfer tx.Amount must be 0")
+			}
 			w, err := shielded.DecodeTransferData(tx.Data)
 			if err != nil {
 				return err

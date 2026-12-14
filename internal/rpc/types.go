@@ -157,4 +157,5 @@ type QuantumSecurityReport struct {
 	AntiMevProtection       bool     `json:"anti_mev_protection"`
 	DynamicFeeEviction      bool     `json:"dynamic_fee_eviction"`
 	ShieldedPoolActive      bool     `json:"shielded_pool_active"`
+	ShieldedProofSystem     string   `json:"shielded_proof_system,omitempty"`
 }

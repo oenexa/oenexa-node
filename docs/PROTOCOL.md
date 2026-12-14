@@ -110,7 +110,7 @@ Supported transaction types (`internal/core/types.go`):
 
 - Supports `TxShield`, `TxUnshield`, and `TxShieldedTransfer` using encrypted `ML-KEM-768 + AES-256-GCM` notes, SHA-3-256 note commitment Merkle tree (`NoteCommitmentTree`), and double-spend `NullifierSet`.
 - **Turnstile Conservation Invariant:** `TotalShielded` is tracked alongside transparent account balances and burned fees so unshielding cannot exceed shielded pool reserves (`ErrTurnstileViolation`).
-- **Fail-Closed Shielded Verifier:** `StateDB` requires an explicit `ShieldedVerifier` callback (`SetShieldedVerifier`) before executing shielded transfers or unshields; unconfigured nodes reject shielded transitions rather than bypassing proof checks. Production deployments must plug an audited zero-knowledge proof verifier before enabling public shielded transactions.
+- **Groth16 BN254 Circuit Verifier & Fail-Closed Default (`internal/zk`, `internal/state`, `internal/node`):** `zk.NewShieldedZKVerifier` integrates `consensys/gnark` Groth16 BN254 R1CS circuits (`ShieldCircuit`, `UnshieldCircuit`, `ShieldedTransferCircuit`) with canonical `< r` scalar enforcement (`Bytes32ToCanonicalFr`) and 2×128-bit digest/address binding inside `state.NewStrictShieldedVerifier`. Nodes remain **fail-closed by default** (`zk.enabled = false` -> `ErrShieldedPoolDisabled`) until explicitly configured with an operator-provisioned VerifyingKey bundle (`verifying_key_dir`, optional `verifying_key_sha3` pin). Public mainnet activation remains gated on an independent circuit audit and MPC trusted setup ceremony (Groth16 BN254 is pairing-based while L1 `ML-DSA-65`, `ML-KEM-768`, and `SHA-3-256` remain NIST Category-3 post-quantum).
 
 ---
 

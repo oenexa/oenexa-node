@@ -147,3 +147,28 @@ dht_rendezvous = "oenexa-custom-ns"
 		t.Fatalf("unexpected P2P DHT config: %+v", cfg.P2P)
 	}
 }
+
+func TestLoad_ZKOptionsAndDefaultFailClosed(t *testing.T) {
+	def := config.Default()
+	if def.ZK.Enabled || def.ZK.VerifyingKeyDir != "" || def.ZK.VerifyingKeySHA3 != "" {
+		t.Fatalf("expected fail-closed ZK defaults, got %+v", def.ZK)
+	}
+
+	toml := `
+[zk]
+enabled = true
+verifying_key_dir = "zk-keys"
+verifying_key_sha3 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+`
+	path := filepath.Join(t.TempDir(), "zk.toml")
+	if err := os.WriteFile(path, []byte(toml), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.ZK.Enabled || cfg.ZK.VerifyingKeyDir != "zk-keys" || len(cfg.ZK.VerifyingKeySHA3) != 64 {
+		t.Fatalf("unexpected ZK config: %+v", cfg.ZK)
+	}
+}
