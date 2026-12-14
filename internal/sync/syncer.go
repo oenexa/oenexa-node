@@ -26,15 +26,16 @@ var (
 
 // Syncer drives initial block download and ongoing chain catch-up.
 type Syncer struct {
-	engine       *consensus.Engine
-	st           *state.DB
-	store        *storage.BlockStore
-	stateStore   *storage.StateStore
-	pool         *mempool.Mempool
-	vs           *consensus.ValidatorSet
-	node         *p2p.Node
-	execVM       *vm.VM
-	validatorPub []byte // fallback key when ValidatorSet is unset in standalone unit tests
+	engine        *consensus.Engine
+	st            *state.DB
+	store         *storage.BlockStore
+	stateStore    *storage.StateStore
+	pool          *mempool.Mempool
+	vs            *consensus.ValidatorSet
+	delegationMgr *consensus.DelegationManager
+	node          *p2p.Node
+	execVM        *vm.VM
+	validatorPub  []byte // fallback key when ValidatorSet is unset in standalone unit tests
 
 	mu          sync.Mutex
 	peerHeights map[string]uint64 // peerID string → last seen height from peer
@@ -67,6 +68,13 @@ func (s *Syncer) SetValidatorSet(vs *consensus.ValidatorSet) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.vs = vs
+}
+
+// SetDelegationManager attaches the on-chain delegation manager updated on synced blocks.
+func (s *Syncer) SetDelegationManager(dm *consensus.DelegationManager) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.delegationMgr = dm
 }
 
 // SetMempool wires the mempool so committed transactions discovered during sync are purged.

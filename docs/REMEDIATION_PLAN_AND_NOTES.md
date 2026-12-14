@@ -5,13 +5,18 @@
 
 ---
 
-## 1. Roadmap Overview (3 Phases)
+## 1. Roadmap Overview (Phases 1–7)
 
 | Phase | Scope | Verified Checkpoint | Status |
 |:---|:---|:---|:---|
 | **Phase 1** | BFT Consensus Safety & Re-Proposal Liveness, WASM `else`/`end` Gas Bypass & Deploy Cost, Merkle Malleability Guard, EIP-1559 `fee.go` Deadlock & Genesis Cap, `StateDB`/`Syncer` Atomicity, Multisig Reentrancy & Owner Dedup, Sovereign Oracle Scaling & Quorum | `6e3ba51` (locked) | **Implemented & Verified** |
 | **Phase 2** | `internal/mpt` `VerifyProof` Single-Leaf/Exclusion Fix, Unified LevelDB `WriteSync` Atomicity (`statestore.go`), Mempool Cumulative Balance & Fast Dedup, P2P `TopicValidator`s + IPv6 `/48` Subnet Caps + `Syncer` Rotation, Argon2id Backup Derivation & Keystore AEAD AAD, Go `1.27.5` + `govulncheck` Remediation | `01aa3c5` (locked) | **Implemented & Verified** |
 | **Phase 3** | Shielded Witness/Value-Binding Verifier & Asymmetric Disclosure + Turnstile Overflow Guard (`internal/shielded`, `internal/state`), Rollup Fee Settlement/Strict Nonce/Queue Retention + Forced Inclusion/Challenge Window (`internal/rollup`), Rosetta Exact-64-Bit Integer Construction, Zero-Sum Validation & `/construction/parse` (`internal/rosetta`), Signed-Only/HTTPS Upgrades, Timelock Wraparound Fix & Clean Pre-Apply Shutdown (`internal/upgrade`, `internal/node`) | `8157761` (locked) | **Implemented & Verified** |
+| **Tooling & CI** | Incremental Delta Package Testing (`scripts/delta-check.sh`), Content-Addressed Task Stamps, Docs-Only Fast Path, CI Tool & Buildx GHA Caching | `b451cf0` (locked) | **Implemented & Verified** |
+| **Phase 4** | Exact-Once Validator Slashing & Jail Skipping (`SlashOnce`, `ProposerForRound`), `DelegationManager` Block/Sync/RPC Integration (`ApplyCommittedBlock`, `initRPC`), Epoch Voting-Power Rebalancing (`RebalanceEpoch`), Durable Consensus State Persistence (`"vset:state"`) | Current Sprint | **Implemented & Tested** |
+| **Phase 5** | Deterministic WASM (`f32`/`f64`/SIMD rejection + storage bounds), P2P WAN Discovery (Kademlia DHT/AutoNAT), Hardware `KMSSigner` Config/Backends, Native RPC TLS/Admin Separation | Planned | **Remaining** |
+| **Phase 6** | Fast State Snapshot Sync, LevelDB Block/Trie Pruning (`archive` vs. `pruned`), Category-A ONX Chain / ONX Protocol / ONX Network Documentation Alignment | Planned | **Remaining** |
+| **Phase 7** | Reproducible Benchmark Suite (Policy Sec. 21), Audited External SNARK/STARK `ZKCircuitVerifier`, Rollup Fraud-Proof `ChallengeBatch` Verification | Planned | **Remaining** |
 
 ---
 
@@ -110,3 +115,26 @@ Completed phases are locked at the verified commits above and do not require man
   * **Docs-Only Fast Path:** Commits/PRs changing only `*.md` / `docs/**` still verify line ceiling (`< 385` lines) and secret/cross-repo checks while skipping redundant Go builds, scanners, race/fuzz tests, Docker image builds, and VPS redeploys (keeping required `quality-and-tests` status green).
   * **Tool & Docker Layer Caching:** Caches `golangci-lint`, `gosec`, and `govulncheck` binaries + `~/.cache/golangci-lint` via `actions/cache@v4`, and enables GitHub Actions Buildx layer caching (`type=gha`) in `build-and-push`.
   * **Scoped PR Verification vs. Full Branch Gates:** Pull requests run `-race` tests and fuzz targets scoped via `delta-check.sh`, while pushes to `main`/`develop` and `workflow_dispatch` preserve the full uncached `-race` and fuzz smoke suites.
+
+---
+
+## 6. Phase 4 Detailed Implementation Notes (Validator Durability, Staking Sync & Epochs)
+
+* **`internal/consensus/{validator.go, validator_state.go, vote.go, engine.go, engine_commit.go, engine_proposal.go, engine_votes.go}`:**
+  * Exported canonical `EvidenceKey` in `vote.go` and implemented idempotent `ValidatorSet.SlashOnce` (plus `ExportState`/`RestoreState`) so equivocating validators are slashed exact-once across live commits, `Syncer` catch-up, `Engine.InjectBlock` re-hydration, and node reboots without resetting power to genesis defaults.
+  * Updated `ProposerForRound`, `produceBlock`, `ProcessProposal`, and `castVoteLocked` to skip/exclude jailed zero-power validators (`VotingPower == 0`) deterministically when active validators remain.
+  * Added `RebalanceEpoch(dm, DefaultStakePerVote)` deriving deterministic voting power from `basePower + floor(delegated / 1000 ONXC) - slashedCount`.
+* **`internal/consensus/{delegation.go, delegation_sync.go, delegation_rewards.go}`:**
+  * Added height-idempotent `DelegationManager.ApplyCommittedBlock` (synchronizing succeeded `TxStake`, `TxUnstake`, and `blk.Evidence` proportional slashing into pools and triggering `RebalanceEpoch` every `DefaultEpochBlocks = 100` blocks) plus `ExportState`/`RestoreState`.
+  * Unified proportional slashing in `SlashValidatorDelegations` through `slashDelegationsLocked`.
+* **`internal/storage/consensus_store.go`, `internal/sync/{syncer.go, sync_apply.go}`, & `internal/node/{node.go, init_consensus.go, init_network.go}`:**
+  * Added `StateStore.SaveConsensusSnapshot` / `LoadConsensusSnapshot` under dedicated key `"vset:state"` (leaving MPT trie roots untouched and 100% compatible with existing blocks).
+  * Extracted `initConsensus` into `internal/node/init_consensus.go`, restoring `ValidatorSet` and `DelegationManager` at startup, replaying any unapplied persisted chain blocks, persisting snapshots on live `OnBlockCommitted` and `Syncer.ApplyBlocks`, and wiring `api.SetDelegationManager(n.delegationMgr)` in `initRPC`.
+
+---
+
+## 7. Remaining Development Roadmap (Phases 5–7)
+
+1. **Phase 5 — Determinism, WAN P2P & Enterprise Key Custody:** Reject WASM `f32`/`f64`/SIMD opcodes + bound per-contract storage; enable optional libp2p Kademlia DHT/AutoNAT/Relay; wire `KMSSigner` remote/PKCS#11 backends and native RPC TLS/admin scopes.
+2. **Phase 6 — Storage Scalability & Policy Naming Alignment:** Implement fast verifiable state-snapshot sync, LevelDB history/trie pruning (`archive` vs. `pruned`), and Category-A ONX Chain / ONX Protocol / ONX Network documentation updates.
+3. **Phase 7 — Benchmarks & Audited Zero-Knowledge / Rollup Activation:** Deliver reproducible multi-node benchmarks (Policy Sec. 21), attach an externally audited SNARK/STARK `ZKCircuitVerifier`, and replace `L1Bridge.ChallengeBatch`'s unverified rollback with state-transition fraud-proof verification before exposing L2 rollup routes.

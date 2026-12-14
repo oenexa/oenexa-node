@@ -54,6 +54,7 @@ type Node struct {
 	stateDB         *storage.DB
 	p2pNode         *p2p.Node
 	engine          *consensus.Engine
+	delegationMgr   *consensus.DelegationManager
 	execVM          *vm.VM
 	syncer          *chainsync.Syncer
 	rpcServer       *rpc.Server

@@ -18,7 +18,6 @@ import (
 	"github.com/oenexa/oenexa/internal/crypto"
 	"github.com/oenexa/oenexa/internal/p2p"
 	"github.com/oenexa/oenexa/internal/rpc"
-	"github.com/oenexa/oenexa/internal/state"
 	chainsync "github.com/oenexa/oenexa/internal/sync"
 	"github.com/oenexa/oenexa/internal/upgrade"
 )
@@ -108,48 +107,6 @@ func (n *Node) initUpgrade(validators []*consensus.Validator) error {
 	return nil
 }
 
-func (n *Node) initConsensus(chain []*core.Block, vs *consensus.ValidatorSet, chainID uint64) error {
-	hwmPath := resolveDataPath(n.cfg.Node.DataDir, "validator_hwm.json")
-	signer, err := consensus.OpenPersistentLocalSigner(n.wallet.Address, n.wallet.PublicKey, n.wallet.PrivateKey, hwmPath)
-	if err != nil {
-		return fmt.Errorf("open persistent validator signer: %w", err)
-	}
-
-	n.engine = consensus.NewEngineWithSigner(
-		signer, vs, n.st, n.pool, chain[0], n.execVM, n.upgradeMgr,
-	)
-	n.pool.SetChainID(chainID)
-	n.engine.SetChainID(chainID)
-	n.engine.SetBlockLoaders(n.blockStore.GetBlockByHeight, n.blockStore.GetBlock)
-	n.engine.OnBlockCommitted = func(blk *core.Block, results []*state.TxResult) error {
-		receipts := BuildReceipts(blk, results)
-		if n.blockStore != nil {
-			if err := n.blockStore.PutBlockWithReceipts(blk, receipts); err != nil {
-				return fmt.Errorf("persist committed block %d: %w", blk.Header.Height, err)
-			}
-		}
-		if n.stateStore != nil {
-			if err := n.stateStore.SaveState(n.st); err != nil {
-				return fmt.Errorf("persist committed state %d: %w", blk.Header.Height, err)
-			}
-		}
-		if n.blockStore != nil {
-			if err := n.blockStore.UpdateTip(blk.Header.Height, blk.Hash); err != nil {
-				return fmt.Errorf("persist tip %d: %w", blk.Header.Height, err)
-			}
-		}
-		return nil
-	}
-
-	// Re-inject persisted blocks into the consensus engine sliding window.
-	for i := 1; i < len(chain); i++ {
-		if chain[i] != nil {
-			n.engine.InjectBlock(chain[i])
-		}
-	}
-	return nil
-}
-
 func (n *Node) initP2PAndSync(vs *consensus.ValidatorSet, chainID uint64) {
 	listenAddr := n.cfg.P2P.ListenAddr
 	if listenAddr == "" {
@@ -176,6 +133,9 @@ func (n *Node) initP2PAndSync(vs *consensus.ValidatorSet, chainID uint64) {
 	n.syncer = chainsync.New(n.engine, n.st, n.blockStore, n.p2pNode, n.execVM, n.wallet.PublicKey)
 	n.syncer.SetChainID(chainID)
 	n.syncer.SetValidatorSet(vs)
+	if n.delegationMgr != nil {
+		n.syncer.SetDelegationManager(n.delegationMgr)
+	}
 	n.syncer.SetMempool(n.pool)
 	n.syncer.SetStateStore(n.stateStore)
 }
@@ -309,6 +269,9 @@ func (n *Node) initRPC(chainID uint64) {
 	api := rpc.NewAPI(n.engine, n.st, n.pool, n.execVM, peersFn, upgrade.Current().String())
 	api.SetChainID(chainID)
 	api.SetBlockStore(n.blockStore)
+	if n.delegationMgr != nil {
+		api.SetDelegationManager(n.delegationMgr)
+	}
 
 	netName := "mainnet"
 	if n.cfg.Chain.NetworkID == 2 {

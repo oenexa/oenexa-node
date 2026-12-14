@@ -48,7 +48,7 @@ func (e *Engine) ProcessVote(v *Vote) error {
 					HashB:     v.BlockHash,
 					SigB:      append([]byte(nil), v.Signature...),
 				}
-				key := evidenceKey(ev)
+				key := EvidenceKey(ev)
 				if !e.appliedEvidence[key] {
 					e.pendingEvidence[key] = ev
 				}
@@ -77,9 +77,11 @@ func (e *Engine) ProcessVote(v *Vote) error {
 }
 
 func (e *Engine) castVoteLocked(voteType uint8, height uint64, hash [crypto.HashSize]byte) {
-	// Non-validator observer full nodes must never sign or broadcast BFT votes.
-	if e.validatorSet != nil && !e.validatorSet.Contains(e.validatorAddr) {
-		return
+	// Non-validator observer nodes and jailed (0-power) validators must not cast BFT votes.
+	if e.validatorSet != nil {
+		if self := e.validatorSet.Get(e.validatorAddr); self == nil || self.VotingPower == 0 {
+			return
+		}
 	}
 	v := &Vote{
 		Type:      voteType,

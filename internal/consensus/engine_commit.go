@@ -30,7 +30,7 @@ func (e *Engine) produceBlock(_ context.Context) error {
 
 	height := e.heightLocked()
 	proposer := e.validatorSet.ProposerForRound(height, e.round)
-	if proposer == nil || proposer.Address != e.validatorAddr {
+	if proposer == nil || proposer.VotingPower == 0 || proposer.Address != e.validatorAddr {
 		return nil
 	}
 	if e.step != StepPropose {
@@ -100,10 +100,6 @@ func (e *Engine) collectEvidenceLocked() []core.EquivocationEvidence {
 	return out
 }
 
-func evidenceKey(ev core.EquivocationEvidence) string {
-	return fmt.Sprintf("%s:%d:%d:%d", crypto.ToHex(ev.Voter), ev.Height, ev.Round, ev.VoteType)
-}
-
 func (e *Engine) verifyEvidenceLocked(ev core.EquivocationEvidence, currentHeight uint64) error {
 	if ev.HashA == ev.HashB {
 		return fmt.Errorf("equivocation hashes are identical")
@@ -114,7 +110,7 @@ func (e *Engine) verifyEvidenceLocked(ev core.EquivocationEvidence, currentHeigh
 	if !e.validatorSet.Contains(ev.Voter) {
 		return fmt.Errorf("evidence voter not in validator set")
 	}
-	if e.appliedEvidence[evidenceKey(ev)] {
+	if e.appliedEvidence[EvidenceKey(ev)] {
 		return fmt.Errorf("duplicate equivocation evidence already applied")
 	}
 	vA := &Vote{
@@ -184,9 +180,9 @@ func (e *Engine) commitWithResultsLocked(blk *core.Block, snap *state.DB, result
 	}
 
 	for _, ev := range blk.Evidence {
-		k := evidenceKey(ev)
+		k := EvidenceKey(ev)
 		if !e.appliedEvidence[k] {
-			e.validatorSet.Slash(ev.Voter, 1)
+			e.validatorSet.SlashOnce(k, ev.Voter, 1)
 			e.appliedEvidence[k] = true
 			delete(e.pendingEvidence, k)
 		}

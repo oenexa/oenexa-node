@@ -156,12 +156,14 @@ type ValidatorPool struct {
 // DelegationManager orchestrates on-chain pooled delegation, reward distribution,
 // unbonding queues, and slashing propagation.
 type DelegationManager struct {
-	mu             sync.RWMutex
-	unbondingDelay uint64
-	validatorSet   *ValidatorSet
-	delegations    map[string]map[string]*Delegation // delegatorHex -> validatorHex -> Delegation
-	validatorPools map[string]*ValidatorPool         // validatorHex -> ValidatorPool
-	unbondingQueue []*UnbondingEntry
+	mu                sync.RWMutex
+	unbondingDelay    uint64
+	validatorSet      *ValidatorSet
+	delegations       map[string]map[string]*Delegation // delegatorHex -> validatorHex -> Delegation
+	validatorPools    map[string]*ValidatorPool         // validatorHex -> ValidatorPool
+	unbondingQueue    []*UnbondingEntry
+	lastAppliedHeight uint64
+	appliedEvidence   map[string]bool
 }
 
 // NewDelegationManager creates a new staking delegation manager.
@@ -170,11 +172,12 @@ func NewDelegationManager(vs *ValidatorSet, unbondingDelay uint64) *DelegationMa
 		unbondingDelay = DefaultUnbondingDelayBlocks
 	}
 	dm := &DelegationManager{
-		unbondingDelay: unbondingDelay,
-		validatorSet:   vs,
-		delegations:    make(map[string]map[string]*Delegation),
-		validatorPools: make(map[string]*ValidatorPool),
-		unbondingQueue: make([]*UnbondingEntry, 0),
+		unbondingDelay:  unbondingDelay,
+		validatorSet:    vs,
+		delegations:     make(map[string]map[string]*Delegation),
+		validatorPools:  make(map[string]*ValidatorPool),
+		unbondingQueue:  make([]*UnbondingEntry, 0),
+		appliedEvidence: make(map[string]bool),
 	}
 
 	// Initialize pools for validators in the active set

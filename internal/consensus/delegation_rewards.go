@@ -112,37 +112,7 @@ func (dm *DelegationManager) ClaimRewards(st *state.DB, delegator [crypto.Addres
 func (dm *DelegationManager) SlashValidatorDelegations(valAddr [crypto.AddressSize]byte, penaltyPercent uint64) uint64 {
 	dm.mu.Lock()
 	defer dm.mu.Unlock()
-
-	valHex := crypto.ToHex(valAddr)
-	pool, exists := dm.validatorPools[valHex]
-	if !exists || pool.TotalDelegated == 0 {
-		return 0
-	}
-
-	if penaltyPercent > 100 {
-		penaltyPercent = 100
-	}
-	var totalSlashed uint64
-	delKeys := make([]string, 0, len(dm.delegations))
-	for k := range dm.delegations {
-		delKeys = append(delKeys, k)
-	}
-	sort.Strings(delKeys)
-	for _, delKey := range delKeys {
-		userDels := dm.delegations[delKey]
-		if d, ok := userDels[valHex]; ok && d.Amount > 0 {
-			penalty := mulDiv64(d.Amount, penaltyPercent, 100)
-			d.Amount -= penalty
-			totalSlashed = addSaturating64(totalSlashed, penalty)
-		}
-	}
-
-	if pool.TotalDelegated >= totalSlashed {
-		pool.TotalDelegated -= totalSlashed
-	} else {
-		pool.TotalDelegated = 0
-	}
-	return totalSlashed
+	return dm.slashDelegationsLocked(valAddr, penaltyPercent)
 }
 
 // GetDelegations returns all active delegations for an address.

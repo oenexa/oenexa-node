@@ -3,7 +3,9 @@ package consensus
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 
+	"github.com/oenexa/oenexa/internal/core"
 	"github.com/oenexa/oenexa/internal/crypto"
 )
 
@@ -21,6 +23,11 @@ type Vote struct {
 	Voter     [crypto.AddressSize]byte
 	PublicKey []byte // ML-DSA-65 public key
 	Signature []byte
+}
+
+// EvidenceKey returns the deterministic deduplication key for a validator equivocation proof.
+func EvidenceKey(ev core.EquivocationEvidence) string {
+	return fmt.Sprintf("%s:%d:%d:%d", crypto.ToHex(ev.Voter), ev.Height, ev.Round, ev.VoteType)
 }
 
 // payload returns the canonical bytes that are signed.

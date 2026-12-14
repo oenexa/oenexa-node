@@ -21,6 +21,7 @@ func (s *Syncer) ApplyBlocks(blocks []*core.Block) {
 	}
 	s.mu.Lock()
 	vs := s.vs
+	dm := s.delegationMgr
 	pool := s.pool
 	stateStore := s.stateStore
 	s.mu.Unlock()
@@ -105,6 +106,7 @@ func (s *Syncer) ApplyBlocks(blocks []*core.Block) {
 
 		var snap *state.DB
 		var receipts []*storage.TxReceipt
+		var txResults []*state.TxResult
 		var totalGas, totalBurned, totalTip uint64
 		var burnedFees, reward uint64
 
@@ -112,6 +114,7 @@ func (s *Syncer) ApplyBlocks(blocks []*core.Block) {
 			snap = s.st.Snapshot()
 			execBaseFee := prev.Header.BaseFee
 			receipts = make([]*storage.TxReceipt, len(blk.Txs))
+			txResults = make([]*state.TxResult, len(blk.Txs))
 			execFailed := false
 
 			for i, tx := range blk.Txs {
@@ -121,6 +124,7 @@ func (s *Syncer) ApplyBlocks(blocks []*core.Block) {
 					execFailed = true
 					break
 				}
+				txResults[i] = res
 				totalGas += res.GasUsed
 				totalBurned += res.BurnedFee
 				totalTip += res.ValidatorTip
@@ -230,10 +234,20 @@ func (s *Syncer) ApplyBlocks(blocks []*core.Block) {
 			}
 		}
 
-		// Apply validator set slash after durable commit.
+		// Apply exact-once validator set slash, update delegations/epochs, and persist consensus state.
 		if vs != nil {
 			for _, ev := range blk.Evidence {
-				vs.Slash(ev.Voter, 1)
+				vs.SlashOnce(consensus.EvidenceKey(ev), ev.Voter, 1)
+			}
+		}
+		if dm != nil {
+			dm.ApplyCommittedBlock(blk, txResults, consensus.DefaultEpochBlocks)
+		}
+		if stateStore != nil && (vs != nil || dm != nil) {
+			if rawSnap, err := consensus.MarshalConsensusSnapshot(vs, dm); err != nil {
+				log.Printf("[sync] marshal consensus snapshot h=%d: %v", blk.Header.Height, err)
+			} else if err := stateStore.SaveConsensusSnapshot(rawSnap); err != nil {
+				log.Printf("[sync] save consensus snapshot h=%d: %v", blk.Header.Height, err)
 			}
 		}
 

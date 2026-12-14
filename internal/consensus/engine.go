@@ -241,6 +241,16 @@ func (e *Engine) Signer() ValidatorSigner {
 	return e.signer
 }
 
+// ValidatorSet returns the consensus engine's active validator set.
+func (e *Engine) ValidatorSet() *ValidatorSet {
+	if e == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.validatorSet
+}
+
 // Run starts the block-production loop; it blocks until ctx is canceled.
 func (e *Engine) Run(ctx context.Context) {
 	ticker := time.NewTicker(blockInterval)
@@ -271,9 +281,12 @@ func (e *Engine) InjectBlock(blk *core.Block) {
 	defer e.mu.Unlock()
 	if blk != nil {
 		for _, ev := range blk.Evidence {
-			k := evidenceKey(ev)
+			k := EvidenceKey(ev)
 			e.appliedEvidence[k] = true
 			delete(e.pendingEvidence, k)
+			if e.validatorSet != nil {
+				e.validatorSet.SlashOnce(k, ev.Voter, 1)
+			}
 		}
 	}
 	e.appendChainLocked(blk)

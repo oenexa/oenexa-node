@@ -17,10 +17,13 @@ type Validator struct {
 
 // ValidatorSet is a thread-safe validator set for a given epoch.
 type ValidatorSet struct {
-	mu           sync.RWMutex
-	validators   []*Validator
-	totalPower   uint64
-	addressIndex map[string]int
+	mu             sync.RWMutex
+	validators     []*Validator
+	totalPower     uint64
+	addressIndex   map[string]int
+	basePowers     map[string]uint64
+	slashedCounts  map[string]uint64
+	appliedSlashes map[string]bool
 }
 
 // NewValidatorSet creates a ValidatorSet from a slice of Validators.
@@ -30,6 +33,7 @@ func NewValidatorSet(validators []*Validator) (*ValidatorSet, error) {
 	}
 	var total uint64
 	idx := make(map[string]int, len(validators))
+	basePowers := make(map[string]uint64, len(validators))
 	for i, v := range validators {
 		if v == nil {
 			return nil, errors.New("nil validator in validator set")
@@ -39,6 +43,7 @@ func NewValidatorSet(validators []*Validator) (*ValidatorSet, error) {
 			return nil, errors.New("duplicate validator address")
 		}
 		idx[key] = i
+		basePowers[key] = v.VotingPower
 		var carry uint64
 		total, carry = bits.Add64(total, v.VotingPower, 0)
 		if carry != 0 {
@@ -46,9 +51,12 @@ func NewValidatorSet(validators []*Validator) (*ValidatorSet, error) {
 		}
 	}
 	return &ValidatorSet{
-		validators:   validators,
-		totalPower:   total,
-		addressIndex: idx,
+		validators:     validators,
+		totalPower:     total,
+		addressIndex:   idx,
+		basePowers:     basePowers,
+		slashedCounts:  make(map[string]uint64),
+		appliedSlashes: make(map[string]bool),
 	}, nil
 }
 
@@ -83,19 +91,26 @@ func (vs *ValidatorSet) Proposer(height uint64) *Validator {
 	return vs.ProposerForRound(height, 0)
 }
 
-// ProposerForRound returns the validator responsible for proposing at height+round
-// so offline or Byzantine proposers are rotated cleanly on view-change.
+// ProposerForRound returns the validator responsible for proposing at height+round,
+// skipping jailed/zero-power validators whenever active power remains.
 func (vs *ValidatorSet) ProposerForRound(height uint64, round uint32) *Validator {
 	if vs == nil {
 		return nil
 	}
 	vs.mu.RLock()
 	defer vs.mu.RUnlock()
-	if len(vs.validators) == 0 {
+	n := uint64(len(vs.validators))
+	if n == 0 {
 		return nil
 	}
-	idx := (height + uint64(round)) % uint64(len(vs.validators))
-	return vs.validators[idx]
+	start := (height + uint64(round)) % n
+	for off := uint64(0); off < n; off++ {
+		cand := vs.validators[(start+off)%n]
+		if cand.VotingPower > 0 {
+			return cand
+		}
+	}
+	return vs.validators[start]
 }
 
 // Get returns the validator with the given address or nil.
@@ -152,16 +167,35 @@ func (vs *ValidatorSet) TotalPower() uint64 {
 // Slash reduces a validator's voting power by penalty.
 // Returns true if the validator was found and slashed.
 func (vs *ValidatorSet) Slash(addr [crypto.AddressSize]byte, penalty uint64) bool {
+	return vs.SlashOnce("", addr, penalty)
+}
+
+// SlashOnce idempotently slashes a validator for a given evidenceKey (when non-empty).
+// Duplicate calls with the same evidenceKey return false without double-slashing.
+func (vs *ValidatorSet) SlashOnce(evidenceKey string, addr [crypto.AddressSize]byte, penalty uint64) bool {
 	if vs == nil {
 		return false
 	}
 	vs.mu.Lock()
 	defer vs.mu.Unlock()
+	if evidenceKey != "" && vs.appliedSlashes[evidenceKey] {
+		return false
+	}
 	key := crypto.ToHex(addr)
 	idx, ok := vs.addressIndex[key]
 	if !ok {
 		return false
 	}
+	if vs.appliedSlashes == nil {
+		vs.appliedSlashes = make(map[string]bool)
+	}
+	if vs.slashedCounts == nil {
+		vs.slashedCounts = make(map[string]uint64)
+	}
+	if evidenceKey != "" {
+		vs.appliedSlashes[evidenceKey] = true
+	}
+	vs.slashedCounts[key] = addSaturating64(vs.slashedCounts[key], penalty)
 	val := vs.validators[idx]
 	if penalty > val.VotingPower {
 		penalty = val.VotingPower

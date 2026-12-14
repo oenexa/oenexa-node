@@ -32,8 +32,9 @@ func (e *Engine) ProcessProposal(blk *core.Block) error {
 	}
 
 	proposer := e.validatorSet.ProposerForRound(height, e.round)
-	if proposer == nil || blk.Header.ValidatorAddr != proposer.Address {
+	if proposer == nil || proposer.VotingPower == 0 || blk.Header.ValidatorAddr != proposer.Address {
 		if other := e.validatorSet.Get(blk.Header.ValidatorAddr); other != nil &&
+			other.VotingPower > 0 &&
 			len(other.PublicKey) == crypto.PublicKeySize &&
 			blk.VerifyValidatorSig(other.PublicKey) == nil {
 			return ErrWrongRoundProposer
