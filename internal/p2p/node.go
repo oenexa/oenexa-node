@@ -100,6 +100,11 @@ type Node struct {
 
 // NewNode creates a libp2p node with active ConnectionGater anti-Sybil/eclipse defense.
 func NewNode(local *Identity, listenPort int) (*Node, error) {
+	return NewNodeWithOptions(local, NodeOptions{ListenPort: listenPort})
+}
+
+// NewNodeWithOptions creates a libp2p node with WAN NAT/relay/external-address configuration.
+func NewNodeWithOptions(local *Identity, opts NodeOptions) (*Node, error) {
 	if local == nil {
 		return nil, errors.New("p2p identity cannot be nil")
 	}
@@ -119,7 +124,7 @@ func NewNode(local *Identity, listenPort int) (*Node, error) {
 		listenHost = "127.0.0.1"
 		loopbackOnly = true
 	}
-	listenAddr := fmt.Sprintf("/ip4/%s/tcp/%d", listenHost, listenPort)
+	listenAddr := fmt.Sprintf("/ip4/%s/tcp/%d", listenHost, opts.ListenPort)
 
 	cm, err := connmgr.NewConnManager(50, 200, connmgr.WithGracePeriod(time.Minute))
 	if err != nil {
@@ -139,7 +144,11 @@ func NewNode(local *Identity, listenPort int) (*Node, error) {
 	n.rm = NewReputationManager(n)
 	gater := &banGater{node: n}
 
-	h, err := libp2p.New(
+	wanOpts, err := buildWANLibp2pOptions(opts, loopbackOnly)
+	if err != nil {
+		return nil, err
+	}
+	hostOpts := []libp2p.Option{
 		libp2p.ListenAddrStrings(listenAddr),
 		libp2p.Identity(privKey),
 		libp2p.DefaultTransports,
@@ -147,7 +156,10 @@ func NewNode(local *Identity, listenPort int) (*Node, error) {
 		libp2p.DefaultMuxers,
 		libp2p.ConnectionManager(cm),
 		libp2p.ConnectionGater(gater),
-	)
+	}
+	hostOpts = append(hostOpts, wanOpts...)
+
+	h, err := libp2p.New(hostOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("libp2p.New: %w", err)
 	}

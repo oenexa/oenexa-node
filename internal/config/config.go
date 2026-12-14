@@ -18,6 +18,7 @@ type Config struct {
 	Storage StorageConfig `toml:"storage"`
 	Metrics MetricsConfig `toml:"metrics"`
 	Upgrade UpgradeConfig `toml:"upgrade"`
+	KMS     KMSConfig     `toml:"kms"`
 }
 
 // ChainConfig holds chain-identity settings (cannot be changed after genesis).
@@ -56,16 +57,28 @@ type P2PConfig struct {
 	BootstrapPeers []string `toml:"bootstrap_peers"`
 	// MaxPeers is the upper bound on simultaneous peer connections.
 	MaxPeers int `toml:"max_peers"`
+	// EnableNAT enables UPnP NATPortMap, AutoNAT reachability service, and hole punching on public nodes.
+	EnableNAT bool `toml:"enable_nat"`
+	// StaticRelays lists multiaddrs of relay peers for AutoRelay behind symmetric NATs.
+	StaticRelays []string `toml:"static_relays"`
 }
 
-// RPCConfig configures the JSON-RPC HTTP server.
+// RPCConfig configures the JSON-RPC HTTP/HTTPS server.
 type RPCConfig struct {
 	// Enabled toggles the RPC server.
 	Enabled bool `toml:"enabled"`
-	// ListenAddr is the HTTP bind address, e.g. "127.0.0.1:8545".
+	// ListenAddr is the HTTP/HTTPS bind address, e.g. "127.0.0.1:8545".
 	ListenAddr string `toml:"listen_addr"`
-	// AuthToken enables optional HTTP Bearer token authentication for RPC/Rosetta routes.
+	// AuthToken enables optional HTTP Bearer token authentication for all non-probe RPC/Rosetta routes.
 	AuthToken string `toml:"auth_token"`
+	// AdminToken enables separate Bearer token authentication for administrative RPC methods.
+	AdminToken string `toml:"admin_token"`
+	// AdminMethods overrides the default administrative method list protected by AdminToken.
+	AdminMethods []string `toml:"admin_methods"`
+	// TLSCertFile enables native HTTPS when paired with TLSKeyFile.
+	TLSCertFile string `toml:"tls_cert_file"`
+	// TLSKeyFile is the PEM private key path paired with TLSCertFile.
+	TLSKeyFile string `toml:"tls_key_file"`
 	// CORSOrigins is a list of allowed CORS origins.
 	CORSOrigins []string `toml:"cors_origins"`
 	// ReadTimeout is the per-request read deadline.
@@ -106,6 +119,18 @@ type UpgradeConfig struct {
 	MinActivationDelay uint64 `toml:"min_activation_delay"`
 	// Disabled is derived from an explicitly empty release_url in the TOML file.
 	Disabled bool `toml:"-"`
+}
+
+// KMSConfig configures remote Cloud KMS / HSM hardware validator signing.
+type KMSConfig struct {
+	Enabled   bool     `toml:"enabled"`
+	Endpoint  string   `toml:"endpoint"`
+	KeyURI    string   `toml:"key_uri"`
+	AuthToken string   `toml:"auth_token"`
+	TLSCACert string   `toml:"tls_ca_cert"`
+	TLSCert   string   `toml:"tls_cert"`
+	TLSKey    string   `toml:"tls_key"`
+	Timeout   duration `toml:"timeout"`
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

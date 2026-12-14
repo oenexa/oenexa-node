@@ -31,7 +31,11 @@ type VM struct {
 
 // NewVM creates a new VM and registers the OENEXA host module.
 func NewVM(ctx context.Context) (*VM, error) {
+	features := api.CoreFeaturesV2.
+		SetEnabled(api.CoreFeatureSIMD, false).
+		SetEnabled(api.CoreFeatureNonTrappingFloatToIntConversion, false)
 	cfg := wazero.NewRuntimeConfig().
+		WithCoreFeatures(features).
 		WithCloseOnContextDone(true).
 		WithMemoryLimitPages(MaxMemoryPages)
 	rt := wazero.NewRuntimeWithConfig(ctx, cfg)

@@ -13,10 +13,8 @@ type wasmSection struct {
 	payload []byte
 }
 
-// InstrumentGas parses a valid WASM binary and injects deterministic basic-block
-// gas calls to imported `env.__onxc_gas(i64)` at function entries and inside all
-// blocks/loops/branches so infinite loops and tight compute terminate identically
-// across validators without relying on non-deterministic wall-clock timeouts.
+// InstrumentGas parses a valid WASM binary, rejects non-deterministic floating-point/SIMD
+// types and instructions, and injects deterministic basic-block gas calls to `env.__onxc_gas(i64)`.
 func InstrumentGas(code []byte) ([]byte, error) {
 	if len(code) < 8 || !bytes.Equal(code[:8], []byte{0x00, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00}) {
 		return nil, errors.New("invalid WASM magic/version")
@@ -42,6 +40,24 @@ func InstrumentGas(code []byte) ([]byte, error) {
 			hasCode = true
 		}
 		sections = append(sections, wasmSection{id: secID, payload: payload})
+	}
+
+	// Always validate Type, Import, and Global sections for non-deterministic types/ops even if Code is empty.
+	for i := range sections {
+		switch sections[i].id {
+		case 1:
+			if err := validateTypeSectionDeterminism(sections[i].payload); err != nil {
+				return nil, fmt.Errorf("type section: %w", err)
+			}
+		case 2:
+			if err := validateImportSectionDeterminism(sections[i].payload); err != nil {
+				return nil, fmt.Errorf("import section: %w", err)
+			}
+		case 6:
+			if err := validateGlobalSectionDeterminism(sections[i].payload); err != nil {
+				return nil, fmt.Errorf("global section: %w", err)
+			}
+		}
 	}
 
 	// Empty modules with no function bodies cannot execute any instructions or loops.
@@ -212,56 +228,17 @@ func appendGasImport(payload []byte, gasTypeIdx uint32) ([]byte, uint32, error) 
 	}
 	var funcImports uint32
 	for i := uint32(0); i < cnt; i++ {
-		modName, n, err := readName(payload[pos:])
+		nextPos, isFunc, modName, fieldName, err := skipAndValidateImportEntry(payload, pos)
 		if err != nil {
 			return nil, 0, err
 		}
-		pos += n
-		fieldName, n, err := readName(payload[pos:])
-		if err != nil {
-			return nil, 0, err
-		}
-		pos += n
 		if modName == "env" && fieldName == gasImportName {
 			return nil, 0, errors.New("contract must not manually import internal metering hook")
 		}
-		if pos >= len(payload) {
-			return nil, 0, errors.New("truncated import kind")
-		}
-		kind := payload[pos]
-		pos++
-		switch kind {
-		case 0x00: // func
-			_, n, err := readULEB128(payload[pos:])
-			if err != nil {
-				return nil, 0, err
-			}
-			pos += n
+		if isFunc {
 			funcImports++
-		case 0x01: // table
-			if pos >= len(payload) {
-				return nil, 0, errors.New("truncated table import")
-			}
-			pos++ // elemtype
-			n, err := skipLimits(payload[pos:])
-			if err != nil {
-				return nil, 0, err
-			}
-			pos += n
-		case 0x02: // mem
-			n, err := skipLimits(payload[pos:])
-			if err != nil {
-				return nil, 0, err
-			}
-			pos += n
-		case 0x03: // global
-			if pos+2 > len(payload) {
-				return nil, 0, errors.New("truncated global import")
-			}
-			pos += 2
-		default:
-			return nil, 0, fmt.Errorf("unknown import kind %d", kind)
 		}
+		pos = nextPos
 	}
 
 	var out []byte

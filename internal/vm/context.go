@@ -14,6 +14,12 @@ var ErrOutOfGas = errors.New("out of gas")
 // ErrFunctionNotFound indicates an optional entrypoint (such as _init) is not exported.
 var ErrFunctionNotFound = errors.New("exported function not found")
 
+// ErrStorageQuotaExceeded is returned when a contract call exceeds MaxStorageWritesPerCall distinct slots.
+var ErrStorageQuotaExceeded = errors.New("contract storage write quota exceeded")
+
+// MaxStorageWritesPerCall bounds distinct contract storage slots written in a single call.
+const MaxStorageWritesPerCall = 1024
+
 // ExecCtxKey is the context key for ExecutionContext.
 type ExecCtxKey struct{}
 
@@ -27,18 +33,39 @@ type StateAccessor interface {
 
 // ExecutionContext holds the runtime environment for a single contract call.
 type ExecutionContext struct {
-	State        StateAccessor
-	ContractAddr [crypto.AddressSize]byte
-	CallerAddr   [crypto.AddressSize]byte
-	Value        uint64 // ONXC (in nano-ONXC) sent with the call
-	BlockHeight  uint64
-	BlockTime    int64
-	GasLimit     uint64
-	GasUsed      uint64 // Host operation gas
-	StepsUsed    uint64 // Deterministic WASM instruction / branch gas
-	ReadOnly     bool
+	State         StateAccessor
+	ContractAddr  [crypto.AddressSize]byte
+	CallerAddr    [crypto.AddressSize]byte
+	Value         uint64 // ONXC (in nano-ONXC) sent with the call
+	BlockHeight   uint64
+	BlockTime     int64
+	GasLimit      uint64
+	GasUsed       uint64 // Host operation gas
+	StepsUsed     uint64 // Deterministic WASM instruction / branch gas
+	ReadOnly      bool
+	storageWrites map[uint32]struct{}
 
 	lastErr error
+}
+
+// RecordStorageWrite tracks distinct storage slots modified in this call and rejects
+// calls that exceed MaxStorageWritesPerCall.
+func (ec *ExecutionContext) RecordStorageWrite(slot uint32) error {
+	if ec == nil {
+		return ErrOutOfGas
+	}
+	if ec.storageWrites == nil {
+		ec.storageWrites = make(map[uint32]struct{})
+	}
+	if _, exists := ec.storageWrites[slot]; exists {
+		return nil
+	}
+	if len(ec.storageWrites) >= MaxStorageWritesPerCall {
+		ec.lastErr = ErrStorageQuotaExceeded
+		return ErrStorageQuotaExceeded
+	}
+	ec.storageWrites[slot] = struct{}{}
+	return nil
 }
 
 // UseGas charges host-call gas safely without uint64 overflow, bounded by GasLimit.

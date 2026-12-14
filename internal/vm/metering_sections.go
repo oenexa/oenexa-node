@@ -60,6 +60,9 @@ func shiftGlobalInitFuncs(payload []byte, threshold uint32) ([]byte, error) {
 		if pos+2 > len(payload) {
 			return nil, errors.New("truncated global")
 		}
+		if isNonDeterministicValType(payload[pos]) {
+			return nil, errNonDeterministicWASM
+		}
 		out = append(out, payload[pos], payload[pos+1])
 		pos += 2
 		expr, n, err := copyAndShiftInitExpr(payload[pos:], threshold)
@@ -146,18 +149,8 @@ func copyAndShiftInitExpr(data []byte, threshold uint32) ([]byte, int, error) {
 			}
 			out = append(out, data[pos:pos+n]...)
 			pos += n
-		case 0x43:
-			if pos+4 > len(data) {
-				return nil, 0, errors.New("truncated f32.const")
-			}
-			out = append(out, data[pos:pos+4]...)
-			pos += 4
-		case 0x44:
-			if pos+8 > len(data) {
-				return nil, 0, errors.New("truncated f64.const")
-			}
-			out = append(out, data[pos:pos+8]...)
-			pos += 8
+		case 0x43, 0x44: // f32.const, f64.const
+			return nil, 0, errNonDeterministicWASM
 		case 0x23, 0xd0: // global.get / ref.null
 			_, n, err := readULEB128(data[pos:])
 			if err != nil {

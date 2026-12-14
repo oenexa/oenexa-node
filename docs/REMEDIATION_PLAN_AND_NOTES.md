@@ -13,9 +13,9 @@
 | **Phase 2** | `internal/mpt` `VerifyProof` Single-Leaf/Exclusion Fix, Unified LevelDB `WriteSync` Atomicity (`statestore.go`), Mempool Cumulative Balance & Fast Dedup, P2P `TopicValidator`s + IPv6 `/48` Subnet Caps + `Syncer` Rotation, Argon2id Backup Derivation & Keystore AEAD AAD, Go `1.27.5` + `govulncheck` Remediation | `01aa3c5` (locked) | **Implemented & Verified** |
 | **Phase 3** | Shielded Witness/Value-Binding Verifier & Asymmetric Disclosure + Turnstile Overflow Guard (`internal/shielded`, `internal/state`), Rollup Fee Settlement/Strict Nonce/Queue Retention + Forced Inclusion/Challenge Window (`internal/rollup`), Rosetta Exact-64-Bit Integer Construction, Zero-Sum Validation & `/construction/parse` (`internal/rosetta`), Signed-Only/HTTPS Upgrades, Timelock Wraparound Fix & Clean Pre-Apply Shutdown (`internal/upgrade`, `internal/node`) | `8157761` (locked) | **Implemented & Verified** |
 | **Tooling & CI** | Incremental Delta Package Testing (`scripts/delta-check.sh`), Content-Addressed Task Stamps, Docs-Only Fast Path, CI Tool & Buildx GHA Caching | `b451cf0` (locked) | **Implemented & Verified** |
-| **Phase 4** | Exact-Once Validator Slashing & Jail Skipping (`SlashOnce`, `ProposerForRound`), `DelegationManager` Block/Sync/RPC Integration (`ApplyCommittedBlock`, `initRPC`), Epoch Voting-Power Rebalancing (`RebalanceEpoch`), Durable Consensus State Persistence (`"vset:state"`) | Current Sprint | **Implemented & Tested** |
-| **Phase 5** | Deterministic WASM (`f32`/`f64`/SIMD rejection + storage bounds), P2P WAN Discovery (Kademlia DHT/AutoNAT), Hardware `KMSSigner` Config/Backends, Native RPC TLS/Admin Separation | Planned | **Remaining** |
-| **Phase 6** | Fast State Snapshot Sync, LevelDB Block/Trie Pruning (`archive` vs. `pruned`), Category-A ONX Chain / ONX Protocol / ONX Network Documentation Alignment | Planned | **Remaining** |
+| **Phase 4** | Exact-Once Validator Slashing & Jail Skipping (`SlashOnce`, `ProposerForRound`), `DelegationManager` Block/Sync/RPC Integration (`ApplyCommittedBlock`, `initRPC`), Epoch Voting-Power Rebalancing (`RebalanceEpoch`), Durable Consensus State Persistence (`"vset:state"`) | `f046f3e` (locked) | **Implemented & Verified** |
+| **Phase 5** | Deterministic WASM (`f32`/`f64`/SIMD rejection + `MaxStorageWritesPerCall`), P2P WAN `ExternalAddr`/NAT/AutoNAT/HolePunching/StaticRelays, Persistent `OpenPersistentKMSSigner` + HTTPS/mTLS Client, Native RPC TLS 1.3 & Admin Scope | Current Sprint | **Implemented & Tested** |
+| **Phase 6** | Fast State Snapshot Sync, LevelDB Block/Trie Pruning (`archive` vs. `pruned`), Optional Kademlia DHT Bootstrap, Category-A ONX Chain / ONX Protocol / ONX Network Documentation Alignment | Planned | **Remaining** |
 | **Phase 7** | Reproducible Benchmark Suite (Policy Sec. 21), Audited External SNARK/STARK `ZKCircuitVerifier`, Rollup Fraud-Proof `ChallengeBatch` Verification | Planned | **Remaining** |
 
 ---
@@ -133,8 +133,22 @@ Completed phases are locked at the verified commits above and do not require man
 
 ---
 
-## 7. Remaining Development Roadmap (Phases 5–7)
+## 7. Phase 5 Detailed Implementation Notes (Deterministic WASM, WAN P2P, Persistent KMS & RPC TLS)
 
-1. **Phase 5 — Determinism, WAN P2P & Enterprise Key Custody:** Reject WASM `f32`/`f64`/SIMD opcodes + bound per-contract storage; enable optional libp2p Kademlia DHT/AutoNAT/Relay; wire `KMSSigner` remote/PKCS#11 backends and native RPC TLS/admin scopes.
-2. **Phase 6 — Storage Scalability & Policy Naming Alignment:** Implement fast verifiable state-snapshot sync, LevelDB history/trie pruning (`archive` vs. `pruned`), and Category-A ONX Chain / ONX Protocol / ONX Network documentation updates.
-3. **Phase 7 — Benchmarks & Audited Zero-Knowledge / Rollup Activation:** Deliver reproducible multi-node benchmarks (Policy Sec. 21), attach an externally audited SNARK/STARK `ZKCircuitVerifier`, and replace `L1Bridge.ChallengeBatch`'s unverified rollback with state-transition fraud-proof verification before exposing L2 rollup routes.
+* **`internal/vm/{vm.go, context.go, host.go, metering.go, metering_determinism.go, metering_body.go, metering_sections.go}`:**
+  * Disabled `CoreFeatureSIMD` and `CoreFeatureNonTrappingFloatToIntConversion` in `NewVM`'s `wazero` runtime config and added bytecode determinism checks (`validateTypeSectionDeterminism`, `validateImportSectionDeterminism`, `validateGlobalSectionDeterminism`, body opcode/local/blocktype checks) rejecting all `f32`/`f64`/`v128` types, constants, arithmetic, conversions, and saturating truncations before compilation.
+  * Added per-call distinct storage write tracking (`ExecutionContext.RecordStorageWrite` bounded by `MaxStorageWritesPerCall = 1024`, `ErrStorageQuotaExceeded`) inside `hostSet`.
+* **`internal/config/config.go` & `internal/p2p/{node.go, wan_options.go}` & `internal/node/init_network.go`:**
+  * Added `P2PConfig.{EnableNAT, StaticRelays}`, `RPCConfig.{TLSCertFile, TLSKeyFile, AdminToken, AdminMethods}`, and `KMSConfig` TOML configuration sections.
+  * Implemented `NewNodeWithOptions` (`buildWANLibp2pOptions`, `parseExternalMultiaddr`) wiring `libp2p.AddrsFactory` for `ExternalAddr` advertisements plus `NATPortMap`, `EnableNATService`, `EnableHolePunching`, and `EnableAutoRelayWithStaticRelays` for non-loopback nodes.
+* **`internal/consensus/{signer.go, kms_client.go}` & `internal/node/init_consensus.go`:**
+  * Added `OpenPersistentKMSSigner` (pairing remote signing with disk-fsynced `validator_hwm.json` anti-slashing state) and `NewHTTPKMSSignerFn` supporting HTTPS/mTLS client certificates, custom CA roots, Bearer auth, and non-loopback HTTP rejection.
+* **`internal/rpc/{types.go, server.go, server_security.go, server_handlers.go}`:**
+  * Extracted HTTP security headers, CORS, Bearer auth, rate-limiting, native TLS (`SetTLS` + TLS 1.3 `ListenAndServeTLS`), and admin-method Bearer scoping (`SetAdminAuth`, `CodeUnauthorized = -32001` across single and batch requests) into `server_security.go`.
+
+---
+
+## 8. Remaining Development Roadmap (Phases 6–7)
+
+1. **Phase 6 — Storage Scalability, DHT Discovery & Policy Naming Alignment:** Implement fast verifiable state-snapshot sync, LevelDB history/trie pruning (`archive` vs. `pruned`), optional libp2p Kademlia DHT peer routing alongside PEX, and Category-A ONX Chain / ONX Protocol / ONX Network documentation updates.
+2. **Phase 7 — Benchmarks & Audited Zero-Knowledge / Rollup Activation:** Deliver reproducible multi-node benchmarks (Policy Sec. 21), attach an externally audited SNARK/STARK `ZKCircuitVerifier`, and replace `L1Bridge.ChallengeBatch`'s unverified rollback with state-transition fraud-proof verification before exposing L2 rollup routes.

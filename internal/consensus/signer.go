@@ -54,13 +54,13 @@ type LocalSigner struct {
 }
 
 type persistentHWMState struct {
-	Address         [crypto.AddressSize]byte          `json:"address"`
-	LastVoteHeight  uint64                            `json:"last_vote_height"`
-	VotesAtHeight   map[string][crypto.HashSize]byte  `json:"votes_at_height"`
-	HasVoted        bool                              `json:"has_voted"`
-	LastBlockHeight uint64                            `json:"last_block_height"`
-	LastBlockHash   [crypto.HashSize]byte             `json:"last_block_hash"`
-	HasProposed     bool                              `json:"has_proposed"`
+	Address         [crypto.AddressSize]byte         `json:"address"`
+	LastVoteHeight  uint64                           `json:"last_vote_height"`
+	VotesAtHeight   map[string][crypto.HashSize]byte `json:"votes_at_height"`
+	HasVoted        bool                             `json:"has_voted"`
+	LastBlockHeight uint64                           `json:"last_block_height"`
+	LastBlockHash   [crypto.HashSize]byte            `json:"last_block_hash"`
+	HasProposed     bool                             `json:"has_proposed"`
 }
 
 // NewLocalSigner creates an in-memory validator signer with post-quantum keys and anti-slashing protection.
@@ -293,6 +293,28 @@ func NewKMSSigner(
 		keyURI: keyURI,
 		signFn: remoteSignFn,
 	}
+}
+
+// OpenPersistentKMSSigner creates a KMS/HSM signer backed by an fsync-persisted high-water mark file.
+func OpenPersistentKMSSigner(
+	addr [crypto.AddressSize]byte,
+	pubKey []byte,
+	keyURI string,
+	hwmPath string,
+	remoteSignFn func(payload []byte) ([]byte, error),
+) (*KMSSigner, error) {
+	if remoteSignFn == nil {
+		return nil, errors.New("kms signer remote function cannot be nil")
+	}
+	guard, err := OpenPersistentLocalSigner(addr, pubKey, nil, hwmPath)
+	if err != nil {
+		return nil, err
+	}
+	return &KMSSigner{
+		guard:  guard,
+		keyURI: keyURI,
+		signFn: remoteSignFn,
+	}, nil
 }
 
 func (k *KMSSigner) Address() [crypto.AddressSize]byte {

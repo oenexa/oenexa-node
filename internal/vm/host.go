@@ -73,6 +73,9 @@ func hostSet() api.GoModuleFunc {
 			panic(ErrOutOfGas)
 		}
 		slot := asUint32(stack[0])
+		if err := ec.RecordStorageWrite(slot); err != nil {
+			panic(err)
+		}
 		value := stack[1]
 		ec.State.SetStorage(ec.ContractAddr, slot, value)
 	}

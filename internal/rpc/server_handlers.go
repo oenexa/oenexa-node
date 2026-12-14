@@ -57,13 +57,13 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 
 	// Detect batch vs. single request.
 	if trimmed[0] == '[' {
-		s.handleBatch(w, body)
+		s.handleBatch(w, r, body)
 		return
 	}
-	s.handleSingle(w, body)
+	s.handleSingle(w, r, body)
 }
 
-func (s *Server) handleSingle(w http.ResponseWriter, body []byte) {
+func (s *Server) handleSingle(w http.ResponseWriter, r *http.Request, body []byte) {
 	var req Request
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeJSON(w, errResponse(nil, CodeParseError, err.Error()))
@@ -71,6 +71,12 @@ func (s *Server) handleSingle(w http.ResponseWriter, body []byte) {
 	}
 	if req.JSONRPC != "2.0" {
 		writeJSON(w, errResponse(req.ID, CodeInvalidRequest, "jsonrpc must be \"2.0\""))
+		return
+	}
+	if !s.authorizedAdminMethod(r, req.Method) {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		w.WriteHeader(http.StatusUnauthorized)
+		writeJSON(w, errResponse(req.ID, CodeUnauthorized, "unauthorized admin RPC method"))
 		return
 	}
 	metrics.RPCRequests.WithLabelValues(req.Method).Inc()
@@ -81,7 +87,7 @@ func (s *Server) handleSingle(w http.ResponseWriter, body []byte) {
 	writeJSON(w, resp)
 }
 
-func (s *Server) handleBatch(w http.ResponseWriter, body []byte) {
+func (s *Server) handleBatch(w http.ResponseWriter, r *http.Request, body []byte) {
 	var reqs []json.RawMessage
 	if err := json.Unmarshal(body, &reqs); err != nil {
 		writeJSON(w, errResponse(nil, CodeParseError, err.Error()))
@@ -105,6 +111,10 @@ func (s *Server) handleBatch(w http.ResponseWriter, body []byte) {
 		}
 		if req.JSONRPC != "2.0" {
 			responses = append(responses, errResponse(req.ID, CodeInvalidRequest, "jsonrpc must be \"2.0\""))
+			continue
+		}
+		if !s.authorizedAdminMethod(r, req.Method) {
+			responses = append(responses, errResponse(req.ID, CodeUnauthorized, "unauthorized admin RPC method"))
 			continue
 		}
 		metrics.RPCRequests.WithLabelValues(req.Method).Inc()

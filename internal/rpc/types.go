@@ -40,6 +40,9 @@ const (
 	CodeInternalError  = -32603
 )
 
+// CodeUnauthorized is returned when admin-scoped RPC methods lack valid credentials.
+const CodeUnauthorized = -32001
+
 func errResponse(id json.RawMessage, code int, msg string) *Response {
 	return &Response{
 		JSONRPC: "2.0",
@@ -58,19 +61,19 @@ func okResponse(id json.RawMessage, result interface{}) *Response {
 
 // BlockInfo is the JSON representation of a block header returned by the API.
 type BlockInfo struct {
-	Height        uint64 `json:"height"`
-	Hash          string `json:"hash"`
-	PrevHash      string `json:"prev_hash"`
-	ParentHash    string `json:"parentHash,omitempty"`
-	StateRoot     string `json:"state_root"`
-	MerkleRoot    string `json:"merkle_root"`
-	Timestamp     int64  `json:"timestamp"`
-	ValidatorAddr string `json:"validator_addr"`
-	Proposer      string `json:"proposer,omitempty"`
-	GasUsed       uint64 `json:"gas_used"`
-	GasLimit      uint64 `json:"gas_limit"`
-	BaseFee       uint64 `json:"base_fee"`
-	BurnedFees    uint64 `json:"burned_fees"`
+	Height        uint64    `json:"height"`
+	Hash          string    `json:"hash"`
+	PrevHash      string    `json:"prev_hash"`
+	ParentHash    string    `json:"parentHash,omitempty"`
+	StateRoot     string    `json:"state_root"`
+	MerkleRoot    string    `json:"merkle_root"`
+	Timestamp     int64     `json:"timestamp"`
+	ValidatorAddr string    `json:"validator_addr"`
+	Proposer      string    `json:"proposer,omitempty"`
+	GasUsed       uint64    `json:"gas_used"`
+	GasLimit      uint64    `json:"gas_limit"`
+	BaseFee       uint64    `json:"base_fee"`
+	BurnedFees    uint64    `json:"burned_fees"`
 	TxCount       int       `json:"tx_count"`
 	Transactions  []*TxInfo `json:"transactions,omitempty"`
 }
@@ -155,4 +158,3 @@ type QuantumSecurityReport struct {
 	DynamicFeeEviction      bool     `json:"dynamic_fee_eviction"`
 	ShieldedPoolActive      bool     `json:"shielded_pool_active"`
 }
-

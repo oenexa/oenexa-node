@@ -11,9 +11,36 @@ import (
 
 func (n *Node) initConsensus(chain []*core.Block, vs *consensus.ValidatorSet, chainID uint64) error {
 	hwmPath := resolveDataPath(n.cfg.Node.DataDir, "validator_hwm.json")
-	signer, err := consensus.OpenPersistentLocalSigner(n.wallet.Address, n.wallet.PublicKey, n.wallet.PrivateKey, hwmPath)
-	if err != nil {
-		return fmt.Errorf("open persistent validator signer: %w", err)
+	var signer consensus.ValidatorSigner
+	if n.cfg.KMS.Enabled {
+		signFn, err := consensus.NewHTTPKMSSignerFn(consensus.KMSClientConfig{
+			Endpoint:  n.cfg.KMS.Endpoint,
+			KeyURI:    n.cfg.KMS.KeyURI,
+			AuthToken: n.cfg.KMS.AuthToken,
+			TLSCACert: n.cfg.KMS.TLSCACert,
+			TLSCert:   n.cfg.KMS.TLSCert,
+			TLSKey:    n.cfg.KMS.TLSKey,
+			Timeout:   n.cfg.KMS.Timeout.Duration,
+		})
+		if err != nil {
+			return fmt.Errorf("init remote kms signer: %w", err)
+		}
+		kmsSigner, err := consensus.OpenPersistentKMSSigner(
+			n.wallet.Address, n.wallet.PublicKey, n.cfg.KMS.KeyURI, hwmPath, signFn,
+		)
+		if err != nil {
+			return fmt.Errorf("open persistent kms validator signer: %w", err)
+		}
+		signer = kmsSigner
+		log.Printf("[consensus] validator hardware/KMS signer enabled (key_uri=%s)", n.cfg.KMS.KeyURI)
+	} else {
+		localSigner, err := consensus.OpenPersistentLocalSigner(
+			n.wallet.Address, n.wallet.PublicKey, n.wallet.PrivateKey, hwmPath,
+		)
+		if err != nil {
+			return fmt.Errorf("open persistent validator signer: %w", err)
+		}
+		signer = localSigner
 	}
 
 	n.delegationMgr = consensus.NewDelegationManager(vs, 0)

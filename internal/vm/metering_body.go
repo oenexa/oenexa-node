@@ -20,6 +20,9 @@ func instrumentFuncBody(body []byte, numFuncImports, gasFuncIdx uint32) ([]byte,
 		if pos >= len(body) {
 			return nil, errors.New("truncated local type")
 		}
+		if isNonDeterministicValType(body[pos]) {
+			return nil, errNonDeterministicWASM
+		}
 		pos++ // valtype
 	}
 	localsHeader := body[:pos]
@@ -64,6 +67,9 @@ func instrumentFuncBody(body []byte, numFuncImports, gasFuncIdx uint32) ([]byte,
 			bt, n, err := readBlockType(expr[p:])
 			if err != nil {
 				return nil, err
+			}
+			if len(bt) == 1 && isNonDeterministicValType(bt[0]) {
+				return nil, errNonDeterministicWASM
 			}
 			p += n
 			// End previous block BEFORE entering structured block, keeping opcode + blocktype cleanly.
@@ -182,18 +188,8 @@ func instrumentFuncBody(body []byte, numFuncImports, gasFuncIdx uint32) ([]byte,
 			}
 			cur.buf = append(cur.buf, expr[p:p+n]...)
 			p += n
-		case 0x43:
-			if p+4 > len(expr) {
-				return nil, errors.New("truncated f32.const")
-			}
-			cur.buf = append(cur.buf, expr[p:p+4]...)
-			p += 4
-		case 0x44:
-			if p+8 > len(expr) {
-				return nil, errors.New("truncated f64.const")
-			}
-			cur.buf = append(cur.buf, expr[p:p+8]...)
-			p += 8
+		case 0x43, 0x44: // f32.const, f64.const
+			return nil, errNonDeterministicWASM
 		case 0xfc: // misc / sign-extension / bulk memory sub-opcodes
 			sub, n, err := readULEB128(expr[p:])
 			if err != nil {
@@ -202,7 +198,8 @@ func instrumentFuncBody(body []byte, numFuncImports, gasFuncIdx uint32) ([]byte,
 			cur.buf = append(cur.buf, expr[p:p+n]...)
 			p += n
 			switch sub {
-			case 0, 1, 2, 3, 4, 5, 6, 7: // sat trunc
+			case 0, 1, 2, 3, 4, 5, 6, 7: // sat trunc (float-to-int)
+				return nil, errNonDeterministicWASM
 			case 8, 12, 14: // memory.init(2), table.init(2), table.copy(2)
 				for k := 0; k < 2; k++ {
 					_, m, err := readULEB128(expr[p:])
@@ -229,6 +226,9 @@ func instrumentFuncBody(body []byte, numFuncImports, gasFuncIdx uint32) ([]byte,
 				return nil, fmt.Errorf("unsupported 0xfc subopcode %d", sub)
 			}
 		default:
+			if isFloatingPointOpcode(op) {
+				return nil, errNonDeterministicWASM
+			}
 			if op >= 0x28 && op <= 0x3e {
 				// memarg: align uleb128, offset uleb128
 				for k := 0; k < 2; k++ {

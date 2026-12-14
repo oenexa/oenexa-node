@@ -120,7 +120,12 @@ func (n *Node) initP2PAndSync(vs *consensus.ValidatorSet, chainID uint64) {
 	}
 
 	identity := p2p.NewIdentity(n.wallet.PublicKey, n.wallet.PrivateKey, listenAddr)
-	p2pNode, p2pErr := p2p.NewNode(identity, listenPort)
+	p2pNode, p2pErr := p2p.NewNodeWithOptions(identity, p2p.NodeOptions{
+		ListenPort:   listenPort,
+		ExternalAddr: n.cfg.P2P.ExternalAddr,
+		EnableNAT:    n.cfg.P2P.EnableNAT,
+		StaticRelays: n.cfg.P2P.StaticRelays,
+	})
 	if p2pErr != nil {
 		log.Printf("[node] P2P init failed (single-node mode): %v", p2pErr)
 		return
@@ -293,6 +298,12 @@ func (n *Node) initRPC(chainID uint64) {
 	n.rpcServer.SetNetworkName(netName)
 	if n.cfg.RPC.AuthToken != "" {
 		n.rpcServer.SetAuthToken(n.cfg.RPC.AuthToken)
+	}
+	if n.cfg.RPC.AdminToken != "" {
+		n.rpcServer.SetAdminAuth(n.cfg.RPC.AdminToken, n.cfg.RPC.AdminMethods)
+	}
+	if n.cfg.RPC.TLSCertFile != "" || n.cfg.RPC.TLSKeyFile != "" {
+		n.rpcServer.SetTLS(n.cfg.RPC.TLSCertFile, n.cfg.RPC.TLSKeyFile)
 	}
 	n.rpcServer.SetReadinessFn(func() bool {
 		return n.engine != nil && n.engine.Height() > 0 && n.blockDB != nil && n.stateDB != nil
