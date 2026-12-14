@@ -187,6 +187,17 @@ func (s *StateStore) SaveState(st *state.DB) error {
 			return fmt.Errorf("state store: trie storage update: %w", err)
 		}
 	}
+	var rawTrieErr error
+	st.ForEachRawTrieLeaf(func(k, v [crypto.HashSize]byte) {
+		if rawTrieErr == nil {
+			if err := trie.Update(k, v); err != nil {
+				rawTrieErr = fmt.Errorf("state store: raw trie update: %w", err)
+			}
+		}
+	})
+	if rawTrieErr != nil {
+		return rawTrieErr
+	}
 
 	// Atomically write trie nodes + root + flat account data + bytecode + shielded state + schema version with Sync=true.
 	batch := s.db.NewBatch()

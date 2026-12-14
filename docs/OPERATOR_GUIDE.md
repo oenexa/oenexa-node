@@ -1,6 +1,6 @@
-# OENEXA Node Operator Guide
+# `oenexa-node` Operator Guide (ONX Chain / OENEXA)
 
-This guide covers building `oenexa-node` and `oenexa-cli` from a clean checkout, configuration, running locally or in production, key management, backups, monitoring, upgrades, and rollback procedures.
+This guide covers building `oenexa-node` and `oenexa-cli` for **ONX Chain** from a clean checkout, configuration across **ONX Network**, running locally or in production, key management, backups, snapshot sync, pruning, monitoring, upgrades, and rollback procedures.
 
 ---
 
@@ -48,13 +48,25 @@ Key sections (`internal/config/config.go`):
   - `log_level`: structured `log/slog` JSON level (`"debug"`, `"info"`, `"warn"`, `"error"`).
 - `[p2p]`:
   - `listen_addr`: defaults to `"0.0.0.0:8765"`. Using `"127.0.0.1:<port>"` restricts binding strictly to loopback and disables LAN mDNS broadcasts.
+  - `external_addr`: optional public IP, `host:port`, or multiaddr advertised via libp2p `AddrsFactory` on public nodes.
+  - `enable_nat`: enables UPnP `NATPortMap`, `EnableNATService`, and hole punching on non-loopback nodes.
+  - `static_relays`: optional relay peer multiaddrs (`/ip4/.../tcp/.../p2p/<peerID>`) for AutoRelay behind symmetric NATs.
   - `bootstrap_peers`: libp2p multiaddresses (`/ip4/.../tcp/8765/p2p/<peerID>` or `/dns4/...`).
-  - `max_peers`: peer connection target (`50` default).
+  - `max_peers`: peer connection target (`25` default).
+- `[storage]`:
+  - `blocks_dir`, `state_dir`: LevelDB directories (default `"blocks"`, `"state"`).
+  - `pruning_mode`: `"archive"` (default, retains full history) or `"pruned"` (deletes historical block bodies/tx indexes beyond `retain_blocks` while preserving height `0` genesis). Also invokable offline via `oenexa-node db prune --retain <blocks>`.
+  - `retain_blocks`: number of recent blocks preserved in `"pruned"` mode (`10_000` default).
+  - `fast_sync_min_gap`: minimum block height lag from genesis allowing verified state-snapshot catch-up over `/oenexa/snapshot/1.0.0` (`256` default).
 - `[rpc]`:
-  - `enabled`: HTTP JSON-RPC + Rosetta server toggle.
-  - `listen_addr`: defaults to safe localhost `"127.0.0.1:8545"`. Place behind TLS reverse proxy before exposing externally.
-  - `auth_token`: optional Bearer token (`Authorization: Bearer <token>`). Can also be overridden in production proxies; health endpoints `/healthz`, `/livez`, `/readyz` stay unauthenticated for probes.
+  - `enabled`: HTTP/HTTPS JSON-RPC + Rosetta server toggle.
+  - `listen_addr`: defaults to safe localhost `"127.0.0.1:8545"`. Place behind TLS reverse proxy or configure `tls_cert_file` / `tls_key_file` for native TLS 1.3.
+  - `auth_token`: optional Bearer token (`Authorization: Bearer <token>`). Health endpoints `/healthz`, `/livez`, `/readyz` stay unauthenticated for probes.
+  - `admin_token` / `admin_methods`: optional separate Bearer token protecting administrative diagnostics (`onxc_getQuantumSecurityReport`, `onxc_getConsensusStatus`, or custom allowlists).
+  - `tls_cert_file` / `tls_key_file`: optional PEM certificate and key paths for native TLS 1.3 serving.
   - `cors_origins`: strict origin allowlist; empty defaults to local origins (`http://localhost:3000`, `http://127.0.0.1:3000`) when unauthenticated or denies cross-origin requests when `auth_token` is enabled.
+- `[kms]`:
+  - `enabled`, `endpoint`, `key_uri`, `auth_token`, `tls_ca_cert`, `tls_cert`, `tls_key`, `timeout`: optional HTTPS/mTLS Cloud KMS / HSM validator signing (`OpenPersistentKMSSigner` with disk-persisted `validator_hwm.json` guard).
 - `[metrics]`:
   - `enabled`, `listen_addr` (default `"0.0.0.0:9090"` exposing `/metrics`, `/healthz`, `/livez`).
 - `[upgrade]`:

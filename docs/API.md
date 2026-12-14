@@ -1,6 +1,6 @@
-# OENEXA Node API Reference (`v1`)
+# ONX Chain API Reference (`v1`, `oenexa-node`)
 
-`oenexa-node` exposes a single HTTP server (default `127.0.0.1:8545`) hosting:
+`oenexa-node` (the **OENEXA** **ONX Chain** node software) exposes an HTTP or native TLS 1.3 server (default `127.0.0.1:8545`) hosting:
 
 1. **JSON-RPC 2.0** (`POST /`) — `onxc_*` native methods plus `eth_*`, `net_*`, `web3_*` aliases
 2. **Coinbase Rosetta v1.4.14** Data & Construction APIs
@@ -10,11 +10,8 @@
 
 ## Authentication, Security Headers & Rate Limits
 
-- **Bearer Auth (`rpc.auth_token`):** When configured, every endpoint except unauthenticated probes (`/healthz`, `/livez`, `/readyz`) requires:
-  ```http
-  Authorization: Bearer <token>
-  ```
-  Verified in constant time (`subtle.ConstantTimeCompare`). Missing or invalid tokens return HTTP `401 Unauthorized`.
+- **Bearer Auth (`rpc.auth_token`) & Admin Scope (`rpc.admin_token`):** When configured, non-probe endpoints require `Authorization: Bearer <token>`, and designated administrative methods (`rpc.admin_methods` or diagnostics) can require `rpc.admin_token` independently.
+  Verified in constant time (`subtle.ConstantTimeCompare`). Missing or invalid tokens return HTTP `401 Unauthorized` (or JSON-RPC error `-32001` inside batches).
 - **Rate Limiting:** Default per-IP token bucket of `100` RPS with burst `250` (`429 Too Many Requests` when exceeded; probes exempted).
 - **CORS & Security Headers:** Responses set `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Cache-Control: no-store`. Origins not matching `rpc.cors_origins` are not granted `Access-Control-Allow-Origin`.
 - **Request Caps:** Bodies larger than `1 MiB` (`maxBodySize`) are rejected.

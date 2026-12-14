@@ -93,6 +93,12 @@ type StorageConfig struct {
 	BlocksDir string `toml:"blocks_dir"`
 	// StateDir is the LevelDB directory for account-state storage.
 	StateDir string `toml:"state_dir"`
+	// PruningMode selects "archive" (default, keeps all history) or "pruned".
+	PruningMode string `toml:"pruning_mode"`
+	// RetainBlocks sets how many recent blocks remain on disk in "pruned" mode.
+	RetainBlocks uint64 `toml:"retain_blocks"`
+	// FastSyncMinGap enables verified state-snapshot catch-up when lagging behind peers (> 0).
+	FastSyncMinGap uint64 `toml:"fast_sync_min_gap"`
 }
 
 // MetricsConfig controls the Prometheus /metrics endpoint.
@@ -202,8 +208,11 @@ func Default() *Config {
 			WriteTimeout: duration{30 * time.Second},
 		},
 		Storage: StorageConfig{
-			BlocksDir: "blocks",
-			StateDir:  "state",
+			BlocksDir:      "blocks",
+			StateDir:       "state",
+			PruningMode:    "archive",
+			RetainBlocks:   10_000,
+			FastSyncMinGap: 256,
 		},
 		Metrics: MetricsConfig{
 			Enabled:    false,

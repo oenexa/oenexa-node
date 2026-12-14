@@ -72,6 +72,7 @@ type DB struct {
 	// ContractAddr -> Slot -> Value
 	dirtyStorage    map[[crypto.AddressSize]byte]map[uint32]uint64
 	storageBaseRoot map[[crypto.AddressSize]byte][crypto.HashSize]byte
+	rawTrieLeaves   map[[crypto.HashSize]byte][crypto.HashSize]byte
 
 	// codes caches deployed WASM bytecode in memory (codeHash -> raw bytes),
 	// and dirtyCodes tracks uncommitted bytecode blobs for persistence.
@@ -341,3 +342,24 @@ func (s *DB) Credit(addr [crypto.AddressSize]byte, amount uint64) {
 // ─────────────────────────────────────────────────────────────────────────────
 // Utility
 // ─────────────────────────────────────────────────────────────────────────────
+
+// ImportRawTrieLeaf stages a pre-validated MPT key/value leaf during verified state-snapshot
+// hydration so PreviewRoot, CommitRoot, and StateStore.SaveState fold it deterministically.
+func (s *DB) ImportRawTrieLeaf(key, valHash [crypto.HashSize]byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rawTrieLeaves == nil {
+		s.rawTrieLeaves = make(map[[crypto.HashSize]byte][crypto.HashSize]byte)
+	}
+	s.rawTrieLeaves[key] = valHash
+	return nil
+}
+
+// ForEachRawTrieLeaf iterates all staged raw trie leaves from verified snapshot hydration.
+func (s *DB) ForEachRawTrieLeaf(fn func(key, valHash [crypto.HashSize]byte)) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for k, v := range s.rawTrieLeaves {
+		fn(k, v)
+	}
+}

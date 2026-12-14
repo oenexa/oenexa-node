@@ -13,6 +13,7 @@ import (
 var (
 	flagDBBackupOut  string
 	flagDBBackupFrom string
+	flagDBRetain     uint64
 )
 
 func resolveDBConfig(dataDirOverride string) (*config.Config, error) {
@@ -58,6 +59,14 @@ func runDBReindex(dataDir string) (uint64, error) {
 		return 0, err
 	}
 	return node.ReindexNodeData(cfg)
+}
+
+func runDBPrune(dataDir string, retain uint64) (int, error) {
+	cfg, err := resolveDBConfig(dataDir)
+	if err != nil {
+		return 0, err
+	}
+	return node.PruneNodeData(cfg, retain)
 }
 
 var dbCmd = &cobra.Command{
@@ -120,11 +129,26 @@ var dbReindexCmd = &cobra.Command{
 	},
 }
 
+var dbPruneCmd = &cobra.Command{
+	Use:   "prune",
+	Short: "Prune historical blocks older than --retain blocks behind tip (preserves genesis)",
+	RunE: func(_ *cobra.Command, _ []string) error {
+		pruned, err := runDBPrune("", flagDBRetain)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("✓ Pruned %d historical block(s)\n", pruned)
+		return nil
+	},
+}
+
 func init() {
 	dbBackupCmd.Flags().StringVar(&flagDBBackupOut, "out", "", "destination directory for checksummed DB backups")
 	dbRestoreCmd.Flags().StringVar(&flagDBBackupFrom, "from", "", "source backup directory")
+	dbPruneCmd.Flags().Uint64Var(&flagDBRetain, "retain", 10_000, "number of recent blocks to preserve behind tip")
 	dbCmd.AddCommand(dbBackupCmd)
 	dbCmd.AddCommand(dbRestoreCmd)
 	dbCmd.AddCommand(dbVerifyCmd)
 	dbCmd.AddCommand(dbReindexCmd)
+	dbCmd.AddCommand(dbPruneCmd)
 }

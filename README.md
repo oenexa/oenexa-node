@@ -1,6 +1,6 @@
-# OENEXA Node (`oenexa-node`)
+# `oenexa-node` — ONX Chain Full Node
 
-**OENEXA** is a sovereign, post-quantum, privacy-preserving Layer-1 blockchain. Its native coin is **ONXC** (*Open Network for the Next Generation Coin*).
+**ONX Chain** (in the **OENEXA** ecosystem) is a sovereign, post-quantum, privacy-preserving Layer-1 blockchain governed by **ONX Protocol** and connected over **ONX Network**. Its native coin is **ONXC** (*Open Network for the Next Generation Coin*), implemented in Go by **`oenexa-node`**.
 
 ## Documentation Index
 

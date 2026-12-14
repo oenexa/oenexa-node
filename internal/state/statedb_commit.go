@@ -92,6 +92,9 @@ func (s *DB) CommitRoot() [crypto.HashSize]byte {
 			_ = s.trie.Update(storageKey, valHash)
 		}
 	}
+	for leafKey, valHash := range s.rawTrieLeaves {
+		_ = s.trie.Update(leafKey, valHash)
+	}
 
 	// ── Step 2: atomically persist trie nodes, root, and flat AccountDB data ─
 	if batch != nil {
@@ -101,6 +104,7 @@ func (s *DB) CommitRoot() [crypto.HashSize]byte {
 			s.dirty = make(map[[crypto.AddressSize]byte]*Account)
 			s.dirtyStorage = make(map[[crypto.AddressSize]byte]map[uint32]uint64)
 			s.storageBaseRoot = make(map[[crypto.AddressSize]byte][crypto.HashSize]byte)
+			s.rawTrieLeaves = nil
 			s.dirtyCodes = make(map[[crypto.HashSize]byte][]byte)
 		}
 	} else {
@@ -239,6 +243,9 @@ func (s *DB) PreviewRoot() [crypto.HashSize]byte {
 			_ = ephemeral.Update(storageKey, valHash)
 		}
 	}
+	for leafKey, valHash := range s.rawTrieLeaves {
+		_ = ephemeral.Update(leafKey, valHash)
+	}
 	_ = ephemeral.Commit()
 
 	transparentRoot := ephemeral.Root()
@@ -276,6 +283,7 @@ func (s *DB) MarkCommitted(newRoot [crypto.HashSize]byte) {
 	s.dirty = make(map[[crypto.AddressSize]byte]*Account)
 	s.dirtyStorage = make(map[[crypto.AddressSize]byte]map[uint32]uint64)
 	s.storageBaseRoot = make(map[[crypto.AddressSize]byte][crypto.HashSize]byte)
+	s.rawTrieLeaves = nil
 	s.dirtyCodes = make(map[[crypto.HashSize]byte][]byte)
 }
 
@@ -286,6 +294,7 @@ func (s *DB) ClearDirty() {
 	s.dirty = make(map[[crypto.AddressSize]byte]*Account)
 	s.dirtyStorage = make(map[[crypto.AddressSize]byte]map[uint32]uint64)
 	s.storageBaseRoot = make(map[[crypto.AddressSize]byte][crypto.HashSize]byte)
+	s.rawTrieLeaves = nil
 	s.dirtyCodes = make(map[[crypto.HashSize]byte][]byte)
 }
 

@@ -163,6 +163,28 @@ func ReindexNodeData(cfg *config.Config) (uint64, error) {
 	return tipH, nil
 }
 
+// PruneNodeData removes historical blocks older than retainBlocks behind tip while keeping genesis (0).
+func PruneNodeData(cfg *config.Config, retainBlocks uint64) (int, error) {
+	if cfg == nil {
+		return 0, fmt.Errorf("nil config")
+	}
+	if retainBlocks == 0 {
+		retainBlocks = cfg.Storage.RetainBlocks
+	}
+	if retainBlocks == 0 {
+		retainBlocks = 10_000
+	}
+	blocksDir := resolveDataPath(cfg.Node.DataDir, cfg.Storage.BlocksDir)
+	bdb, err := storage.Open(blocksDir)
+	if err != nil {
+		return 0, fmt.Errorf("open blocks db: %w", err)
+	}
+	defer func() { _ = bdb.Close() }()
+
+	bs := storage.NewBlockStore(bdb)
+	return bs.PruneOldBlocks(retainBlocks)
+}
+
 // BuildReceipts converts execution TxResults into storage TxReceipt records for a committed block.
 func BuildReceipts(blk *core.Block, results []*state.TxResult) []*storage.TxReceipt {
 	if blk == nil || len(blk.Txs) == 0 {

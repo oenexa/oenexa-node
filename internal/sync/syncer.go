@@ -37,10 +37,11 @@ type Syncer struct {
 	execVM        *vm.VM
 	validatorPub  []byte // fallback key when ValidatorSet is unset in standalone unit tests
 
-	mu          sync.Mutex
-	peerHeights map[string]uint64 // peerID string → last seen height from peer
-	peerCursor  int
-	chainID     uint64
+	mu             sync.Mutex
+	peerHeights    map[string]uint64 // peerID string → last seen height from peer
+	peerCursor     int
+	chainID        uint64
+	fastSyncMinGap uint64
 }
 
 // New creates a Syncer. execVM may be nil if smart-contract replay is not needed.
@@ -89,6 +90,16 @@ func (s *Syncer) SetStateStore(ss *storage.StateStore) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stateStore = ss
+}
+
+// SetFastSyncMinGap sets the block height lag at genesis required to attempt snapshot fast sync.
+func (s *Syncer) SetFastSyncMinGap(gap uint64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fastSyncMinGap = gap
 }
 
 // SetChainID configures the expected network ChainID enforced on synced blocks.
@@ -158,16 +169,26 @@ func (s *Syncer) trySync() {
 		return
 	}
 
+	s.mu.Lock()
+	startIdx := s.peerCursor
+	s.peerCursor++
+	minGap := s.fastSyncMinGap
+	s.mu.Unlock()
+
+	if minGap > 0 && local <= 1 && best-local >= minGap {
+		if s.trySnapshotCatchup(startIdx) {
+			local = s.engine.Height()
+			if best <= local {
+				return
+			}
+		}
+	}
+
 	want := local
 	log.Printf("[sync] behind peers: local=%d best_peer=%d, catching up…", local, best)
 	if s.node == nil {
 		return
 	}
-
-	s.mu.Lock()
-	startIdx := s.peerCursor
-	s.peerCursor++
-	s.mu.Unlock()
 
 	const maxBatchesPerTick = 8
 	for batches := 0; want < best && batches < maxBatchesPerTick; batches++ {

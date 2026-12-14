@@ -69,6 +69,9 @@ func (d *DB) Write(batch *leveldb.Batch) error { return d.db.Write(batch, nil) }
 // WriteSync commits a batch atomically with fsync durability guarantees.
 func (d *DB) WriteSync(batch *leveldb.Batch) error { return d.db.Write(batch, syncWrite) }
 
+// Compact triggers a full LevelDB compaction pass to reclaim space after pruning.
+func (d *DB) Compact() error { return d.db.CompactRange(util.Range{}) }
+
 // IterPrefix calls fn for every key-value pair whose key starts with prefix.
 // Iteration stops early if fn returns a non-nil error.
 func (d *DB) IterPrefix(prefix []byte, fn func(key, val []byte) error) error {

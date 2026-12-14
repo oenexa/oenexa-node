@@ -301,8 +301,15 @@ func (s *BlockStore) VerifyChainIntegrity() error {
 	if err != nil {
 		return err
 	}
+	prunedBelow, err := s.PrunedBelow()
+	if err != nil {
+		return err
+	}
 	var prevHash [crypto.HashSize]byte
 	for h := uint64(0); h <= tipH; h++ {
+		if h > 0 && h < prunedBelow {
+			continue
+		}
 		blk, err := s.GetBlockByHeight(h)
 		if err != nil {
 			return fmt.Errorf("missing or corrupt block at height %d: %w", h, err)
@@ -313,7 +320,7 @@ func (s *BlockStore) VerifyChainIntegrity() error {
 		if err := blk.ValidateBasic(); err != nil {
 			return fmt.Errorf("block validation failed at height %d: %w", h, err)
 		}
-		if h > 0 && blk.Header.PrevHash != prevHash {
+		if ((prunedBelow == 0 && h > 0) || h > prunedBelow) && blk.Header.PrevHash != prevHash {
 			return fmt.Errorf("broken PrevHash link at height %d", h)
 		}
 		prevHash = blk.Hash

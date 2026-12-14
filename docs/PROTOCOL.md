@@ -1,6 +1,6 @@
-# OENEXA Protocol Specification (`v1`)
+# ONX Protocol Specification (`v1`)
 
-This document specifies the wire formats, cryptographic primitives, execution rules, and consensus invariants implemented in `oenexa-node`. Every value below reflects the executable implementation in `internal/`.
+This document specifies the wire formats, cryptographic primitives, execution rules, and consensus invariants of **ONX Chain** (OENEXA ecosystem), **ONX Network**, and the **ONXC** native coin as implemented in `oenexa-node`. Every value below reflects the executable Go code in `internal/`.
 
 ---
 

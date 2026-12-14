@@ -1,4 +1,4 @@
-# OENEXA Release & Pre-Mainnet Checklist
+# `oenexa-node` (ONX Chain / OENEXA) Release & Pre-Mainnet Checklist
 
 Use this checklist before tagging any release or deploying a validator/node upgrade.
 

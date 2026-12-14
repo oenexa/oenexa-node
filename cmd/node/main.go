@@ -37,8 +37,9 @@ import (
 var rootCmd = &cobra.Command{
 	Use:     "oenexa-node",
 	Aliases: []string{"oenexa-node"},
-	Short:   "OENEXA (ONXC) full node — quantum-resistant, privacy-preserving Layer-1 blockchain",
-	Long: `OENEXA (ONXC) — Open Network for the Next Generation Coin.
+	Short:   "ONX Chain (ONXC) node software (`oenexa-node`) by OENEXA — post-quantum Layer-1 blockchain",
+	Long: `ONX Chain (Native Coin: ONXC — Open Network for the Next Generation Coin).
+Node software: oenexa-node | Protocol: ONX Protocol | Network: ONX Network | Ecosystem: OENEXA.
 A quantum-resistant, privacy-preserving Layer-1 blockchain with native Dual-Pool architecture.
 
 Cryptography: ML-DSA-65 (FIPS 204) | ML-KEM-768 (FIPS 203) | SHA-3-256 (FIPS 202) | AES-256-GCM
@@ -85,7 +86,7 @@ func init() {
 var startCmd = &cobra.Command{
 	Use:   "start",
 	Short: "Start the full node",
-	Long: `Start a OENEXA full node.
+	Long: `Start an ONX Chain full node on ONX Network.
 
 The node will:
   • Connect to bootstrap peers and sync the chain

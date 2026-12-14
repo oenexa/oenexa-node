@@ -18,6 +18,7 @@ import (
 	"github.com/oenexa/oenexa/internal/crypto"
 	"github.com/oenexa/oenexa/internal/p2p"
 	"github.com/oenexa/oenexa/internal/rpc"
+	"github.com/oenexa/oenexa/internal/storage"
 	chainsync "github.com/oenexa/oenexa/internal/sync"
 	"github.com/oenexa/oenexa/internal/upgrade"
 )
@@ -143,6 +144,15 @@ func (n *Node) initP2PAndSync(vs *consensus.ValidatorSet, chainID uint64) {
 	}
 	n.syncer.SetMempool(n.pool)
 	n.syncer.SetStateStore(n.stateStore)
+	n.syncer.SetFastSyncMinGap(n.cfg.Storage.FastSyncMinGap)
+
+	n.p2pNode.SetSnapshotResponder(func() ([]byte, error) {
+		bundle, err := storage.ExportStateSnapshot(n.blockStore, n.stateStore)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(bundle)
+	})
 }
 
 func (n *Node) wireP2PCallbacks(vs *consensus.ValidatorSet) {

@@ -39,6 +39,79 @@ func pexAllowedMultiaddr(raw string, loopbackOnly bool) bool {
 	return pexAllowedIP(ip, loopbackOnly)
 }
 
+type snapshotEnvelope struct {
+	Data []byte `json:"data"`
+}
+
+func (n *Node) registerStreamHandlers() {
+	n.host.SetStreamHandler(SyncStreamProtocol, n.handleSyncStream)
+	n.host.SetStreamHandler(SnapshotStreamProtocol, n.handleSnapshotStream)
+	n.host.SetStreamHandler(PexStreamProtocol, n.handlePexStream)
+}
+
+// SetSyncResponder sets the callback used to serve direct /oenexa/sync/1.0.0 stream requests.
+func (n *Node) SetSyncResponder(fn func(SyncReq) SyncRes) {
+	n.syncMu.Lock()
+	defer n.syncMu.Unlock()
+	n.syncResponder = fn
+}
+
+// SetSnapshotResponder registers the callback producing serialized state snapshots.
+func (n *Node) SetSnapshotResponder(fn func() ([]byte, error)) {
+	n.syncMu.Lock()
+	defer n.syncMu.Unlock()
+	n.snapshotResponder = fn
+}
+
+func (n *Node) handleSnapshotStream(s network.Stream) {
+	defer func() { _ = s.Close() }()
+	remote := s.Conn().RemotePeer()
+	if n.rm != nil && (!n.rm.AllowSync(remote) || n.rm.IsBanned(remote)) {
+		_ = s.Reset()
+		return
+	}
+	_ = s.SetDeadline(time.Now().Add(streamIOTimeout))
+
+	n.syncMu.RLock()
+	responder := n.snapshotResponder
+	n.syncMu.RUnlock()
+
+	var env snapshotEnvelope
+	if responder != nil {
+		if data, err := responder(); err == nil && len(data) > 0 {
+			env.Data = data
+		}
+	}
+	_ = writeFramedJSON(s, maxSnapshotStreamBytes, env)
+}
+
+// RequestSnapshot fetches a serialized tip state snapshot over SnapshotStreamProtocol.
+func (n *Node) RequestSnapshot(ctx context.Context, pid peer.ID) ([]byte, error) {
+	if n.host == nil {
+		return nil, errors.New("p2p host not initialized")
+	}
+	if n.rm != nil && n.rm.IsBanned(pid) {
+		return nil, errors.New("target peer is banned")
+	}
+	sCtx, cancel := context.WithTimeout(ctx, streamIOTimeout)
+	defer cancel()
+	s, err := n.host.NewStream(sCtx, pid, SnapshotStreamProtocol)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = s.Close() }()
+	_ = s.SetDeadline(time.Now().Add(streamIOTimeout))
+
+	var env snapshotEnvelope
+	if err := readFramedJSON(s, maxSnapshotStreamBytes, &env); err != nil {
+		return nil, err
+	}
+	if len(env.Data) == 0 {
+		return nil, errors.New("peer returned empty snapshot")
+	}
+	return env.Data, nil
+}
+
 func writeFramedJSON(w io.Writer, maxLen int, v interface{}) error {
 	payload, err := json.Marshal(v)
 	if err != nil {

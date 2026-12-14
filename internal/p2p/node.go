@@ -24,17 +24,19 @@ import (
 )
 
 const (
-	TxTopic             = "/oenexa/tx/1.0.0"
-	BlockTopic          = "/oenexa/block/1.0.0"
-	VoteTopic           = "/oenexa/vote/1.0.0"
-	SyncReqTopic        = "/oenexa/syncreq/1.0.0"
-	SyncResTopic        = "/oenexa/syncres/1.0.0"
-	SyncStreamProtocol  = "/oenexa/sync/1.0.0"
-	PexStreamProtocol   = "/oenexa/pex/1.0.0"
-	DiscoveryServiceTag = "oenexa-network-discovery"
+	TxTopic                = "/oenexa/tx/1.0.0"
+	BlockTopic             = "/oenexa/block/1.0.0"
+	VoteTopic              = "/oenexa/vote/1.0.0"
+	SyncReqTopic           = "/oenexa/syncreq/1.0.0"
+	SyncResTopic           = "/oenexa/syncres/1.0.0"
+	SyncStreamProtocol     = "/oenexa/sync/1.0.0"
+	SnapshotStreamProtocol = "/oenexa/snapshot/1.0.0"
+	PexStreamProtocol      = "/oenexa/pex/1.0.0"
+	DiscoveryServiceTag    = "oenexa-network-discovery"
 
 	maxSyncStreamReqBytes  = 16 * 1024
 	maxSyncStreamRespBytes = 16 * 1024 * 1024
+	maxSnapshotStreamBytes = 16 * 1024 * 1024
 	maxPexStreamBytes      = 256 * 1024
 	maxPeersPerPublic24    = 4
 	streamIOTimeout        = 10 * time.Second
@@ -88,12 +90,13 @@ type Node struct {
 	OnSyncReq       func(SyncReq)
 	OnSyncRes       func(SyncRes)
 
-	syncMu          sync.RWMutex
-	syncResponder   func(SyncReq) SyncRes
-	expectedChainID uint64
-	loopbackOnly    bool
-	mdnsDisabled    bool
-	mdnsService     io.Closer
+	syncMu            sync.RWMutex
+	syncResponder     func(SyncReq) SyncRes
+	snapshotResponder func() ([]byte, error)
+	expectedChainID   uint64
+	loopbackOnly      bool
+	mdnsDisabled      bool
+	mdnsService       io.Closer
 
 	rm *ReputationManager
 }
@@ -184,13 +187,6 @@ func (n *Node) Host() host.Host { return n.host }
 // Reputation exposes the node's peer reputation manager.
 func (n *Node) Reputation() *ReputationManager { return n.rm }
 
-// SetSyncResponder sets the callback used to serve direct /oenexa/sync/1.0.0 stream requests.
-func (n *Node) SetSyncResponder(fn func(SyncReq) SyncRes) {
-	n.syncMu.Lock()
-	defer n.syncMu.Unlock()
-	n.syncResponder = fn
-}
-
 // SetChainID configures the expected transaction ChainID validated on incoming gossip.
 func (n *Node) SetChainID(chainID uint64) {
 	if n == nil || chainID == 0 {
@@ -228,8 +224,7 @@ func (n *Node) Start(ctx context.Context) error {
 		log.Printf("[p2p] Listening on: %s/p2p/%s", addr, n.host.ID())
 	}
 
-	n.host.SetStreamHandler(SyncStreamProtocol, n.handleSyncStream)
-	n.host.SetStreamHandler(PexStreamProtocol, n.handlePexStream)
+	n.registerStreamHandlers()
 
 	// Start parallel transaction verification workers.
 	for i := 0; i < 8; i++ {

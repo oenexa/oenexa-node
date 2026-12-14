@@ -52,7 +52,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Println("OENEXA Post-Quantum Wallet & Node CLI (Native Coin: ONXC)")
+	fmt.Println("OENEXA ONX Chain Wallet & Node CLI (Native Coin: ONXC)")
 	fmt.Println("Usage:")
 	fmt.Println("  oenexa-cli keygen [--keystore <path> --password <pw>] [--backup] - Generate an ML-DSA-65 wallet")
 	fmt.Println("  oenexa-cli recover --phrase <key> [--passphrase <p>] [--keystore <path>] - Recover wallet from backup")

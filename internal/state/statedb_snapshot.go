@@ -50,6 +50,7 @@ func (s *DB) Snapshot() *DB {
 		dirty:            make(map[[crypto.AddressSize]byte]*Account, len(s.dirty)),
 		dirtyStorage:     make(map[[crypto.AddressSize]byte]map[uint32]uint64, len(s.dirtyStorage)),
 		storageBaseRoot:  make(map[[crypto.AddressSize]byte][crypto.HashSize]byte, len(s.storageBaseRoot)),
+		rawTrieLeaves:    make(map[[crypto.HashSize]byte][crypto.HashSize]byte, len(s.rawTrieLeaves)),
 		codes:            make(map[[crypto.HashSize]byte][]byte, len(s.codes)),
 		dirtyCodes:       make(map[[crypto.HashSize]byte][]byte, len(s.dirtyCodes)),
 		shieldedPool:     s.shieldedPool,
@@ -79,6 +80,9 @@ func (s *DB) Snapshot() *DB {
 	}
 	for k, root := range s.storageBaseRoot {
 		snap.storageBaseRoot[k] = root
+	}
+	for k, v := range s.rawTrieLeaves {
+		snap.rawTrieLeaves[k] = v
 	}
 	for k := range s.nullifiers {
 		snap.nullifiers[k] = true
@@ -112,6 +116,10 @@ func (s *DB) Apply(snap *DB) {
 	for k, root := range snap.storageBaseRoot {
 		nextBaseRoots[k] = root
 	}
+	nextRawLeaves := make(map[[crypto.HashSize]byte][crypto.HashSize]byte, len(snap.rawTrieLeaves))
+	for k, v := range snap.rawTrieLeaves {
+		nextRawLeaves[k] = v
+	}
 	nextCodes := make(map[[crypto.HashSize]byte][]byte, len(snap.codes))
 	for k, v := range snap.codes {
 		cp := make([]byte, len(v))
@@ -139,6 +147,7 @@ func (s *DB) Apply(snap *DB) {
 	s.dirty = nextDirty
 	s.dirtyStorage = nextStorage
 	s.storageBaseRoot = nextBaseRoots
+	s.rawTrieLeaves = nextRawLeaves
 	s.codes = nextCodes
 	s.dirtyCodes = nextDirtyCodes
 	s.shieldedPool = nextPool

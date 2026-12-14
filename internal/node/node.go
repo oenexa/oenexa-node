@@ -250,6 +250,14 @@ func (n *Node) blockLoop(ctx context.Context) {
 				metrics.PeerCount.Set(float64(n.p2pNode.PeerCount()))
 			}
 			metrics.MempoolSize.Set(float64(n.pool.Len()))
+
+			if h > 0 && h%100 == 0 && strings.EqualFold(n.cfg.Storage.PruningMode, "pruned") && n.blockStore != nil {
+				if pruned, pErr := n.blockStore.PruneOldBlocks(n.cfg.Storage.RetainBlocks); pErr != nil {
+					log.Printf("[storage] background block prune h=%d error: %v", h, pErr)
+				} else if pruned > 0 {
+					log.Printf("[storage] pruned %d historical blocks below retain window (%d)", pruned, n.cfg.Storage.RetainBlocks)
+				}
+			}
 		}
 	}
 }
