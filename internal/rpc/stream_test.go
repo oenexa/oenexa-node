@@ -176,7 +176,7 @@ func TestRPC_WebSocketNewHeadsAndETHSubscribeFlow(t *testing.T) {
 
 func TestRPC_StreamSecurityOriginAndBearerAuth(t *testing.T) {
 	ts, srv, _ := buildStreamTestServer(t)
-	srv.SetCORSAllowedOrigins([]string{"https://explorer.oenexa.com"})
+	srv.SetCORSAllowedOrigins([]string{"https://oenexa.com", "https://www.oenexa.com"})
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
 
 	hdr := http.Header{}

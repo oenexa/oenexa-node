@@ -5,6 +5,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Changed
+- Updated edge `Caddyfile` (`oenexa.com` serving ONX Chain & Explorer SPA + `/rpc*`, `/ws*`, `/api/*`, with `308` permanent redirects from `www.oenexa.com` and `explorer.oenexa.com` to `https://oenexa.com`, plus `academy.oenexa.com`) and `internal/rpc/stream_test.go` WebSocket origin test (`https://oenexa.com`).
+
 ### Added
 - Engineering remediation roadmap and Phase 1–7.7 notes: [`docs/REMEDIATION_PLAN_AND_NOTES.md`](docs/REMEDIATION_PLAN_AND_NOTES.md), plus Phase 1–7 security regression suites (`remediation_phase1_test.go` through `remediation_phase7_test.go`) across `cmd/node`, `core`, `consensus`, `vm`, `contracts/multisig`, `oracle`, `state`, `mpt`, `storage`, `mempool`, `p2p`, `sync`, `node`, `keystore`, `crypto`, `shielded`, `rollup`, `rpc`, `rosetta`, `upgrade`, and `zk`.
 - Phase 7.7 real-time block streaming endpoints: bounded `PublishBlock` broker + `GET /api/events` (SSE) & `GET /ws` (RFC 6455 WebSocket + `eth_subscribe("newHeads")` / `onxc_subscribe`), CSWSH origin guard & Bearer auth (`internal/rpc/stream.go`, `internal/rpc/server.go`, `api/v1/openapi.json`, `docs/API.md`), wired from both `Node.blockLoop` (`internal/node/node.go`) and `Syncer.ApplyBlocks` (`internal/sync/`, `internal/node/init_network.go`).

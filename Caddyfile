@@ -1,7 +1,7 @@
 # Caddyfile — OENEXA Unified Ecosystem Edge Router (Phase 4 Canonical Host Routing)
 
-# 1. Main Website & Public Portal
-oenexa.com, www.oenexa.com {
+# 1. Main OENEXA Website & Canonical ONX Chain Explorer Gateway
+oenexa.com {
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
         X-Frame-Options "SAMEORIGIN"
@@ -17,26 +17,42 @@ oenexa.com, www.oenexa.com {
         respond 403
     }
 
-    # Dual-mode subpath routing (fallback for non-subdomain traffic)
+    # ONX Protocol JSON-RPC, WebSocket, SSE & Telemetry routes
     handle_path /rpc* {
         reverse_proxy oenexa-node:8545
     }
 
+    handle /ws* {
+        reverse_proxy oenexa-node:8545
+    }
+
     handle /api/* {
-        reverse_proxy oenexa-ai-core:8080
+        reverse_proxy oenexa-node:8545
     }
 
-    handle /ai* {
-        reverse_proxy oenexa-ai-web:80
+    handle /healthz {
+        reverse_proxy oenexa-node:8545
     }
 
-    handle /explorer* {
-        reverse_proxy oenexa-explorer:80
+    handle /livez {
+        reverse_proxy oenexa-node:8545
+    }
+
+    handle /readyz {
+        reverse_proxy oenexa-node:8545
     }
 
     handle {
-        reverse_proxy oenexa-ui:80
+        reverse_proxy oenexa-explorer:80
     }
+}
+
+# Canonical 308 Redirects (preserving POST/GET methods)
+www.oenexa.com, explorer.oenexa.com {
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+    }
+    redir https://oenexa.com{uri} 308
 }
 
 # 2. Unified Customer Application Portal
@@ -142,8 +158,8 @@ ai.oenexa.com {
     }
 }
 
-# 6. Blockchain Explorer
-explorer.oenexa.com {
+# 6. OENEXA Academy Knowledge Hub
+academy.oenexa.com {
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
         X-Frame-Options "SAMEORIGIN"
@@ -159,12 +175,8 @@ explorer.oenexa.com {
         respond 403
     }
 
-    handle_path /rpc* {
-        reverse_proxy oenexa-node:8545
-    }
-
     handle {
-        reverse_proxy oenexa-explorer:80
+        reverse_proxy oenexa-docs:80
     }
 }
 
