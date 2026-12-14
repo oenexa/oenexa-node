@@ -63,12 +63,16 @@ type Engine struct {
 	blockByHashFn   func([crypto.HashSize]byte) (*core.Block, error)
 
 	// BFT round and locking state
+	blockInterval   time.Duration
+	roundTimeout    time.Duration
 	step            BFTStep
 	round           uint32
 	roundStartedAt  time.Time
 	proposal        *core.Block
 	proposalState   *state.DB
 	proposalResults []*state.TxResult
+	lastOwnProposal *core.Block
+	heightProposals map[[crypto.HashSize]byte]*core.Block
 	lockedRound     int64
 	lockedBlock     *core.Block
 	validRound      int64
@@ -116,6 +120,7 @@ func newEngineBase(
 		validRound:      -1,
 		prevotes:        make(map[uint32]map[[crypto.HashSize]byte]map[string]*Vote),
 		precommits:      make(map[uint32]map[[crypto.HashSize]byte]map[string]*Vote),
+		heightProposals: make(map[[crypto.HashSize]byte]*core.Block),
 		pendingEvidence: make(map[string]core.EquivocationEvidence),
 		appliedEvidence: make(map[string]bool),
 	}
@@ -253,7 +258,7 @@ func (e *Engine) ValidatorSet() *ValidatorSet {
 
 // Run starts the block-production loop; it blocks until ctx is canceled.
 func (e *Engine) Run(ctx context.Context) {
-	ticker := time.NewTicker(blockInterval)
+	ticker := time.NewTicker(e.effectiveBlockInterval())
 	defer ticker.Stop()
 	e.mu.Lock()
 	valAddr := e.validatorAddr
@@ -300,6 +305,8 @@ func (e *Engine) resetRoundStateLocked() {
 	e.proposal = nil
 	e.proposalState = nil
 	e.proposalResults = nil
+	e.lastOwnProposal = nil
+	e.heightProposals = make(map[[crypto.HashSize]byte]*core.Block)
 	e.lockedRound = -1
 	e.lockedBlock = nil
 	e.validRound = -1

@@ -63,6 +63,9 @@ func (g *banGater) allowAddr(m ma.Multiaddr) bool {
 }
 
 func (g *banGater) InterceptPeerDial(p peer.ID) bool {
+	if g.node != nil && g.node.IsPeerBlocked(p) {
+		return false
+	}
 	if g.node != nil && g.node.rm != nil && g.node.rm.IsBanned(p) {
 		return false
 	}

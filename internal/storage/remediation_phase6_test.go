@@ -182,3 +182,44 @@ func TestPhase6_BlockPruningPreservesGenesisAndChainIntegrity(t *testing.T) {
 		t.Fatalf("VerifyChainIntegrity on pruned store failed: %v", err)
 	}
 }
+
+func TestPhase7_SnapshotApplySetsPrunedBelowAndVerifyChainIntegrity(t *testing.T) {
+	dstDir := t.TempDir()
+	bdbDst, _ := Open(dstDir + "/blocks")
+	sdbDst, _ := Open(dstDir + "/state")
+	defer func() { _ = bdbDst.Close(); _ = sdbDst.Close() }()
+	bsDst := NewBlockStore(bdbDst)
+	ssDst := NewStateStore(sdbDst)
+
+	valW, _ := crypto.NewWallet()
+	st := state.NewStateDB()
+	st.SetAccount(valW.Address, &state.Account{Balance: 9_000_000 * core.OneONXC})
+	root := st.PreviewRoot()
+	gen := core.DefaultGenesisConfig([][crypto.AddressSize]byte{valW.Address}).Build()
+	_ = bsDst.PutBlock(gen)
+
+	blk3, err := core.NewBlock(3, crypto.Hash256([]byte("skipped-parent")), root, time.Now().UnixNano(), valW.Address, nil, 0, core.InitialBaseFee, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := blk3.SignHeader(valW.PrivateKey); err != nil {
+		t.Fatal(err)
+	}
+	bundle := &StateSnapshotBundle{
+		Version:   SnapshotBundleVersion,
+		Height:    3,
+		Block:     blk3,
+		StateRoot: root,
+		Accounts:  []SnapshotAccount{{Address: valW.Address, Account: st.GetAccount(valW.Address)}},
+	}
+	verifySig := func(b *core.Block) error { return b.VerifyValidatorSig(valW.PublicKey) }
+	if _, err := ApplyVerifiedStateSnapshot(bsDst, ssDst, bundle, verifySig); err != nil {
+		t.Fatalf("ApplyVerifiedStateSnapshot: %v", err)
+	}
+	if below, err := bsDst.PrunedBelow(); err != nil || below != 3 {
+		t.Fatalf("expected PrunedBelow=3 after snapshot sync, got %d (err=%v)", below, err)
+	}
+	if err := bsDst.VerifyChainIntegrity(); err != nil {
+		t.Fatalf("VerifyChainIntegrity on snapshot-synced store failed: %v", err)
+	}
+}

@@ -150,6 +150,11 @@ func (e *Engine) ProcessProposal(blk *core.Block) error {
 		return fmt.Errorf("state root mismatch: header has %s, computed %s", crypto.ToHex(blk.Header.StateRoot), crypto.ToHex(computedRoot))
 	}
 
+	if e.heightProposals == nil {
+		e.heightProposals = make(map[[crypto.HashSize]byte]*core.Block)
+	}
+	e.heightProposals[blk.Hash] = blk
+
 	if e.step > StepPropose {
 		return nil
 	}

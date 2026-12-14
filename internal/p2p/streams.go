@@ -153,9 +153,8 @@ func (n *Node) handleSyncStream(s network.Stream) {
 	defer func() { _ = s.Close() }()
 	remote := s.Conn().RemotePeer()
 	if n.rm != nil && (!n.rm.AllowSync(remote) || n.rm.IsBanned(remote)) {
-		if n.rm != nil {
-			n.rm.Penalize(remote, PenaltySpam, "sync stream rate limit")
-		}
+		// Enforce sync rate-limiting strictly by dropping/resetting the excess stream
+		// without issuing cumulative penalties that could permanently ban lagging honest peers.
 		_ = s.Reset()
 		return
 	}

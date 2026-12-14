@@ -28,6 +28,24 @@ func (s *BlockStore) PrunedBelow() (uint64, error) {
 	return binary.BigEndian.Uint64(raw), nil
 }
 
+// SetPrunedBelow records height as the lowest contiguous post-genesis block height
+// (never regressing below an existing higher pruned boundary).
+func (s *BlockStore) SetPrunedBelow(height uint64) error {
+	if s == nil || s.db == nil || height <= 1 {
+		return nil
+	}
+	prev, err := s.PrunedBelow()
+	if err != nil {
+		return err
+	}
+	if prev >= height {
+		return nil
+	}
+	var b8 [8]byte
+	binary.BigEndian.PutUint64(b8[:], height)
+	return s.db.PutSync(keyPrunedBelow, b8[:])
+}
+
 // PruneOldBlocks removes historical block bodies, height indexes, tx locations, and
 // receipt records strictly in [1 .. keepTip-retainBlocks], always preserving genesis (height 0)
 // and the most recent retainBlocks blocks.

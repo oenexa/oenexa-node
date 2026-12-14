@@ -311,6 +311,9 @@ func ApplyVerifiedStateSnapshot(
 			return nil, fmt.Errorf("snapshot apply save consensus: %w", err)
 		}
 	}
+	if err := bs.SetPrunedBelow(bundle.Block.Header.Height); err != nil {
+		return nil, fmt.Errorf("snapshot apply mark pruned boundary: %w", err)
+	}
 	if err := bs.UpdateTip(bundle.Block.Header.Height, bundle.Block.Hash); err != nil {
 		return nil, fmt.Errorf("snapshot apply update tip: %w", err)
 	}

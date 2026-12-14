@@ -18,13 +18,44 @@ var (
 	newBlockFunc  = core.NewBlock
 )
 
+// SetBlockTiming configures per-engine consensus tick and view-change timeout durations.
+func (e *Engine) SetBlockTiming(interval, roundTimeout time.Duration) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if interval > 0 {
+		e.blockInterval = interval
+	}
+	if roundTimeout > 0 {
+		e.roundTimeout = roundTimeout
+	}
+}
+
+func (e *Engine) effectiveBlockInterval() time.Duration {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.blockInterval > 0 {
+		return e.blockInterval
+	}
+	return blockInterval
+}
+
+func (e *Engine) effectiveRoundTimeoutLocked() time.Duration {
+	if e.roundTimeout > 0 {
+		return e.roundTimeout
+	}
+	return RoundTimeout
+}
+
 func (e *Engine) produceBlock(_ context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	if e.roundStartedAt.IsZero() {
 		e.roundStartedAt = time.Now()
-	} else if time.Since(e.roundStartedAt) >= RoundTimeout && e.step != StepCommit {
+	} else if time.Since(e.roundStartedAt) >= e.effectiveRoundTimeoutLocked() && e.step != StepCommit {
 		e.advanceRoundLocked()
 	}
 
@@ -44,6 +75,8 @@ func (e *Engine) produceBlock(_ context.Context) error {
 		blk = candidate
 	} else if e.proposal != nil && e.proposal.Header.Height == height && e.proposal.Header.ValidatorAddr == e.validatorAddr {
 		blk = e.proposal
+	} else if e.lastOwnProposal != nil && e.lastOwnProposal.Header.Height == height && e.lastOwnProposal.Header.ValidatorAddr == e.validatorAddr {
+		blk = e.lastOwnProposal
 	}
 	if blk == nil {
 		var err error
@@ -56,6 +89,15 @@ func (e *Engine) produceBlock(_ context.Context) error {
 		e.proposal = blk
 		e.proposalState = newState
 		e.proposalResults = txRes
+		e.lastOwnProposal = blk
+	} else if e.proposal != blk || e.proposalState == nil {
+		snap, res, err := e.replayProposalStateWithResultsLocked(blk)
+		if err != nil {
+			return fmt.Errorf("replay proposal: %w", err)
+		}
+		e.proposal = blk
+		e.proposalState = snap
+		e.proposalResults = res
 	}
 	e.step = StepPrevote
 

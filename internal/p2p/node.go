@@ -98,6 +98,8 @@ type Node struct {
 	mdnsDisabled      bool
 	mdnsService       io.Closer
 	dhtSvc            *dhtService
+	psCancel          context.CancelFunc
+	blockedPeers      map[peer.ID]bool
 
 	rm *ReputationManager
 }
@@ -169,13 +171,17 @@ func NewNodeWithOptions(local *Identity, opts NodeOptions) (*Node, error) {
 	}
 	n.host = h
 
-	ps, err := pubsub.NewGossipSub(context.Background(), h)
+	psCtx, psCancel := context.WithCancel(context.Background())
+	ps, err := pubsub.NewGossipSub(psCtx, h)
 	if err != nil {
+		psCancel()
 		_ = h.Close()
 		return nil, fmt.Errorf("pubsub.NewGossipSub: %w", err)
 	}
+	n.psCancel = psCancel
 	n.pubsub = ps
 	if err := n.registerTopicValidators(); err != nil {
+		psCancel()
 		_ = h.Close()
 		return nil, err
 	}
@@ -187,36 +193,6 @@ func (n *Node) Host() host.Host { return n.host }
 
 // Reputation exposes the node's peer reputation manager.
 func (n *Node) Reputation() *ReputationManager { return n.rm }
-
-// SetChainID configures the expected transaction ChainID validated on incoming gossip.
-func (n *Node) SetChainID(chainID uint64) {
-	if n == nil || chainID == 0 {
-		return
-	}
-	n.syncMu.Lock()
-	defer n.syncMu.Unlock()
-	n.expectedChainID = chainID
-}
-
-func (n *Node) effectiveChainID() uint64 {
-	n.syncMu.RLock()
-	id := n.expectedChainID
-	n.syncMu.RUnlock()
-	if id == 0 {
-		return core.ChainID
-	}
-	return id
-}
-
-// SetMDNSDisabled toggles multicast LAN peer discovery (useful when binding local test clusters).
-func (n *Node) SetMDNSDisabled(disabled bool) {
-	if n == nil {
-		return
-	}
-	n.syncMu.Lock()
-	defer n.syncMu.Unlock()
-	n.mdnsDisabled = disabled
-}
 
 // Start begins stream handlers, peer discovery, and GossipSub loops.
 func (n *Node) Start(ctx context.Context) error {
@@ -374,6 +350,9 @@ func (n *Node) Close() error {
 	n.syncMu.Unlock()
 	if m != nil {
 		_ = m.Close()
+	}
+	if n.psCancel != nil {
+		n.psCancel()
 	}
 	if n.host != nil {
 		return n.host.Close()

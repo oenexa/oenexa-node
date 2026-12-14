@@ -60,15 +60,9 @@ func NewValidatorSet(validators []*Validator) (*ValidatorSet, error) {
 	}, nil
 }
 
-// HasQuorum returns true if the given set of addresses holds > 2/3 of total power.
-func (vs *ValidatorSet) HasQuorum(addresses [][crypto.AddressSize]byte) bool {
-	if vs == nil {
-		return false
-	}
-	vs.mu.RLock()
-	defer vs.mu.RUnlock()
+func (vs *ValidatorSet) sumUniquePowerLocked(addresses [][crypto.AddressSize]byte) uint64 {
 	var power uint64
-	seen := make(map[string]bool)
+	seen := make(map[string]bool, len(addresses))
 	for _, addr := range addresses {
 		key := crypto.ToHex(addr)
 		if seen[key] {
@@ -79,10 +73,34 @@ func (vs *ValidatorSet) HasQuorum(addresses [][crypto.AddressSize]byte) bool {
 			power += vs.validators[i].VotingPower
 		}
 	}
+	return power
+}
+
+// HasQuorum returns true if the given set of addresses holds > 2/3 of total power.
+func (vs *ValidatorSet) HasQuorum(addresses [][crypto.AddressSize]byte) bool {
+	if vs == nil {
+		return false
+	}
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
+	power := vs.sumUniquePowerLocked(addresses)
 	// Check 3*power > 2*totalPower in 128-bit arithmetic to prevent uint64 overflow.
 	hiL, loL := bits.Mul64(3, power)
 	hiR, loR := bits.Mul64(2, vs.totalPower)
 	return hiL > hiR || (hiL == hiR && loL > loR)
+}
+
+// HasOneThirdPlusPower returns true if the given set of addresses holds strictly > 1/3
+// of total voting power (exceeding the BFT Byzantine fault tolerance threshold f).
+func (vs *ValidatorSet) HasOneThirdPlusPower(addresses [][crypto.AddressSize]byte) bool {
+	if vs == nil {
+		return false
+	}
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
+	power := vs.sumUniquePowerLocked(addresses)
+	hiL, loL := bits.Mul64(3, power)
+	return hiL > 0 || loL > vs.totalPower
 }
 
 // Proposer returns the validator responsible for proposing at the given height

@@ -25,6 +25,7 @@ Run every command from a clean checkout (`GOWORK=off` isolates from any parent `
   ```bash
   go test -mod=readonly -count=1 -timeout=5m ./...
   (cd deploy/extractions/oenexa-identity && go test -mod=readonly -count=1 ./...)
+  OENEXA_CHAOS_DURATION=30s OENEXA_SOAK_DURATION=30s bash scripts/run-chaos-soak.sh
   ```
 - [ ] **Race detector (on Linux / cgo-enabled host or CI):**
   ```bash

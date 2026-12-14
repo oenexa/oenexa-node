@@ -69,11 +69,64 @@ func (e *Engine) ProcessVote(v *Vote) error {
 
 	switch v.Type {
 	case VotePrevote:
+		e.maybeAdoptCachedProposalLocked(height, v)
 		e.checkPrevoteQuorumLocked(height, v.Round, hash)
 	case VotePrecommit:
 		e.checkPrecommitQuorumLocked(height, v.Round, hash)
 	}
+	if v.Round > e.round && e.step < StepCommit {
+		e.maybeSkipToHigherRoundLocked(v.Round)
+	}
 	return nil
+}
+
+func (e *Engine) maybeAdoptCachedProposalLocked(height uint64, v *Vote) {
+	if v.Round != e.round || e.step > StepPropose || e.proposal != nil || v.BlockHash == crypto.ZeroHash {
+		return
+	}
+	blk := e.heightProposals[v.BlockHash]
+	if blk == nil || blk.Header.Height != height {
+		return
+	}
+	proposer := e.validatorSet.ProposerForRound(height, e.round)
+	if proposer == nil || proposer.VotingPower == 0 || blk.Header.ValidatorAddr != proposer.Address {
+		return
+	}
+	if v.Voter != proposer.Address {
+		return
+	}
+	if e.lockedBlock != nil && e.lockedBlock.Hash != blk.Hash && !e.hasPolkaSinceLocked(blk.Hash) {
+		return
+	}
+	snap, res, err := e.replayProposalStateWithResultsLocked(blk)
+	if err != nil {
+		return
+	}
+	e.proposal = blk
+	e.proposalState = snap
+	e.proposalResults = res
+	e.step = StepPrevote
+	e.castVoteLocked(VotePrevote, height, blk.Hash)
+}
+
+func (e *Engine) maybeSkipToHigherRoundLocked(targetRound uint32) {
+	if e.validatorSet == nil || targetRound <= e.round || e.step >= StepCommit {
+		return
+	}
+	voters := make([][crypto.AddressSize]byte, 0, 8)
+	for _, votesByHash := range []map[[crypto.HashSize]byte]map[string]*Vote{
+		e.prevotes[targetRound],
+		e.precommits[targetRound],
+	} {
+		for _, byVoter := range votesByHash {
+			for _, vote := range byVoter {
+				voters = append(voters, vote.Voter)
+			}
+		}
+	}
+	if e.validatorSet.HasOneThirdPlusPower(voters) {
+		e.advanceToRoundLocked(targetRound)
+	}
 }
 
 func (e *Engine) castVoteLocked(voteType uint8, height uint64, hash [crypto.HashSize]byte) {
@@ -229,7 +282,14 @@ func (e *Engine) Round() uint32 {
 }
 
 func (e *Engine) advanceRoundLocked() {
-	e.round++
+	e.advanceToRoundLocked(e.round + 1)
+}
+
+func (e *Engine) advanceToRoundLocked(targetRound uint32) {
+	if targetRound <= e.round {
+		return
+	}
+	e.round = targetRound
 	e.step = StepPropose
 	e.roundStartedAt = time.Now()
 	e.proposal = nil

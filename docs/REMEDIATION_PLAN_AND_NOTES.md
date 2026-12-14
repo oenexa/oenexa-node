@@ -23,7 +23,8 @@
 | **Phase 7.5** | Shielded Witness RPC (`onxc_getShieldedWitness`), Proving-Key Bundle Persistence & `zk` / `wallet` Groth16 CLI Workflows (`internal/shielded`, `internal/zk`, `internal/rpc`, `cmd/node`) | `4352616` (locked) | **Implemented & Verified** |
 | **Phase 7.6** | Multi-Network `ChainID` Auto-Discovery Across CLI/Loadtest Senders & `oenexa-cli` Security/Witness Parity (`cmd/node`, `cmd/oenexa-cli`, `cmd/loadtest`) | `470729c` (prior) | **Implemented & Verified** |
 | **Phase 7.7** | Real-Time WebSocket (`/ws` `newHeads`/`eth_subscribe`) & SSE (`/api/events`) Block Streaming (`internal/rpc`, `internal/sync`, `internal/node`) | `470729c` (prior) | **Implemented & Verified** |
-| **Phase 7.8** | Reproducible Signed Release Artifacts (`.sha3sum`, `SHA3SUMS`, ML-DSA-65 `.sig` CLI & tag CI/CD pipeline in `internal/upgrade`, `cmd/node`, `scripts/build-release.sh`, `.github/workflows/release.yml`) | Current Sprint | **Implemented & Tested** |
+| **Phase 7.8** | Reproducible Signed Release Artifacts (`.sha3sum`, `SHA3SUMS`, ML-DSA-65 `.sig` CLI & tag CI/CD pipeline in `internal/upgrade`, `cmd/node`, `scripts/build-release.sh`, `.github/workflows/release.yml`) | `e801f75` (locked) | **Implemented & Verified** |
+| **Phase 7.9** | Multi-Region Validator Chaos, Split-Brain Safety, `>1/3` Round Catch-Up, Snapshot Pruning Integrity, P2P Firewall & Soak Campaigns (`internal/consensus`, `internal/p2p`, `internal/storage`, `internal/sync`, `test/`, `scripts/run-chaos-soak.sh`) | Current Sprint | **Implemented & Tested** |
 
 ---
 
@@ -273,6 +274,21 @@ Completed phases are locked at the verified commits above and do not require man
 
 ---
 
-## 17. Remaining Pre-Mainnet & Governance Gate (Outside Automated Implementation)
+## 17. Phase 7.9 Detailed Implementation Notes — Multi-Region Chaos, Partition Healing & Soak Resilience (`internal/consensus`, `internal/p2p`, `internal/storage`, `test/`)
+
+- **BFT Partition Healing, View-Change Re-Proposal & Timing Safety (`internal/consensus/{validator.go, engine.go, engine_commit.go, engine_proposal.go, engine_votes.go}`):**
+  - Added `ValidatorSet.HasOneThirdPlusPower` and `maybeSkipToHigherRoundLocked` inside `Engine.ProcessVote` so staggered partitions automatically synchronize onto the active highest round whenever `> 1/3` voting power (exceeding Byzantine threshold `f`) is observed, preserving Tendermint `lockedBlock`/`validBlock` safety locks.
+  - Preserved `lastOwnProposal` and `heightProposals` across view-change timeouts within an uncommitted height so validators re-propose their existing HWM-signed block cleanly (`maybeAdoptCachedProposalLocked`) instead of colliding with `PersistentLocalSigner.ErrDuplicateBlockProposal`.
+  - Added thread-safe per-engine `SetBlockTiming(interval, roundTimeout)` without mutating global variables under `-race`.
+- **P2P Firewall, Honest Sync Cooldown & GossipSub Lifecycle Fix (`internal/p2p/{firewall.go, settings.go, node.go, gater.go, streams.go}`):**
+  - Added `Node.BlockPeer`, `Node.UnblockPeer`, and `Node.IsPeerBlocked` integrated directly into `banGater`, updated `handleSyncStream` cooldown rejections to drop excess streams without 24-hour self-banning honest catching-up peers, and fixed GossipSub router goroutine leaks by wiring cancellable `psCtx` (`psCancel`) into `Node.Close()`.
+- **Snapshot Fast-Sync Integrity Marker (`internal/storage/{pruning.go, snapshot_sync.go}`, `internal/sync/sync_snapshot.go`):**
+  - Added `(BlockStore).SetPrunedBelow` and invoked it during `ApplyVerifiedStateSnapshot` / `ApplySnapshotBundle` so `VerifyChainIntegrity()` (`oenexa-node db verify`) succeeds cleanly on snapshot-fast-synced stores.
+- **Chaos & Soak Campaigns (`test/{chaos_harness_test.go, chaos_partition_test.go, chaos_soak_resilience_test.go}`, `scripts/run-chaos-soak.sh`, `Makefile`):**
+  - Verified `TestChaos_Symmetric2v2SplitBrainSafetyAndAutoHeal`, `TestChaos_Asymmetric3v1PartitionAndHeal`, and `TestChaos_MultiRegionJitterChurnAndSnapshotSoak` (cross-region jitter + 10% packet drop chaos + rolling validator crash/HWM recovery + `/oenexa/snapshot/1.0.0` observer fast-sync + exact ONXC supply conservation + goroutine leak checks).
+
+---
+
+## 18. Remaining Pre-Mainnet & Governance Gate (Outside Automated Implementation)
 
 1. **Independent Third-Party Circuit Audit & MPC Trusted Setup Ceremony:** Before setting `[zk] enabled = true` on public mainnet or activating ZK-validity L2 batches in production, independent cryptographers must audit all `internal/zk` R1CS circuits (`ShieldCircuit`, `UnshieldCircuit`, `ShieldedTransferCircuit`, `RollupTxStepCircuit`) and execute a verifiable multi-party trusted setup ceremony to distribute pinned `verifying_key_sha3` artifacts (`shield.vk`, `unshield.vk`, `transfer.vk`, `rollup_tx.vk`). Note: Groth16 BN254 relies on pairing assumptions (pre-quantum, whereas L1 `ML-DSA-65`/`ML-KEM-768`/`SHA-3-256` remain NIST Category-3 post-quantum); any future migration to post-quantum transparent SNARK/STARK proving systems or mainnet activation requires formal governance sign-off and legal/compliance review per [`docs/RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md).

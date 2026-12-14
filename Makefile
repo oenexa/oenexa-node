@@ -18,7 +18,7 @@ BASE_REF   ?=
 
 .PHONY: all build build-cli build-healthcheck build-bench build-all build-linux build-darwin build-windows \
         test test-full test-changed test-stamp test-v test-race test-race-changed test-cover \
-        test-submodules fuzz-changed bench bench-suite lint vet gosec govulncheck \
+        test-submodules fuzz-changed bench bench-suite chaos soak lint vet gosec govulncheck \
         verify verify-changed verify-stamp verify-full stamp-status clean-stamps \
         fmt tidy deadcode docker docker-push run-local run-node testnet-up testnet-down testnet-logs \
         wallet-new wallet-show release release-artifacts clean help
@@ -113,6 +113,12 @@ bench:            ## Run Go micro & cluster benchmarks (skips unit tests cleanly
 
 bench-suite:      ## Run reproducible Policy Sec. 21 suite and update docs/BENCHMARKS.md
 	bash scripts/run-benchmarks.sh
+
+chaos:            ## Run pre-mainnet partition, jitter, rolling-crash & snapshot chaos suite
+	bash scripts/run-chaos-soak.sh
+
+soak:             ## Run sustained multi-node chaos & RPC/block soak campaign (override OENEXA_CHAOS_DURATION / OENEXA_SOAK_DURATION)
+	OENEXA_CHAOS_DURATION=$${OENEXA_CHAOS_DURATION:-15s} OENEXA_SOAK_DURATION=$${OENEXA_SOAK_DURATION:-15s} bash scripts/run-chaos-soak.sh
 
 ## ── Code quality & Security ──────────────────────────────────────────────────
 

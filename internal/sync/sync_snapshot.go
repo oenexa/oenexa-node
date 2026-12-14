@@ -95,6 +95,9 @@ func (s *Syncer) ApplySnapshotBundle(bundle *storage.StateSnapshotBundle, localT
 			if err = s.store.PutBlock(bundle.Block); err != nil {
 				return err
 			}
+			if err = s.store.SetPrunedBelow(bundle.Block.Header.Height); err != nil {
+				return err
+			}
 			if err = s.store.UpdateTip(bundle.Block.Header.Height, bundle.Block.Hash); err != nil {
 				return err
 			}
