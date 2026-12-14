@@ -5,18 +5,26 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/libp2p/go-libp2p"
 	"github.com/libp2p/go-libp2p/core/peer"
 	ma "github.com/multiformats/go-multiaddr"
 )
 
-// NodeOptions configures listener port, advertised WAN address, and NAT/relay options.
+// NodeOptions configures listener port, advertised WAN address, NAT/relay, and Kademlia DHT options.
 type NodeOptions struct {
-	ListenPort   int
-	ExternalAddr string
-	EnableNAT    bool
-	StaticRelays []string
+	ListenPort           int
+	ExternalAddr         string
+	EnableNAT            bool
+	StaticRelays         []string
+	EnableDHT            bool
+	DHTMode              string
+	DHTProtocolPrefix    string
+	DHTRendezvous        string
+	DHTBootstrapPeers    []string
+	DHTDiscoveryInterval time.Duration
+	MaxPeers             int
 }
 
 func parseExternalMultiaddr(externalAddr string, fallbackPort int) (ma.Multiaddr, error) {

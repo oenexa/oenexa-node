@@ -61,6 +61,14 @@ type P2PConfig struct {
 	EnableNAT bool `toml:"enable_nat"`
 	// StaticRelays lists multiaddrs of relay peers for AutoRelay behind symmetric NATs.
 	StaticRelays []string `toml:"static_relays"`
+	// EnableDHT enables optional libp2p Kademlia DHT peer routing alongside PEX/AutoRelay.
+	EnableDHT bool `toml:"enable_dht"`
+	// DHTMode selects Kademlia role: "auto" (default), "server", "client", or "auto_server".
+	DHTMode string `toml:"dht_mode"`
+	// DHTProtocolPrefix isolates ONX Network DHT routing tables from other libp2p networks.
+	DHTProtocolPrefix string `toml:"dht_protocol_prefix"`
+	// DHTRendezvous overrides the discovery rendezvous namespace (defaults to network-scoped ID).
+	DHTRendezvous string `toml:"dht_rendezvous"`
 }
 
 // RPCConfig configures the JSON-RPC HTTP/HTTPS server.
@@ -196,9 +204,12 @@ func Default() *Config {
 			LogLevel:     "info",
 		},
 		P2P: P2PConfig{
-			ListenAddr:     "0.0.0.0:8765",
-			MaxPeers:       25,
-			BootstrapPeers: nil, // Populate with explicit libp2p multiaddrs (/ip4/.../tcp/8765/p2p/<PeerID>)
+			ListenAddr:        "0.0.0.0:8765",
+			MaxPeers:          25,
+			BootstrapPeers:    nil, // Populate with explicit libp2p multiaddrs (/ip4/.../tcp/8765/p2p/<PeerID>)
+			EnableDHT:         false,
+			DHTMode:           "auto",
+			DHTProtocolPrefix: "/oenexa",
 		},
 		RPC: RPCConfig{
 			Enabled:      true,

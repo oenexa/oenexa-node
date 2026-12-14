@@ -167,6 +167,8 @@ func (n *Node) Start(ctx context.Context) {
 				spawn(func() {
 					if err := n.p2pNode.Connect(ctx, target); err != nil {
 						log.Printf("[p2p] bootstrap %s failed: %v", target, err)
+					} else {
+						n.p2pNode.TriggerDHTDiscovery(ctx)
 					}
 				})
 			}

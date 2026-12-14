@@ -126,3 +126,24 @@ func TestLoad_InvalidTOML(t *testing.T) {
 		t.Fatal("expected error for invalid TOML, got nil")
 	}
 }
+
+func TestLoad_P2PDHTOptions(t *testing.T) {
+	toml := `
+[p2p]
+enable_dht = true
+dht_mode = "server"
+dht_protocol_prefix = "/oenexa-testnet"
+dht_rendezvous = "oenexa-custom-ns"
+`
+	path := filepath.Join(t.TempDir(), "dht.toml")
+	if err := os.WriteFile(path, []byte(toml), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.P2P.EnableDHT || cfg.P2P.DHTMode != "server" || cfg.P2P.DHTProtocolPrefix != "/oenexa-testnet" || cfg.P2P.DHTRendezvous != "oenexa-custom-ns" {
+		t.Fatalf("unexpected P2P DHT config: %+v", cfg.P2P)
+	}
+}

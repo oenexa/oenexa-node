@@ -52,6 +52,7 @@ Key sections (`internal/config/config.go`):
   - `enable_nat`: enables UPnP `NATPortMap`, `EnableNATService`, and hole punching on non-loopback nodes.
   - `static_relays`: optional relay peer multiaddrs (`/ip4/.../tcp/.../p2p/<peerID>`) for AutoRelay behind symmetric NATs.
   - `bootstrap_peers`: libp2p multiaddresses (`/ip4/.../tcp/8765/p2p/<peerID>` or `/dns4/...`).
+  - `enable_dht`, `dht_mode`, `dht_protocol_prefix`, `dht_rendezvous`: optional ONX Network Kademlia XOR DHT routing (`enable_dht = false` default; `dht_mode` in `"auto"|"server"|"client"|"auto_server"`, protocol prefix `"/oenexa"` serving `<prefix>/dht/1.0.0`, chain-scoped rendezvous).
   - `max_peers`: peer connection target (`25` default).
 - `[storage]`:
   - `blocks_dir`, `state_dir`: LevelDB directories (default `"blocks"`, `"state"`).

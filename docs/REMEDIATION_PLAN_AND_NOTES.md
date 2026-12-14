@@ -16,8 +16,9 @@
 | **Phase 4** | Exact-Once Validator Slashing & Jail Skipping (`SlashOnce`, `ProposerForRound`), `DelegationManager` Block/Sync/RPC Integration (`ApplyCommittedBlock`, `initRPC`), Epoch Voting-Power Rebalancing (`RebalanceEpoch`), Durable Consensus State Persistence (`"vset:state"`) | `f046f3e` (locked) | **Implemented & Verified** |
 | **Phase 5** | Deterministic WASM (`f32`/`f64`/SIMD rejection + `MaxStorageWritesPerCall`), P2P WAN `ExternalAddr`/NAT/AutoNAT/HolePunching/StaticRelays, Persistent `OpenPersistentKMSSigner` + HTTPS/mTLS Client, Native RPC TLS 1.3 & Admin Scope | `a72c1b9` (locked) | **Implemented & Verified** |
 | **Phase 6** | Fast Verifiable State Snapshot Sync (`/oenexa/snapshot/1.0.0`), LevelDB Block Pruning (`archive` vs. `pruned`), Category-A ONX Chain / ONX Protocol / ONX Network Documentation & CLI Alignment | `aea2eaa` (locked) | **Implemented & Verified** |
-| **Phase 7.1** | Reproducible Multi-Node Benchmark Suite (`internal/benchmark`, `cmd/onx-bench`, `scripts/run-benchmarks.sh`, `docs/BENCHMARKS.md`, consensus/storage/cluster benchmarks per Policy Sec. 21) | Current Sprint | **Implemented & Tested** |
-| **Phase 7.2–7.4** | Optional Kademlia DHT Peer Routing, Audited External SNARK/STARK `ZKCircuitVerifier`, Rollup Fraud-Proof `ChallengeBatch` Verification | Planned | **Remaining** |
+| **Phase 7.1** | Reproducible Multi-Node Benchmark Suite (`internal/benchmark`, `cmd/onx-bench`, `scripts/run-benchmarks.sh`, `docs/BENCHMARKS.md`, consensus/storage/cluster benchmarks per Policy Sec. 21) | `4aa1323` (locked) | **Implemented & Verified** |
+| **Phase 7.2** | Optional Kademlia DHT Peer Routing (native ONX Network Kademlia XOR k-buckets + `/oenexa/dht/1.0.0` iterative `FIND_NODE` / `routing.PeerRouting`, zero-CVE `govulncheck`) | Current Sprint | **Implemented & Tested** |
+| **Phase 7.3–7.4** | Audited External SNARK/STARK `ZKCircuitVerifier`, Rollup Fraud-Proof `ChallengeBatch` Verification | Planned | **Remaining** |
 
 ---
 
@@ -183,8 +184,19 @@ Completed phases are locked at the verified commits above and do not require man
 
 ---
 
-## 10. Remaining Development Roadmap (Phase 7.2–7.4)
+## 10. Phase 7.2 Detailed Implementation Notes — Optional Kademlia DHT Peer Routing (`internal/p2p`, `internal/config`, `internal/node`)
 
-1. **Optional Kademlia DHT Peer Routing (`internal/p2p`):** Add an optional libp2p Kademlia DHT discovery layer alongside PEX/AutoRelay for WAN peer routing once dependency approval (`go.mod` / `-mod=readonly`) and bootnode testing are complete.
-2. **Audited External `ZKCircuitVerifier` (`internal/shielded`):** Replace the stub/placeholder circuit gap for external proof verification with an audited Groth16/Plonk/STARK verifier before enabling public shielded transactions.
-3. **Rollup Fraud-Proof `ChallengeBatch` Verification (`internal/rollup`):** Replace unverified `L1Bridge.ChallengeBatch` rollback with deterministic state-transition fraud-proof verification before exposing L2 rollup routes.
+- **Isolated Kademlia DHT Service (`internal/p2p/{dht.go, dht_table.go, dht_stream.go}`, `internal/p2p/wan_options.go`, `internal/p2p/node.go`):**
+  - Replaced external `go-libp2p-kad-dht` (which triggers unpatched upstream `GO-2024-3218`) with a zero-CVE pure-Go Kademlia XOR routing table (`kademliaTable`, SHA-256 domain-separated `computeKadID`, `dhtK=16` k-buckets, LRU eviction resistance, bounded rendezvous records) implementing libp2p's native `routing.PeerRouting` (`FindPeer`) via `/oenexa/dht/1.0.0` (`libp2p.Routing`).
+  - Enforced security boundaries: configurable protocol prefix (default `"/oenexa"` -> `"/oenexa/dht/1.0.0"`), chain-scoped discovery rendezvous (`"oenexa-chain-<id>"`), strict libp2p Noise `RemotePeer()` binding on announcements (preventing caller-spoofed ID poisoning), `DHTModeClient` server-stream rejection, WAN private/loopback address filtering (`isValidIPMultiaddr`), and `ReputationManager.IsBanned` routing/dial enforcement.
+  - Wired clean lifecycle management (`startDHT`, `TriggerDHTDiscovery`, `DiscoverDHTPeers`, `DHTRoutingTableSize`, `FindPeer`, `closeDHT`) avoiding `WaitGroup` races and leaking zero goroutines on shutdown.
+- **Configuration & Node Wiring (`internal/config/config.go`, `internal/node/init_network.go`, `internal/node/node.go`, `configs/*.toml`, `docs/OPERATOR_GUIDE.md`):**
+  - Added `[p2p]` options `enable_dht`, `dht_mode`, `dht_protocol_prefix`, and `dht_rendezvous` (defaulting to `enable_dht = false`, `dht_mode = "auto"`, `dht_protocol_prefix = "/oenexa"`), and triggered one-shot DHT discovery upon successful bootstrap peer connections.
+- **Verification:** Covered by `TestPhase7_ParseDHTModeAndInvalidOption`, `TestPhase7_KademliaDHTBootnodePeerDiscoveryAndFindPeer`, `TestPhase7_DHTChainIsolationAndBanFiltering` (`internal/p2p/remediation_phase7_test.go`), `TestLoad_P2PDHTOptions` (`internal/config/config_test.go`), and `TestPhase7_NodeDHTIntegrationStartAndShutdown` (`internal/node/remediation_phase7_test.go`).
+
+---
+
+## 11. Remaining Development Roadmap (Phase 7.3–7.4)
+
+1. **Audited External `ZKCircuitVerifier` (`internal/shielded`):** Replace the stub/placeholder circuit gap for external proof verification with an audited Groth16/Plonk/STARK verifier before enabling public shielded transactions.
+2. **Rollup Fraud-Proof `ChallengeBatch` Verification (`internal/rollup`):** Replace unverified `L1Bridge.ChallengeBatch` rollback with deterministic state-transition fraud-proof verification before exposing L2 rollup routes.

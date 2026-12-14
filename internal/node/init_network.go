@@ -122,10 +122,16 @@ func (n *Node) initP2PAndSync(vs *consensus.ValidatorSet, chainID uint64) {
 
 	identity := p2p.NewIdentity(n.wallet.PublicKey, n.wallet.PrivateKey, listenAddr)
 	p2pNode, p2pErr := p2p.NewNodeWithOptions(identity, p2p.NodeOptions{
-		ListenPort:   listenPort,
-		ExternalAddr: n.cfg.P2P.ExternalAddr,
-		EnableNAT:    n.cfg.P2P.EnableNAT,
-		StaticRelays: n.cfg.P2P.StaticRelays,
+		ListenPort:        listenPort,
+		ExternalAddr:      n.cfg.P2P.ExternalAddr,
+		EnableNAT:         n.cfg.P2P.EnableNAT,
+		StaticRelays:      n.cfg.P2P.StaticRelays,
+		EnableDHT:         n.cfg.P2P.EnableDHT,
+		DHTMode:           n.cfg.P2P.DHTMode,
+		DHTProtocolPrefix: n.cfg.P2P.DHTProtocolPrefix,
+		DHTRendezvous:     n.cfg.P2P.DHTRendezvous,
+		DHTBootstrapPeers: n.cfg.P2P.BootstrapPeers,
+		MaxPeers:          n.cfg.P2P.MaxPeers,
 	})
 	if p2pErr != nil {
 		log.Printf("[node] P2P init failed (single-node mode): %v", p2pErr)

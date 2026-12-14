@@ -14,9 +14,12 @@ miner_enabled = false
 log_level     = "debug"   # more verbose on testnet
 
 [p2p]
-listen_addr   = "0.0.0.0:18765"
-external_addr = ""
-max_peers     = 50
+listen_addr         = "0.0.0.0:18765"
+external_addr       = ""
+max_peers           = 50
+enable_dht          = false       # set true with /p2p/<PeerID> bootstrap addrs for Kademlia DHT routing
+dht_mode            = "auto"      # auto | server | client | auto_server
+dht_protocol_prefix = "/oenexa"
 bootstrap_peers = [
   "oenexa-testnet-seed1.oenexa.io:18765",
   "oenexa-testnet-seed2.oenexa.io:18765",

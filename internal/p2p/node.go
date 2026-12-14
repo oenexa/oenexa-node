@@ -97,6 +97,7 @@ type Node struct {
 	loopbackOnly      bool
 	mdnsDisabled      bool
 	mdnsService       io.Closer
+	dhtSvc            *dhtService
 
 	rm *ReputationManager
 }
@@ -147,7 +148,7 @@ func NewNodeWithOptions(local *Identity, opts NodeOptions) (*Node, error) {
 	n.rm = NewReputationManager(n)
 	gater := &banGater{node: n}
 
-	wanOpts, err := buildWANLibp2pOptions(opts, loopbackOnly)
+	wanOpts, err := n.buildHostOptions(opts, loopbackOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -225,6 +226,7 @@ func (n *Node) Start(ctx context.Context) error {
 	}
 
 	n.registerStreamHandlers()
+	n.startDHT(ctx)
 
 	// Start parallel transaction verification workers.
 	for i := 0; i < 8; i++ {
@@ -365,6 +367,7 @@ func (n *Node) Close() error {
 	if n == nil {
 		return nil
 	}
+	n.closeDHT()
 	n.syncMu.Lock()
 	m := n.mdnsService
 	n.mdnsService = nil

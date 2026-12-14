@@ -13,9 +13,12 @@ miner_enabled = false   # set true only on authorized validator nodes
 log_level     = "info"  # debug | info | warn | error
 
 [p2p]
-listen_addr   = "0.0.0.0:8765"
-external_addr = ""          # leave empty to derive from listen_addr
-max_peers     = 25
+listen_addr         = "0.0.0.0:8765"
+external_addr       = ""          # leave empty to derive from listen_addr
+max_peers           = 25
+enable_dht          = false       # set true with /p2p/<PeerID> bootstrap addrs for Kademlia DHT routing
+dht_mode            = "auto"      # auto | server | client | auto_server
+dht_protocol_prefix = "/oenexa"
 bootstrap_peers = [
   "oenexa-seed1.oenexa.io:8765",
   "oenexa-seed2.oenexa.io:8765",
