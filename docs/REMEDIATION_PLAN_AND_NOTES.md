@@ -15,8 +15,9 @@
 | **Tooling & CI** | Incremental Delta Package Testing (`scripts/delta-check.sh`), Content-Addressed Task Stamps, Docs-Only Fast Path, CI Tool & Buildx GHA Caching | `b451cf0` (locked) | **Implemented & Verified** |
 | **Phase 4** | Exact-Once Validator Slashing & Jail Skipping (`SlashOnce`, `ProposerForRound`), `DelegationManager` Block/Sync/RPC Integration (`ApplyCommittedBlock`, `initRPC`), Epoch Voting-Power Rebalancing (`RebalanceEpoch`), Durable Consensus State Persistence (`"vset:state"`) | `f046f3e` (locked) | **Implemented & Verified** |
 | **Phase 5** | Deterministic WASM (`f32`/`f64`/SIMD rejection + `MaxStorageWritesPerCall`), P2P WAN `ExternalAddr`/NAT/AutoNAT/HolePunching/StaticRelays, Persistent `OpenPersistentKMSSigner` + HTTPS/mTLS Client, Native RPC TLS 1.3 & Admin Scope | `a72c1b9` (locked) | **Implemented & Verified** |
-| **Phase 6** | Fast Verifiable State Snapshot Sync (`/oenexa/snapshot/1.0.0`), LevelDB Block Pruning (`archive` vs. `pruned`), Category-A ONX Chain / ONX Protocol / ONX Network Documentation & CLI Alignment | Current Sprint | **Implemented & Tested** |
-| **Phase 7** | Reproducible Benchmark Suite (Policy Sec. 21), Optional Kademlia DHT Peer Routing, Audited External SNARK/STARK `ZKCircuitVerifier`, Rollup Fraud-Proof `ChallengeBatch` Verification | Planned | **Remaining** |
+| **Phase 6** | Fast Verifiable State Snapshot Sync (`/oenexa/snapshot/1.0.0`), LevelDB Block Pruning (`archive` vs. `pruned`), Category-A ONX Chain / ONX Protocol / ONX Network Documentation & CLI Alignment | `aea2eaa` (locked) | **Implemented & Verified** |
+| **Phase 7.1** | Reproducible Multi-Node Benchmark Suite (`internal/benchmark`, `cmd/onx-bench`, `scripts/run-benchmarks.sh`, `docs/BENCHMARKS.md`, consensus/storage/cluster benchmarks per Policy Sec. 21) | Current Sprint | **Implemented & Tested** |
+| **Phase 7.2–7.4** | Optional Kademlia DHT Peer Routing, Audited External SNARK/STARK `ZKCircuitVerifier`, Rollup Fraud-Proof `ChallengeBatch` Verification | Planned | **Remaining** |
 
 ---
 
@@ -165,9 +166,25 @@ Completed phases are locked at the verified commits above and do not require man
 
 ---
 
-## 9. Remaining Development Roadmap (Phase 7)
+## 9. Phase 7.1 Detailed Implementation Notes — Reproducible Benchmark Suite (Policy Sec. 21)
 
-1. **Reproducible Multi-Node Benchmark Suite (Policy Sec. 21):** Deliver repeatable TPS, block propagation, finality latency, state sync, and LevelDB storage-growth benchmarks documenting hardware, validator count, network profile, workload, duration, and baseline vs. updated results.
-2. **Optional Kademlia DHT Peer Routing (`internal/p2p`):** Add an optional libp2p Kademlia DHT discovery layer alongside PEX/AutoRelay for WAN peer routing once dependency approval and bootnode testing are complete.
-3. **Audited External `ZKCircuitVerifier` (`internal/shielded`):** Replace the stub/placeholder circuit gap for external proof verification with an audited Groth16/Plonk/STARK verifier before enabling public shielded transactions.
-4. **Rollup Fraud-Proof `ChallengeBatch` Verification (`internal/rollup`):** Replace unverified `L1Bridge.ChallengeBatch` rollback with deterministic state-transition fraud-proof verification before exposing L2 rollup routes.
+### 9.1 Multi-Node Cluster & Consensus Benchmarks (`internal/consensus`, `internal/benchmark`, `test`)
+- **Consensus Control Helper (`internal/consensus/engine.go`):** Added `(e *Engine) Step(ctx context.Context)` cleanly invoking `produceBlock(ctx)` so benchmarks drive deterministic BFT rounds without `2s` ticker polling jitter or mutating global `blockInterval` under `-race`.
+- **Execution, Cluster Finality & Propagation (`internal/benchmark/{spec.go, metrics.go, cpu_unix.go, cpu_windows.go, cluster_node.go, suite_cluster.go}`):** Implemented an end-to-end N-validator libp2p GossipSub BFT harness with persistent LevelDB stores measuring:
+  - Sequential (`ApplyBlock`) vs. Parallel (`ApplyBlockParallel`) execution TPS across >=30ms timed windows,
+  - Multi-validator pipeline TPS, tx finality latency (`avg`/`p50`/`p95`/`max`), BFT finality latency, GossipSub block propagation latency, and pure-execution vs. consensus/ML-DSA-65/disk overhead percentage,
+  - OS-native process CPU time (`syscall.Getrusage` on Unix, `GetProcessTimes` on Windows), Go `runtime.MemStats` heap/allocs, goroutine deltas, and P2P wire bandwidth (`gob` blocks/txs + JSON votes).
+- **Package `testing.B` Suites:** Added `internal/consensus/bench_test.go` (`BenchmarkBFT_ConsensusFinality_4Validators`, `BenchmarkBFT_VoteSignAndVerify`), `internal/storage/bench_storage_test.go` (`BenchmarkStorage_ArchiveWriteAndStartup`, `BenchmarkStorage_SnapshotExportVerify`), and `test/bench_cluster_test.go` (`BenchmarkCluster_MultiNodePolicySuite`).
+
+### 9.2 State/Snapshot Sync, LevelDB Growth/Pruning & Policy Report CLI (`cmd/onx-bench`, `scripts/run-benchmarks.sh`, `docs/BENCHMARKS.md`)
+- **Sync, Growth & Startup (`internal/benchmark/{suite_storage_sync.go, sync_observers.go}`):** Measured `/oenexa/sync/1.0.0` block-by-block IBD vs. `/oenexa/snapshot/1.0.0` verifiable snapshot sync, archive LevelDB write throughput & per-block disk growth vs. `PruneOldBlocks` + `Compact`, and cold restart recovery (`Open`, `LoadState`, `VerifyChainIntegrity`).
+- **Report CLI & Automation (`internal/benchmark/report.go`, `cmd/onx-bench/main.go`, `Makefile`, `scripts/run-benchmarks.sh`):** Added `onx-bench` CLI flags (`-validators`, `-blocks`, `-txs`, `-accounts`, `-retain`, `-net-delay`, `-net-profile`, `-quick`, `-baseline`, `-out-json`, `-out-md`), Policy Section 21 Markdown/JSON rendering with baseline vs. updated comparison deltas, and generated real observed results in [`docs/BENCHMARKS.md`](BENCHMARKS.md).
+- **Verification:** Covered by `internal/benchmark/benchmark_test.go` and `cmd/onx-bench/main_test.go`.
+
+---
+
+## 10. Remaining Development Roadmap (Phase 7.2–7.4)
+
+1. **Optional Kademlia DHT Peer Routing (`internal/p2p`):** Add an optional libp2p Kademlia DHT discovery layer alongside PEX/AutoRelay for WAN peer routing once dependency approval (`go.mod` / `-mod=readonly`) and bootnode testing are complete.
+2. **Audited External `ZKCircuitVerifier` (`internal/shielded`):** Replace the stub/placeholder circuit gap for external proof verification with an audited Groth16/Plonk/STARK verifier before enabling public shielded transactions.
+3. **Rollup Fraud-Proof `ChallengeBatch` Verification (`internal/rollup`):** Replace unverified `L1Bridge.ChallengeBatch` rollback with deterministic state-transition fraud-proof verification before exposing L2 rollup routes.

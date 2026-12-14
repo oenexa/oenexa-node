@@ -16,9 +16,9 @@ BIN_EXT  := $(if $(filter windows,$(GOOS)),.exe,)
 TEST_FLAGS ?= -timeout=180s
 BASE_REF   ?=
 
-.PHONY: all build build-cli build-healthcheck build-all build-linux build-darwin build-windows \
+.PHONY: all build build-cli build-healthcheck build-bench build-all build-linux build-darwin build-windows \
         test test-full test-changed test-stamp test-v test-race test-race-changed test-cover \
-        test-submodules fuzz-changed bench lint vet gosec govulncheck \
+        test-submodules fuzz-changed bench bench-suite lint vet gosec govulncheck \
         verify verify-changed verify-stamp verify-full stamp-status clean-stamps \
         fmt tidy deadcode docker docker-push run-local run-node testnet-up testnet-down testnet-logs \
         wallet-new wallet-show release clean help
@@ -47,6 +47,13 @@ build-healthcheck: ## Build the healthcheck binary for the current platform
 	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) \
 	  go build $(GOFLAGS) -ldflags="-s -w -buildid=" -trimpath -o bin/healthcheck$(BIN_EXT) ./cmd/healthcheck
 	@echo "  ✓ bin/healthcheck$(BIN_EXT)"
+
+build-bench:      ## Build the onx-bench Policy Sec. 21 benchmark binary
+	@echo "▶ Building bin/onx-bench$(BIN_EXT) ($(GOOS)/$(GOARCH))…"
+	@mkdir -p bin
+	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) \
+	  go build $(GOFLAGS) -ldflags="-s -w -buildid=" -trimpath -o bin/onx-bench$(BIN_EXT) ./cmd/onx-bench
+	@echo "  ✓ bin/onx-bench$(BIN_EXT)"
 
 build-linux:      ## Cross-compile for linux/amd64
 	GOOS=linux GOARCH=amd64 $(MAKE) build BINARY=bin/oenexa-node-linux-amd64
@@ -101,8 +108,11 @@ test-cover:       ## Run tests with HTML coverage report
 	go tool cover -html=coverage/coverage.out -o coverage/coverage.html
 	@echo "  ✓ Coverage report: coverage/coverage.html"
 
-bench:            ## Run benchmarks
-	go test $(GOFLAGS) -bench=. -benchmem -timeout=60s ./...
+bench:            ## Run Go micro & cluster benchmarks (skips unit tests cleanly)
+	go test $(GOFLAGS) -run=^$$ -bench=. -benchmem -timeout=120s ./...
+
+bench-suite:      ## Run reproducible Policy Sec. 21 suite and update docs/BENCHMARKS.md
+	bash scripts/run-benchmarks.sh
 
 ## ── Code quality & Security ──────────────────────────────────────────────────
 

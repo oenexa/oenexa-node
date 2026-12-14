@@ -344,6 +344,11 @@ func (e *Engine) AcceptVote(v *Vote) error {
 	return e.ProcessVote(v)
 }
 
+// Step triggers a single local consensus tick (propose/round advance check).
+func (e *Engine) Step(ctx context.Context) error {
+	return e.produceBlock(ctx)
+}
+
 // ValidatorAddr returns the engine's local validator address.
 func (e *Engine) ValidatorAddr() [crypto.AddressSize]byte {
 	e.mu.Lock()
