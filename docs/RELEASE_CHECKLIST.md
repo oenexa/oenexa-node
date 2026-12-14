@@ -46,10 +46,20 @@ Run every command from a clean checkout (`GOWORK=off` isolates from any parent `
 
 ## 2. Reproducible Artifacts & Signing
 
-- [ ] Build target OS/arch binaries with `CGO_ENABLED=0 -trimpath -ldflags="-s -w -buildid= -X github.com/oenexa/oenexa/internal/upgrade.version=<tag>"`.
-- [ ] Generate lowercase SHA-3-256 digests (`<asset>.sha3sum`) for every release binary.
-- [ ] Sign each release binary using an air-gapped maintainer ML-DSA-65 release key (`upgrade.SignReleaseFile`) to produce `<asset>.sig` matching `"OENEXA-RELEASE-V1:" + sha3sum`.
-- [ ] Publish `trusted_release_pubkeys` in release notes and operator configs when `auto_apply = true` is used.
+- [ ] Build target OS/arch binaries and verify reproducibility (`linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64`):
+  ```bash
+  VERSION=vX.Y.Z bash scripts/build-release.sh
+  # or full uncached verify + artifact build:
+  make release VERSION=vX.Y.Z
+  ```
+- [ ] Verify `<asset>.sha3sum` and `SHA3SUMS` lowercase SHA-3-256 digests are emitted for every `node-*` and `oenexa-cli-*` binary in `dist/release/`.
+- [ ] Sign each release binary using an air-gapped maintainer ML-DSA-65 keystore (or CI release keystore secrets `RELEASE_KEYSTORE_B64` + `RELEASE_KEYSTORE_PASSWORD` in `.github/workflows/release.yml`) and verify fail-closed:
+  ```bash
+  oenexa-node release sign --keystore /path/to/maintainer-keystore.json --file dist/release/node-linux-amd64
+  oenexa-node release pubkey --keystore /path/to/maintainer-keystore.json
+  oenexa-node release verify --file dist/release/node-linux-amd64 --pubkey <hex>
+  ```
+- [ ] Publish `trusted_release_pubkeys` (`RELEASE_PUBKEY.txt`) in release notes and operator configs (`[upgrade].trusted_release_pubkeys`) when `auto_apply = true` is used.
 
 ---
 

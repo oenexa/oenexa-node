@@ -21,7 +21,9 @@
 | **Phase 7.3** | Rollup Fraud-Proof `ChallengeBatchWithProof` Verification (`internal/mpt` SMT witnesses + shared `executeL2Transfer` replay + fail-closed legacy `ChallengeBatch`) | `8f9cf3c` (locked) | **Implemented & Verified** |
 | **Phase 7.4** | Library-Backed Groth16 BN254 `ZKCircuitVerifier` & Rollup State Verifier (`internal/zk`, `internal/shielded`, `internal/state`, `internal/rollup`, `internal/node`, `internal/mempool`) | `728ba5c` (locked) | **Implemented & Verified (Fail-Closed Default Pending Audit/Ceremony)** |
 | **Phase 7.5** | Shielded Witness RPC (`onxc_getShieldedWitness`), Proving-Key Bundle Persistence & `zk` / `wallet` Groth16 CLI Workflows (`internal/shielded`, `internal/zk`, `internal/rpc`, `cmd/node`) | `4352616` (locked) | **Implemented & Verified** |
-| **Phase 7.6** | Multi-Network `ChainID` Auto-Discovery Across CLI/Loadtest Senders & `oenexa-cli` Security/Witness Parity (`cmd/node`, `cmd/oenexa-cli`, `cmd/loadtest`) | Current Sprint | **Implemented & Tested** |
+| **Phase 7.6** | Multi-Network `ChainID` Auto-Discovery Across CLI/Loadtest Senders & `oenexa-cli` Security/Witness Parity (`cmd/node`, `cmd/oenexa-cli`, `cmd/loadtest`) | `470729c` (prior) | **Implemented & Verified** |
+| **Phase 7.7** | Real-Time WebSocket (`/ws` `newHeads`/`eth_subscribe`) & SSE (`/api/events`) Block Streaming (`internal/rpc`, `internal/sync`, `internal/node`) | `470729c` (prior) | **Implemented & Verified** |
+| **Phase 7.8** | Reproducible Signed Release Artifacts (`.sha3sum`, `SHA3SUMS`, ML-DSA-65 `.sig` CLI & tag CI/CD pipeline in `internal/upgrade`, `cmd/node`, `scripts/build-release.sh`, `.github/workflows/release.yml`) | Current Sprint | **Implemented & Tested** |
 
 ---
 
@@ -258,6 +260,19 @@ Completed phases are locked at the verified commits above and do not require man
 
 ---
 
-## 16. Remaining Pre-Mainnet & Governance Gate (Outside Automated Implementation)
+## 16. Phase 7.8 Detailed Implementation Notes — Reproducible Signed Release Pipeline (`internal/upgrade`, `cmd/node`, `scripts/build-release.sh`, `.github/workflows/release.yml`)
+
+- **Upgrade Asset & Checksum Parity (`internal/upgrade/{release.go, downloader.go, manager.go, release_ops.go}`):**
+  - Extended `Release` with optional explicit `SignatureURL`, aligned `selectReleaseAssets` to prefer canonical `node-<os>-<arch>` while supporting branded `oenexa-node-<os>-<arch>` aliases, and updated `normalizeChecksum` to accept both bare `<hex>` and multi-column `SHA3SUMS` lines.
+  - Added `WriteChecksumFile`, `VerifyFileChecksum`, `SignReleaseAsset`, `VerifyReleaseAsset`, and `ParseReleasePubKeys` enforcing constant-time SHA-3-256 verification and strict `3,309`-byte ML-DSA-65 detached signature checks.
+- **Maintainer & Operator CLI (`cmd/node/{release_cmd.go, main.go}`):**
+  - Added `oenexa-node release {checksum,sign,verify,pubkey}` using encrypted Argon2id + AES-256-GCM maintainer keystores (zeroizing decrypted secrets immediately via `defer w.Zeroize()`) and fallback loading of `[upgrade].trusted_release_pubkeys` from `--config`.
+- **Reproducible Cross-Platform Build & Tag Release CI/CD (`scripts/build-release.sh`, `Makefile`, `.github/workflows/release.yml`):**
+  - Cross-compiles deterministic static (`CGO_ENABLED=0 -trimpath -ldflags="-s -w -buildid="`) binaries for `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, and `windows/amd64`, verifies `linux/amd64` bit-for-bit SHA-3-256 reproducibility, writes `.sha3sum` + `SHA3SUMS`, optionally signs/verifies via ML-DSA-65 maintainer keystore, and publishes release bundles + build provenance on `v*` tag pushes.
+- **Verification:** Covered by `internal/upgrade/release_ops_test.go`, `cmd/node/release_cmd_test.go`, `go vet`, `<385`-line compliance checks, and live `scripts/build-release.sh` reproducible signing dry-run.
+
+---
+
+## 17. Remaining Pre-Mainnet & Governance Gate (Outside Automated Implementation)
 
 1. **Independent Third-Party Circuit Audit & MPC Trusted Setup Ceremony:** Before setting `[zk] enabled = true` on public mainnet or activating ZK-validity L2 batches in production, independent cryptographers must audit all `internal/zk` R1CS circuits (`ShieldCircuit`, `UnshieldCircuit`, `ShieldedTransferCircuit`, `RollupTxStepCircuit`) and execute a verifiable multi-party trusted setup ceremony to distribute pinned `verifying_key_sha3` artifacts (`shield.vk`, `unshield.vk`, `transfer.vk`, `rollup_tx.vk`). Note: Groth16 BN254 relies on pairing assumptions (pre-quantum, whereas L1 `ML-DSA-65`/`ML-KEM-768`/`SHA-3-256` remain NIST Category-3 post-quantum); any future migration to post-quantum transparent SNARK/STARK proving systems or mainnet activation requires formal governance sign-off and legal/compliance review per [`docs/RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md).

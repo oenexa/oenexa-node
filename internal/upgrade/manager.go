@@ -191,7 +191,11 @@ func (m *Manager) applyRelease(ctx context.Context, rel *Release) {
 		return
 	}
 	if len(m.cfg.TrustedReleasePubKeys) > 0 {
-		sigBytes, sigErr := fetchReleaseSignature(ctx, rel.DownloadURL+".sig")
+		sigURL := rel.SignatureURL
+		if sigURL == "" && rel.DownloadURL != "" {
+			sigURL = rel.DownloadURL + ".sig"
+		}
+		sigBytes, sigErr := fetchReleaseSignature(ctx, sigURL)
 		if sigErr != nil {
 			log.Printf("[upgrade] release signature fetch failed (%v) — aborting", sigErr)
 			_ = os.Remove(tmpPath)

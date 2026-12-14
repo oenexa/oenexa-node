@@ -77,6 +77,7 @@ func init() {
 	rootCmd.AddCommand(queryCmd)
 	rootCmd.AddCommand(dbCmd)
 	rootCmd.AddCommand(zkCmd)
+	rootCmd.AddCommand(releaseCmd)
 	rootCmd.AddCommand(versionCmd)
 }
 

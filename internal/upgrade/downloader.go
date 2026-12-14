@@ -65,9 +65,13 @@ const (
 var ErrMissingChecksum = errors.New("missing required SHA-3-256 checksum")
 
 // normalizeChecksum accepts the common hex digest spellings (upper/lower case,
-// optional 0x prefix, surrounding whitespace) used by release metadata.
+// optional 0x prefix, surrounding whitespace, or "<hex>  <filename>" lines)
+// used by release metadata and SHA3SUMS manifests.
 func normalizeChecksum(s string) string {
 	s = strings.TrimSpace(s)
+	if fields := strings.Fields(s); len(fields) > 0 {
+		s = fields[0]
+	}
 	s = strings.TrimPrefix(s, "0x")
 	s = strings.TrimPrefix(s, "0X")
 	return strings.ToLower(s)

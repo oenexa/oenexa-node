@@ -24,22 +24,25 @@ const (
 
 // Release describes a published node binary.
 type Release struct {
-	Version     Version
-	TagName     string
-	DownloadURL string // binary download URL
-	Checksum    string // expected SHA-3-256 hex of the binary
-	ReleaseURL  string // HTML release page
+	Version      Version
+	TagName      string
+	DownloadURL  string // binary download URL
+	Checksum     string // expected SHA-3-256 hex of the binary
+	SignatureURL string // optional detached ML-DSA-65 signature URL (<asset>.sig)
+	ReleaseURL   string // HTML release page
+}
+
+type githubAsset struct {
+	Name               string `json:"name"`
+	BrowserDownloadURL string `json:"browser_download_url"`
 }
 
 // githubRelease mirrors the GitHub Releases API JSON schema.
 type githubRelease struct {
-	TagName string `json:"tag_name"`
-	HTMLURL string `json:"html_url"`
-	Assets  []struct {
-		Name               string `json:"name"`
-		BrowserDownloadURL string `json:"browser_download_url"`
-	} `json:"assets"`
-	Body string `json:"body"` // release notes; contains checksum lines
+	TagName string        `json:"tag_name"`
+	HTMLURL string        `json:"html_url"`
+	Assets  []githubAsset `json:"assets"`
+	Body    string        `json:"body"` // release notes; contains checksum lines
 }
 
 // FetchLatestRelease queries the GitHub Releases API and returns the latest release.
@@ -85,38 +88,48 @@ func FetchLatestRelease(ctx context.Context, apiURL string) (*Release, error) {
 		return nil, fmt.Errorf("parse release tag %q: %w", gr.TagName, err)
 	}
 
-	// Select the asset that matches our OS + arch.
-	wantName := binaryAssetName()
-	checksumName := wantName + ".sha3sum"
-
-	var downloadURL, checksum string
-	for _, a := range gr.Assets {
-		if a.Name == wantName {
-			downloadURL = a.BrowserDownloadURL
-		}
-		if a.Name == checksumName && checksum == "" {
-			// Fetch the checksum asset inline (it's tiny). A failed fetch must not
-			// silently produce a release with no checksum: Download would then
-			// fail later and the manager could never apply the upgrade.
-			cs, err := fetchText(ctx, client, a.BrowserDownloadURL)
-			if err != nil {
-				return nil, fmt.Errorf("fetch checksum asset: %w", err)
-			}
-			checksum = normalizeChecksum(cs)
-		}
+	matchedName, downloadURL, checksumURL, sigURL := selectReleaseAssets(gr.Assets)
+	if downloadURL == "" {
+		return nil, fmt.Errorf("no asset %q found in release %s", binaryAssetName(), gr.TagName)
 	}
 
-	if downloadURL == "" {
-		return nil, fmt.Errorf("no asset %q found in release %s", wantName, gr.TagName)
+	var checksum string
+	if checksumURL != "" {
+		// Fetch the checksum asset inline (it's tiny). A failed fetch must not
+		// silently produce a release with no checksum: Download would then
+		// fail later and the manager could never apply the upgrade.
+		cs, err := fetchText(ctx, client, checksumURL)
+		if err != nil {
+			return nil, fmt.Errorf("fetch checksum asset (%s.sha3sum): %w", matchedName, err)
+		}
+		checksum = normalizeChecksum(cs)
 	}
 
 	return &Release{
-		Version:     ver,
-		TagName:     gr.TagName,
-		DownloadURL: downloadURL,
-		Checksum:    checksum,
-		ReleaseURL:  gr.HTMLURL,
+		Version:      ver,
+		TagName:      gr.TagName,
+		DownloadURL:  downloadURL,
+		Checksum:     checksum,
+		SignatureURL: sigURL,
+		ReleaseURL:   gr.HTMLURL,
 	}, nil
+}
+
+func selectReleaseAssets(assets []githubAsset) (matchedName, downloadURL, checksumURL, sigURL string) {
+	primary := binaryAssetName()
+	candidates := []string{primary, "oenexa-" + primary}
+	byName := make(map[string]string, len(assets))
+	for _, a := range assets {
+		if a.Name != "" && a.BrowserDownloadURL != "" {
+			byName[a.Name] = a.BrowserDownloadURL
+		}
+	}
+	for _, name := range candidates {
+		if url, ok := byName[name]; ok {
+			return name, url, byName[name+".sha3sum"], byName[name+".sig"]
+		}
+	}
+	return "", "", "", ""
 }
 
 // binaryAssetName returns the expected asset filename for this OS/arch.

@@ -21,7 +21,7 @@ BASE_REF   ?=
         test-submodules fuzz-changed bench bench-suite lint vet gosec govulncheck \
         verify verify-changed verify-stamp verify-full stamp-status clean-stamps \
         fmt tidy deadcode docker docker-push run-local run-node testnet-up testnet-down testnet-logs \
-        wallet-new wallet-show release clean help
+        wallet-new wallet-show release release-artifacts clean help
 
 ## ── Primary targets ──────────────────────────────────────────────────────────
 
@@ -225,14 +225,17 @@ wallet-show: build ## Show the address in the default keystore
 
 ## ── Release ──────────────────────────────────────────────────────────────────
 
-release: verify-full build-all ## Full release: uncached verify + cross-compile all platforms
+release-artifacts: ## Cross-compile reproducible release assets + SHA-3-256 digests (+ optional ML-DSA-65 signatures)
+	VERSION=$(VERSION) bash scripts/build-release.sh
+
+release: verify-full release-artifacts ## Full release: uncached verify + reproducible signed/checksummed release bundle
 	@echo "▶ Release $(VERSION) artifacts:"
-	@ls -lh bin/
+	@ls -lh dist/release/
 
 ## ── Housekeeping ─────────────────────────────────────────────────────────────
 
 clean:            ## Remove build artefacts
-	rm -rf bin/ coverage/
+	rm -rf bin/ coverage/ dist/
 
 help:             ## Show this help message
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
