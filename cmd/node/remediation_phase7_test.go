@@ -147,3 +147,63 @@ func TestPhase7_CLIZKSetupVerifyAndWalletShieldUnshieldFlow(t *testing.T) {
 	}
 	_ = time.Second
 }
+
+func TestPhase7_CLITxSendDynamicChainID(t *testing.T) {
+	w, err := crypto.NewWallet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, _ := crypto.NewWallet()
+	tmpDir := t.TempDir()
+	pw := "phase7-txsend-pass"
+	if err := keystore.Encrypt(tmpDir+"/keystore.json", pw, w); err != nil {
+		t.Fatal(err)
+	}
+
+	var sentTx *core.Transaction
+	srv := httptest.NewServer(http.HandlerFunc(func(hw http.ResponseWriter, r *http.Request) {
+		var req rpc.Request
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		hw.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "onxc_chainInfo":
+			_ = json.NewEncoder(hw).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"chain_id": 1337}})
+		case "onxc_getTransactionCount":
+			_ = json.NewEncoder(hw).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"nonce": 0}})
+		case "onxc_gasPrice":
+			_ = json.NewEncoder(hw).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"base_fee": 10}})
+		case "onxc_sendRawTransaction":
+			var params []string
+			_ = json.Unmarshal(req.Params, &params)
+			raw, _ := hex.DecodeString(strings.TrimPrefix(params[0], "0x"))
+			var tx core.Transaction
+			_ = gob.NewDecoder(bytes.NewReader(raw)).Decode(&tx)
+			sentTx = &tx
+			_ = json.NewEncoder(hw).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"tx_hash": crypto.ToHex(tx.ComputeHash())}})
+		default:
+			hw.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	origData, origKS, origPW, origRPC := flagDataDir, flagKeystore, flagPassword, flagRPCAddr
+	origTo, origAmt, origNonce := flagTxTo, flagTxAmount, flagTxNonce
+	defer func() {
+		flagDataDir, flagKeystore, flagPassword, flagRPCAddr = origData, origKS, origPW, origRPC
+		flagTxTo, flagTxAmount, flagTxNonce = origTo, origAmt, origNonce
+	}()
+
+	flagDataDir = tmpDir
+	flagKeystore = "keystore.json"
+	flagPassword = pw
+	flagRPCAddr = srv.URL
+	flagTxTo = crypto.AddressToHex(bob.Address)
+	flagTxAmount = 250
+	flagTxNonce = 0
+	if err := txSendCmd.RunE(txSendCmd, nil); err != nil {
+		t.Fatalf("txSendCmd: %v", err)
+	}
+	if sentTx == nil || sentTx.ChainID != 1337 || sentTx.ValidateForChain(1337) != nil {
+		t.Fatalf("expected txSendCmd to stamp and sign ChainID=1337, got %+v", sentTx)
+	}
+}

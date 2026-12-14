@@ -65,3 +65,21 @@ func TestRPCCall_ErrorHandling(t *testing.T) {
 		t.Error("expected RPC error, got nil")
 	}
 }
+
+func TestFetchChainID_DevnetAndFallback(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"jsonrpc": "2.0", "id": 1,
+			"result": map[string]interface{}{"chain_id": 1337},
+		})
+	}))
+	defer ts.Close()
+
+	if got := fetchChainID(ts.URL); got != 1337 {
+		t.Fatalf("expected dynamic devnet ChainID 1337, got %d", got)
+	}
+	if fallback := fetchChainID("http://127.0.0.1:1"); fallback != core.ChainID {
+		t.Fatalf("expected fallback ChainID %d on unreachable RPC, got %d", core.ChainID, fallback)
+	}
+}

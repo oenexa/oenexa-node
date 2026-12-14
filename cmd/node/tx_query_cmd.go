@@ -48,6 +48,7 @@ var txSendCmd = &cobra.Command{
 		baseFee := resolveTxBaseFee()
 
 		tx := core.NewTransfer(w.Address, toAddr, w.PublicKey, nonce, flagTxAmount, baseFee)
+		tx.ChainID = resolveActiveChainID()
 		txHash, err := signAndBroadcastTx(w, tx)
 		if err != nil {
 			return err

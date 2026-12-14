@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"encoding/gob"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/oenexa/oenexa/internal/core"
@@ -127,4 +130,66 @@ func TestGetRPCFlag(t *testing.T) {
 	if defaultURL != defaultRPCURL {
 		t.Errorf("expected %s, got %s", defaultRPCURL, defaultURL)
 	}
+}
+
+func TestCLI_DynamicChainIDSecurityAndWitness(t *testing.T) {
+	alice, _ := crypto.NewWallet()
+	bob, _ := crypto.NewWallet()
+
+	var captured *core.Transaction
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		method, _ := req["method"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		switch method {
+		case "onxc_chainInfo":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"jsonrpc": "2.0", "id": 1,
+				"result": rpc.ChainInfo{ChainID: 1337, NetworkID: 1337, Height: 10, Ticker: "ONXC", Version: "v1.0.0"},
+			})
+		case "onxc_getTransactionCount":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"jsonrpc": "2.0", "id": 1,
+				"result": map[string]interface{}{"nonce": 2},
+			})
+		case "onxc_gasPrice":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"jsonrpc": "2.0", "id": 1,
+				"result": map[string]interface{}{"base_fee": core.InitialBaseFee},
+			})
+		case "onxc_sendRawTransaction":
+			params, _ := req["params"].([]interface{})
+			raw, _ := hex.DecodeString(strings.TrimPrefix(params[0].(string), "0x"))
+			var tx core.Transaction
+			_ = gob.NewDecoder(bytes.NewReader(raw)).Decode(&tx)
+			captured = &tx
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"jsonrpc": "2.0", "id": 1,
+				"result": map[string]string{"tx_hash": crypto.ToHex(tx.ComputeHash())},
+			})
+		case "onxc_getQuantumSecurityReport":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"jsonrpc": "2.0", "id": 1,
+				"result": rpc.QuantumSecurityReport{ChainID: 1337, ShieldedPoolActive: false, ShieldedProofSystem: "disabled-fail-closed"},
+			})
+		case "onxc_getShieldedWitness":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"jsonrpc": "2.0", "id": 1,
+				"result": map[string]interface{}{"leaf_index": 0, "commitment": "0xaa", "tree_root": "0xbb", "verified": true},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	if err := transferWithWallet(alice, crypto.AddressToHex(bob.Address), "2.0", ts.URL, ""); err != nil {
+		t.Fatalf("transferWithWallet: %v", err)
+	}
+	if captured == nil || captured.ChainID != 1337 || captured.ValidateForChain(1337) != nil {
+		t.Fatalf("expected dynamically discovered ChainID=1337 valid tx, got %+v", captured)
+	}
+	handleSecurity(ts.URL)
+	handleWitness("0", ts.URL)
 }

@@ -138,6 +138,7 @@ var walletShieldCmd = &cobra.Command{
 		baseFee := resolveTxBaseFee()
 
 		tx := core.NewShield(w.Address, w.PublicKey, nonce, flagShieldAmount, baseFee, note.Commitment(), encNote)
+		tx.ChainID = resolveActiveChainID()
 		txHash, err := signAndBroadcastTx(w, tx)
 		if err != nil {
 			return err
@@ -198,6 +199,7 @@ var walletUnshieldCmd = &cobra.Command{
 		baseFee := resolveTxBaseFee()
 
 		tx := core.NewUnshield(toAddr, w.PublicKey, nonce, flagShieldAmount, baseFee, nf, nil)
+		tx.ChainID = resolveActiveChainID()
 		txHash, err := signAndBroadcastTx(w, tx)
 		if err != nil {
 			return err

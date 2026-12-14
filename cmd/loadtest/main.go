@@ -41,6 +41,8 @@ func main() {
 	log.Printf("Loaded wallet: %s", crypto.AddressToHex(w.Address))
 	log.Printf("Starting load test against %s for %v with %d workers", *rpcAddr, *duration, *workers)
 
+	chainID := fetchChainID(*rpcAddr)
+
 	// Fetch initial nonce
 	nonce, err := fetchNonce(*rpcAddr, crypto.AddressToHex(w.Address))
 	if err != nil {
@@ -78,11 +80,12 @@ func main() {
 
 					// Assign a strictly increasing timestamp
 					timestamp := atomic.AddInt64(&baseTimestamp, 1)
-					
+
 					// Just send to ourselves to avoid needing another address
 					tx := core.NewTransfer(w.Address, w.Address, w.PublicKey, n, 1, core.InitialBaseFee)
+					tx.ChainID = chainID
 					tx.Timestamp = timestamp
-					
+
 					if err := tx.Sign(w.PrivateKey); err != nil {
 						atomic.AddUint64(&txFailed, 1)
 						continue
@@ -202,6 +205,25 @@ func rpcCall(endpoint, method string, params interface{}) (map[string]interface{
 		return map[string]interface{}{"value": string(resp.Result)}, nil
 	}
 	return result, nil
+}
+
+func fetchChainID(endpoint string) uint64 {
+	res, err := rpcCall(endpoint, "onxc_chainInfo", nil)
+	if err == nil {
+		if v, ok := res["chain_id"]; ok {
+			switch n := v.(type) {
+			case float64:
+				if uint64(n) > 0 {
+					return uint64(n)
+				}
+			case uint64:
+				if n > 0 {
+					return n
+				}
+			}
+		}
+	}
+	return core.ChainID
 }
 
 func gobEncodeTx(tx *core.Transaction) ([]byte, error) {

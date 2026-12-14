@@ -20,7 +20,8 @@
 | **Phase 7.2** | Optional Kademlia DHT Peer Routing (native ONX Network Kademlia XOR k-buckets + `/oenexa/dht/1.0.0` iterative `FIND_NODE` / `routing.PeerRouting`, zero-CVE `govulncheck`) | `2395805` (locked) | **Implemented & Verified** |
 | **Phase 7.3** | Rollup Fraud-Proof `ChallengeBatchWithProof` Verification (`internal/mpt` SMT witnesses + shared `executeL2Transfer` replay + fail-closed legacy `ChallengeBatch`) | `8f9cf3c` (locked) | **Implemented & Verified** |
 | **Phase 7.4** | Library-Backed Groth16 BN254 `ZKCircuitVerifier` & Rollup State Verifier (`internal/zk`, `internal/shielded`, `internal/state`, `internal/rollup`, `internal/node`, `internal/mempool`) | `728ba5c` (locked) | **Implemented & Verified (Fail-Closed Default Pending Audit/Ceremony)** |
-| **Phase 7.5** | Shielded Witness RPC (`onxc_getShieldedWitness`), Proving-Key Bundle Persistence & `zk` / `wallet` Groth16 CLI Workflows (`internal/shielded`, `internal/zk`, `internal/rpc`, `cmd/node`) | Current Sprint | **Implemented & Tested** |
+| **Phase 7.5** | Shielded Witness RPC (`onxc_getShieldedWitness`), Proving-Key Bundle Persistence & `zk` / `wallet` Groth16 CLI Workflows (`internal/shielded`, `internal/zk`, `internal/rpc`, `cmd/node`) | `4352616` (locked) | **Implemented & Verified** |
+| **Phase 7.6** | Multi-Network `ChainID` Auto-Discovery Across CLI/Loadtest Senders & `oenexa-cli` Security/Witness Parity (`cmd/node`, `cmd/oenexa-cli`, `cmd/loadtest`) | Current Sprint | **Implemented & Tested** |
 
 ---
 
@@ -237,6 +238,16 @@ Completed phases are locked at the verified commits above and do not require man
 
 ---
 
-## 14. Remaining Pre-Mainnet & Governance Gate (Outside Automated Implementation)
+## 14. Phase 7.6 Detailed Implementation Notes — Multi-Network `ChainID` & `oenexa-cli` Parity (`cmd/node`, `cmd/oenexa-cli`, `cmd/loadtest`)
+
+- **Dynamic Non-Mainnet `ChainID` Resolution (`cmd/node/{tx_query_cmd.go, wallet_cmd.go}`, `cmd/oenexa-cli/transfer_rpc.go`, `cmd/loadtest/main.go`):**
+  - Replaced hardcoded mainnet `core.ChainID` (`1`) in `oenexa-node tx send`, legacy `wallet {shield,unshield}`, `oenexa-cli transfer`, and `loadtest` with `onxc_chainInfo` discovery (`resolveActiveChainID`, `resolveChainID`, `fetchChainID`) and `--chain-id` override on `oenexa-cli transfer`, enabling seamless testnet (`2`) and devnet (`1337`) signing while falling back cleanly to `core.ChainID`.
+- **`oenexa-cli` Quantum/ZK Security & Witness Inspection (`cmd/oenexa-cli/main.go`):**
+  - Added `oenexa-cli security` (`onxc_getQuantumSecurityReport`) and `oenexa-cli witness <idx|cmHex>` (`onxc_getShieldedWitness`), and updated `oenexa-cli info` labels to Category-A `ONX Chain` terminology.
+- **Verification:** Covered by `TestPhase7_CLITxSendDynamicChainID` (`cmd/node/remediation_phase7_test.go`), `TestCLI_DynamicChainIDSecurityAndWitness` (`cmd/oenexa-cli/cli_test.go`), and `TestFetchChainID_DevnetAndFallback` (`cmd/loadtest/loadtest_test.go`).
+
+---
+
+## 15. Remaining Pre-Mainnet & Governance Gate (Outside Automated Implementation)
 
 1. **Independent Third-Party Circuit Audit & MPC Trusted Setup Ceremony:** Before setting `[zk] enabled = true` on public mainnet or activating ZK-validity L2 batches in production, independent cryptographers must audit all `internal/zk` R1CS circuits (`ShieldCircuit`, `UnshieldCircuit`, `ShieldedTransferCircuit`, `RollupTxStepCircuit`) and execute a verifiable multi-party trusted setup ceremony to distribute pinned `verifying_key_sha3` artifacts (`shield.vk`, `unshield.vk`, `transfer.vk`, `rollup_tx.vk`). Note: Groth16 BN254 relies on pairing assumptions (pre-quantum, whereas L1 `ML-DSA-65`/`ML-KEM-768`/`SHA-3-256` remain NIST Category-3 post-quantum); any future migration to post-quantum transparent SNARK/STARK proving systems or mainnet activation requires formal governance sign-off and legal/compliance review per [`docs/RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md).

@@ -90,6 +90,7 @@ func runTransferCLI(args []string) error {
 	amt := fs.String("amount", "", "transfer amount in ONXC")
 	rpcURL := fs.String("rpc", defaultRPCURL, "JSON-RPC endpoint")
 	tok := fs.String("rpc-token", "", "Bearer auth token (or ONXC_RPC_TOKEN env)")
+	chainID := fs.Uint64("chain-id", 0, "override target Chain ID (auto-detected from RPC if 0)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -108,7 +109,7 @@ func runTransferCLI(args []string) error {
 			return err
 		}
 		defer wallet.Zeroize()
-		return transferWithWallet(wallet, *to, *amt, *rpcURL, token)
+		return transferWithWalletAndChainID(wallet, *to, *amt, *rpcURL, token, *chainID)
 	}
 
 	if len(args) < 3 {
@@ -147,7 +148,52 @@ func handleTransfer(privKeyHex, toAddrHex, amountStr, rpcURL string, tokens ...s
 	}
 }
 
+func parseWitnessParam(target string) (interface{}, error) {
+	trimmed := strings.TrimSpace(target)
+	if trimmed == "" {
+		return nil, errors.New("leaf index or commitment hex is required")
+	}
+	if n, err := strconv.ParseUint(trimmed, 10, 32); err == nil {
+		return uint32(n), nil
+	}
+	clean := strings.TrimPrefix(strings.TrimPrefix(trimmed, "0x"), "0X")
+	raw, err := hex.DecodeString(clean)
+	if err != nil || len(raw) != 32 {
+		return nil, errors.New("target must be a uint32 leaf index or 32-byte commitment hex")
+	}
+	return "0x" + strings.ToLower(clean), nil
+}
+
+func resolveChainID(rpcURL, rpcToken string, override uint64) uint64 {
+	if override > 0 {
+		return override
+	}
+	res, err := callRPCWithAuth(rpcURL, rpcToken, "onxc_chainInfo", nil)
+	if err == nil {
+		var info map[string]interface{}
+		if json.Unmarshal(res, &info) == nil {
+			if v, ok := info["chain_id"]; ok {
+				switch n := v.(type) {
+				case float64:
+					if uint64(n) > 0 {
+						return uint64(n)
+					}
+				case uint64:
+					if n > 0 {
+						return n
+					}
+				}
+			}
+		}
+	}
+	return core.ChainID
+}
+
 func transferWithWallet(wallet *crypto.Wallet, toAddrHex, amountStr, rpcURL, rpcToken string) error {
+	return transferWithWalletAndChainID(wallet, toAddrHex, amountStr, rpcURL, rpcToken, 0)
+}
+
+func transferWithWalletAndChainID(wallet *crypto.Wallet, toAddrHex, amountStr, rpcURL, rpcToken string, chainIDOverride uint64) error {
 	toAddr, err := crypto.HexToAddress(toAddrHex)
 	if err != nil {
 		return fmt.Errorf("invalid recipient address: %w", err)
@@ -157,6 +203,7 @@ func transferWithWallet(wallet *crypto.Wallet, toAddrHex, amountStr, rpcURL, rpc
 	if err != nil {
 		return err
 	}
+	chainID := resolveChainID(rpcURL, rpcToken, chainIDOverride)
 
 	nonceRes, err := callRPCWithAuth(rpcURL, rpcToken, "onxc_getTransactionCount", []string{crypto.AddressToHex(wallet.Address)})
 	if err != nil {
@@ -194,6 +241,7 @@ func transferWithWallet(wallet *crypto.Wallet, toAddrHex, amountStr, rpcURL, rpc
 	}
 
 	tx := core.NewTransfer(wallet.Address, toAddr, wallet.PublicKey, nonce, amountNano, gasPrice)
+	tx.ChainID = chainID
 	if err := tx.Sign(wallet.PrivateKey); err != nil {
 		return fmt.Errorf("sign transaction with ML-DSA-65: %w", err)
 	}

@@ -46,6 +46,16 @@ func main() {
 	case "info":
 		rpcURL, token, _, _ := parseCommonFlags(os.Args[2:])
 		handleInfo(rpcURL, token)
+	case "security":
+		rpcURL, token, _, _ := parseCommonFlags(os.Args[2:])
+		handleSecurity(rpcURL, token)
+	case "witness":
+		if len(os.Args) < 3 {
+			fmt.Println("Usage: oenexa-cli witness <leaf_index_or_commitment_hex> [--rpc <url>] [--rpc-token <tok>]")
+			return
+		}
+		rpcURL, token, _, _ := parseCommonFlags(os.Args[3:])
+		handleWitness(os.Args[2], rpcURL, token)
 	default:
 		printUsage()
 	}
@@ -60,6 +70,8 @@ func printUsage() {
 	fmt.Println("  oenexa-cli transfer [--keystore <path> --to <addr> --amount <onxc>] - Sign via keystore & broadcast")
 	fmt.Println("  oenexa-cli transfer <priv_key_hex> <to> <amount> [--rpc <url>]   - Legacy raw-key transfer")
 	fmt.Println("  oenexa-cli info [--rpc <url>] [--rpc-token <tok>]                - Query node sync and chain status")
+	fmt.Println("  oenexa-cli security [--rpc <url>] [--rpc-token <tok>]            - Query PQC & shielded pool verifier status")
+	fmt.Println("  oenexa-cli witness <idx|cmHex> [--rpc <url>] [--rpc-token <tok>] - Query shielded Merkle inclusion witness")
 }
 
 func getRPCFlag(args []string) string {
@@ -205,14 +217,64 @@ func handleInfo(rpcURL string, tokens ...string) {
 		return
 	}
 
-	fmt.Println("=== OENEXA Node Status ===")
-	fmt.Printf("Network     : OENEXA (Chain ID %d)\n", info.ChainID)
+	fmt.Println("=== ONX Chain Node Status ===")
+	fmt.Printf("Network     : ONX Chain (Chain ID %d)\n", info.ChainID)
 	fmt.Printf("Node Version: %s\n", info.Version)
 	fmt.Printf("Chain Height: %d blocks\n", info.Height)
 	fmt.Printf("Tip Hash    : %s\n", info.TipHash)
 	fmt.Printf("Peer Count  : %d peers\n", info.PeerCount)
 	fmt.Printf("Mempool     : %d pending transactions\n", info.MempoolLen)
 	fmt.Printf("Ticker      : %s\n", info.Ticker)
+}
+
+func handleSecurity(rpcURL string, tokens ...string) {
+	token := os.Getenv("ONXC_RPC_TOKEN")
+	if len(tokens) > 0 && tokens[0] != "" {
+		token = tokens[0]
+	}
+	res, err := callRPCWithAuth(rpcURL, token, "onxc_getQuantumSecurityReport", nil)
+	if err != nil {
+		fmt.Printf("Error querying security telemetry: %v\n", err)
+		return
+	}
+	var report rpc.QuantumSecurityReport
+	if err := json.Unmarshal(res, &report); err != nil {
+		fmt.Printf("Error decoding security report: %v\n", err)
+		return
+	}
+	fmt.Println("=== ONX Chain Quantum & ZK Security Telemetry ===")
+	fmt.Printf("Network          : %s (Chain ID %d)\n", report.Network, report.ChainID)
+	fmt.Printf("Height           : %d\n", report.Height)
+	fmt.Printf("Quantum Level    : %s\n", report.QuantumSecurityLevel)
+	fmt.Printf("Consensus State  : %s (%d active validators)\n", report.ValidatorConsensusState, report.ActiveValidators)
+	fmt.Printf("Shielded Active  : %v (%s)\n", report.ShieldedPoolActive, report.ShieldedProofSystem)
+}
+
+func handleWitness(target, rpcURL string, tokens ...string) {
+	token := os.Getenv("ONXC_RPC_TOKEN")
+	if len(tokens) > 0 && tokens[0] != "" {
+		token = tokens[0]
+	}
+	param, err := parseWitnessParam(target)
+	if err != nil {
+		fmt.Printf("Error: %v\n", err)
+		return
+	}
+	res, err := callRPCWithAuth(rpcURL, token, "onxc_getShieldedWitness", []interface{}{param})
+	if err != nil {
+		fmt.Printf("Error querying shielded witness: %v\n", err)
+		return
+	}
+	var out map[string]interface{}
+	if err := json.Unmarshal(res, &out); err != nil {
+		fmt.Printf("Error decoding witness response: %v\n", err)
+		return
+	}
+	fmt.Println("=== ONX Chain Shielded Commitment Witness ===")
+	fmt.Printf("Leaf Index : %v\n", out["leaf_index"])
+	fmt.Printf("Commitment : %v\n", out["commitment"])
+	fmt.Printf("Tree Root  : %v\n", out["tree_root"])
+	fmt.Printf("Verified   : %v\n", out["verified"])
 }
 
 func handleBalance(addrStr, rpcURL string, tokens ...string) {
