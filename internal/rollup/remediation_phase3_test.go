@@ -118,14 +118,41 @@ func TestPhase3_BridgeForcedInclusionAndChallengeWindow(t *testing.T) {
 		t.Fatalf("expected forced queue cleared, got %d", bridge.ForcedQueueLen())
 	}
 
-	// Within challenge window, batch can be disputed and rolled back cleanly.
+	// Take pre-state snapshot before executing fraudulent batch 2.
+	preFraudSnap := st.Snapshot()
+
+	// Within challenge window, valid batch 1 stays unfinalized and rejects unverified string challenges.
 	if bridge.FinalizedRoot() != genRoot {
 		t.Fatal("batch should not be finalized before challenge window elapses")
 	}
-	if err := bridge.ChallengeBatch(1, "invalid state witness"); err != nil {
-		t.Fatalf("ChallengeBatch: %v", err)
+	if err := bridge.ChallengeBatch(1, "invalid state witness"); err == nil {
+		t.Fatal("expected unverified string-only ChallengeBatch to fail closed")
 	}
-	if bridge.GetL2Root() != genRoot {
-		t.Fatal("challenge did not revert current L2 root back to pre-root")
+	if bridge.GetL2Root() != goodBatch.PostRoot {
+		t.Fatal("unverified ChallengeBatch must not revert valid L2 root")
+	}
+
+	// Valid batch 1 finalizes cleanly once challenge window passes, while fraudulent batch 2 is rolled back via FraudProof.
+	w4, _ := crypto.NewWallet()
+	fraudTx := signedTransfer(t, w3, w4.Address, 0, 50, 0, 0)
+	badBatch := &rollup.Batch{
+		BatchID:      2,
+		PreRoot:      goodBatch.PostRoot,
+		PostRoot:     crypto.Hash256([]byte("forged-post-root")),
+		Transactions: []*core.Transaction{fraudTx},
+	}
+	badBatch.ZkStarkProof = rollup.ComputeDevBatchProof(badBatch.PreRoot, badBatch.PostRoot, badBatch.Transactions)
+	if err := bridge.SubmitBatch(badBatch); err != nil {
+		t.Fatalf("SubmitBatch badBatch: %v", err)
+	}
+	fp, err := rollup.BuildFraudProof(badBatch, preFraudSnap, "post-state root mismatch")
+	if err != nil {
+		t.Fatalf("BuildFraudProof: %v", err)
+	}
+	if err := bridge.ChallengeBatchWithProof(fp); err != nil {
+		t.Fatalf("ChallengeBatchWithProof: %v", err)
+	}
+	if bridge.GetL2Root() != goodBatch.PostRoot {
+		t.Fatal("verified fraud challenge did not revert L2 root back to batch 1 post-root")
 	}
 }

@@ -12,6 +12,7 @@ type Batch struct {
 	BatchID      uint64
 	PreRoot      [crypto.HashSize]byte
 	PostRoot     [crypto.HashSize]byte
+	FeeCollector [crypto.AddressSize]byte
 	Transactions []*core.Transaction
 
 	// Execution proof / commitment tying PreRoot -> PostRoot over Transactions.
@@ -25,8 +26,8 @@ type Batch struct {
 func (b *Batch) SigningPayload() []byte {
 	var idBytes [8]byte
 	binary.BigEndian.PutUint64(idBytes[:], b.BatchID)
-	parts := make([][]byte, 0, 5+len(b.Transactions))
-	parts = append(parts, []byte("OENEXA_ROLLUP_BATCH_V1:"), idBytes[:], b.PreRoot[:], b.PostRoot[:], b.ZkStarkProof)
+	parts := make([][]byte, 0, 6+len(b.Transactions))
+	parts = append(parts, []byte("OENEXA_ROLLUP_BATCH_V1:"), idBytes[:], b.PreRoot[:], b.PostRoot[:], b.FeeCollector[:], b.ZkStarkProof)
 	for _, tx := range b.Transactions {
 		if tx != nil {
 			h := tx.ComputeHash()
@@ -46,6 +47,7 @@ func (b *Batch) Hash() [crypto.HashSize]byte {
 	buf = append(buf, idBytes...)
 	buf = append(buf, b.PreRoot[:]...)
 	buf = append(buf, b.PostRoot[:]...)
+	buf = append(buf, b.FeeCollector[:]...)
 
 	for _, tx := range b.Transactions {
 		if tx != nil {

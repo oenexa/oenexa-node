@@ -17,8 +17,9 @@
 | **Phase 5** | Deterministic WASM (`f32`/`f64`/SIMD rejection + `MaxStorageWritesPerCall`), P2P WAN `ExternalAddr`/NAT/AutoNAT/HolePunching/StaticRelays, Persistent `OpenPersistentKMSSigner` + HTTPS/mTLS Client, Native RPC TLS 1.3 & Admin Scope | `a72c1b9` (locked) | **Implemented & Verified** |
 | **Phase 6** | Fast Verifiable State Snapshot Sync (`/oenexa/snapshot/1.0.0`), LevelDB Block Pruning (`archive` vs. `pruned`), Category-A ONX Chain / ONX Protocol / ONX Network Documentation & CLI Alignment | `aea2eaa` (locked) | **Implemented & Verified** |
 | **Phase 7.1** | Reproducible Multi-Node Benchmark Suite (`internal/benchmark`, `cmd/onx-bench`, `scripts/run-benchmarks.sh`, `docs/BENCHMARKS.md`, consensus/storage/cluster benchmarks per Policy Sec. 21) | `4aa1323` (locked) | **Implemented & Verified** |
-| **Phase 7.2** | Optional Kademlia DHT Peer Routing (native ONX Network Kademlia XOR k-buckets + `/oenexa/dht/1.0.0` iterative `FIND_NODE` / `routing.PeerRouting`, zero-CVE `govulncheck`) | Current Sprint | **Implemented & Tested** |
-| **Phase 7.3–7.4** | Audited External SNARK/STARK `ZKCircuitVerifier`, Rollup Fraud-Proof `ChallengeBatch` Verification | Planned | **Remaining** |
+| **Phase 7.2** | Optional Kademlia DHT Peer Routing (native ONX Network Kademlia XOR k-buckets + `/oenexa/dht/1.0.0` iterative `FIND_NODE` / `routing.PeerRouting`, zero-CVE `govulncheck`) | `2395805` (locked) | **Implemented & Verified** |
+| **Phase 7.3** | Rollup Fraud-Proof `ChallengeBatchWithProof` Verification (`internal/mpt` SMT witnesses + shared `executeL2Transfer` replay + fail-closed legacy `ChallengeBatch`) | Current Sprint | **Implemented & Tested** |
+| **Phase 7.4** | Audited External SNARK/STARK `ZKCircuitVerifier` (`internal/shielded`, `internal/rollup`) | Planned | **Remaining** |
 
 ---
 
@@ -196,7 +197,18 @@ Completed phases are locked at the verified commits above and do not require man
 
 ---
 
-## 11. Remaining Development Roadmap (Phase 7.3–7.4)
+## 11. Phase 7.3 Detailed Implementation Notes — Rollup Fraud-Proof `ChallengeBatchWithProof` (`internal/mpt`, `internal/state`, `internal/rollup`)
 
-1. **Audited External `ZKCircuitVerifier` (`internal/shielded`):** Replace the stub/placeholder circuit gap for external proof verification with an audited Groth16/Plonk/STARK verifier before enabling public shielded transactions.
-2. **Rollup Fraud-Proof `ChallengeBatch` Verification (`internal/rollup`):** Replace unverified `L1Bridge.ChallengeBatch` rollback with deterministic state-transition fraud-proof verification before exposing L2 rollup routes.
+- **Authenticated SMT Witness Extraction & Replay Trie (`internal/mpt/mpt_witness.go`, `internal/state/statedb_snapshot.go`):**
+  - Added `(*Trie).CollectWitnessNodes(addrs...)` and `mpt.NewWitnessTrie(root, nodes)` constructing content-addressed SHA-3-256 partial Sparse Merkle Tries anchored at `batch.PreRoot` without full state history, plus `(*DB).AccountCommitment` and `(*DB).CollectTrieWitnessNodes` in `internal/state/statedb_snapshot.go`.
+- **Fail-Closed Disputes & Shared Deterministic Transition Replay (`internal/rollup/{batch.go, execution.go, sequencer.go, forced_inclusion.go, fraud_proof.go}`):**
+  - Bound `Batch.FeeCollector` into `Batch.SigningPayload()` and `Batch.Hash()`, and extracted a single shared deterministic L2 transition executor (`executeL2Transfer`) reused by both `Sequencer.BuildBatch()` and `L1Bridge`.
+  - Converted legacy unverified `L1Bridge.ChallengeBatch(batchID, reason)` to fail closed (rejecting string-only rollback attempts cleanly) and added `BuildFraudProof` + `L1Bridge.ChallengeBatchWithProof(proof *FraudProof)`.
+  - `ChallengeBatchWithProof` enforces challenge window/finalization checks, authenticates all touched pre-accounts against `target.PreRoot` via `NewWitnessTrie` + `EncodeAccountHash` (rejecting missing, duplicate, tampered, or non-zero absent account witnesses), replays `target.Transactions` deterministically with `target.FeeCollector`, verifies computed post-state root updates, and rolls back (`rollbackFromBatchLocked`) **only** when invalid tx execution or `PostRoot` fraud is proven. Honest valid batches reject challenges cleanly.
+- **Verification:** Covered by `TestPhase3_BridgeForcedInclusionAndChallengeWindow` (`internal/rollup/remediation_phase3_test.go`) and `TestPhase7_ValidHonestBatchRejectsFraudProofAndFeeCollectorBound`, `TestPhase7_PostRootFraudAndCascadeRollback`, `TestPhase7_ExecutionFraudInsufficientFundsAndBadNonce`, `TestPhase7_WitnessForgeryAndFinalizedWindowRejection` (`internal/rollup/remediation_phase7_test.go`).
+
+---
+
+## 12. Remaining Development Roadmap (Phase 7.4)
+
+1. **Audited External `ZKCircuitVerifier` (`internal/shielded`, `internal/rollup`):** Replace the fail-closed placeholder verifier gap with an externally audited Groth16/Plonk/STARK circuit verifier (`shielded.ZKCircuitVerifier` / `rollup.STARKVerifier`) before activating public shielded transactions or production L2 ZK batches.

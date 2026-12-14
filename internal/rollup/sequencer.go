@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"math/bits"
 	"sync"
 	"time"
 
@@ -149,47 +148,9 @@ func (s *Sequencer) BuildBatch() (*Batch, error) {
 				continue // keep queued for later sequential execution
 			}
 
-			hi, gasFee := bits.Mul64(tx.GasLimit, tx.GasPrice)
-			if hi != 0 {
+			if err := executeL2Transfer(snap.GetAccount, snap.SetAccount, tx, s.feeCollector); err != nil {
 				drop[i] = true
 				continue
-			}
-			required, carry := bits.Add64(tx.Amount, gasFee, 0)
-			if carry != 0 || sender.Balance < required {
-				drop[i] = true
-				continue
-			}
-
-			if tx.From != tx.To {
-				receiver := snap.GetAccount(tx.To)
-				newRecvBal, c2 := bits.Add64(receiver.Balance, tx.Amount, 0)
-				if c2 != 0 {
-					drop[i] = true
-					continue
-				}
-				receiver.Balance = newRecvBal
-				snap.SetAccount(tx.To, receiver)
-				sender.Balance -= required
-			} else {
-				sender.Balance -= gasFee
-			}
-
-			sender.Nonce = tx.Nonce + 1
-			snap.SetAccount(tx.From, sender)
-
-			if gasFee > 0 && s.feeCollector != ([crypto.AddressSize]byte{}) {
-				if s.feeCollector == tx.From {
-					if nb, c3 := bits.Add64(sender.Balance, gasFee, 0); c3 == 0 {
-						sender.Balance = nb
-						snap.SetAccount(tx.From, sender)
-					}
-				} else {
-					coll := snap.GetAccount(s.feeCollector)
-					if nb, c3 := bits.Add64(coll.Balance, gasFee, 0); c3 == 0 {
-						coll.Balance = nb
-						snap.SetAccount(s.feeCollector, coll)
-					}
-				}
 			}
 
 			done[i] = true
@@ -226,6 +187,7 @@ func (s *Sequencer) BuildBatch() (*Batch, error) {
 		BatchID:      nextBatchID,
 		PreRoot:      preRoot,
 		PostRoot:     postRoot,
+		FeeCollector: s.feeCollector,
 		Transactions: executed,
 		ZkStarkProof: proof,
 	}

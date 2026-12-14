@@ -172,3 +172,23 @@ func (s *DB) ForEach(fn func(addr [crypto.AddressSize]byte, acc *Account)) {
 		fn(addr, acc.Clone())
 	}
 }
+
+// AccountCommitment returns the committed SMT value hash for addr (or zeroHash if absent).
+func (s *DB) AccountCommitment(addr [crypto.AddressSize]byte) ([crypto.HashSize]byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.trie == nil {
+		return crypto.ZeroHash, nil
+	}
+	return s.trie.Get(addr)
+}
+
+// CollectTrieWitnessNodes exports minimal SMT witness nodes needed to authenticate addr paths.
+func (s *DB) CollectTrieWitnessNodes(addrs ...[crypto.AddressSize]byte) ([][]byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.trie == nil {
+		return nil, nil
+	}
+	return s.trie.CollectWitnessNodes(addrs...)
+}

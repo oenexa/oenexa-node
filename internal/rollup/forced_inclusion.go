@@ -94,31 +94,14 @@ func (b *L1Bridge) AdvanceL1Block(delta uint64) int {
 	return finalized
 }
 
-// ChallengeBatch disputes an unfinalized batch inside the challenge window,
-// rolling back b.currentL2Root to the last pre-challenge state root and clearing
-// invalid batches from batchID onward.
-func (b *L1Bridge) ChallengeBatch(batchID uint64, reason string) error {
-	if reason == "" {
-		return errors.New("l1 bridge: empty challenge reason")
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if batchID == 0 || batchID > b.lastBatchID {
-		return errors.New("l1 bridge: unknown batch ID")
-	}
-	if batchID <= b.finalizedID {
-		return errors.New("l1 bridge: cannot challenge already finalized batch")
-	}
-	target, ok := b.batchHistory[batchID]
-	if !ok {
-		return errors.New("l1 bridge: batch missing")
-	}
-	accAt := b.acceptedAtL1[batchID]
-	if b.challengeWindow == 0 || b.l1Block >= accAt+b.challengeWindow {
-		return errors.New("l1 bridge: challenge window elapsed")
-	}
+// ChallengeBatch rejects unverified string-only challenges (fail-closed); callers
+// must submit a cryptographically verifiable FraudProof via ChallengeBatchWithProof.
+func (b *L1Bridge) ChallengeBatch(_ uint64, _ string) error {
+	return errors.New("l1 bridge: unverified challenge rejected; submit deterministic FraudProof via ChallengeBatchWithProof")
+}
 
-	b.currentL2Root = target.PreRoot
+func (b *L1Bridge) rollbackFromBatchLocked(batchID uint64, preRoot [crypto.HashSize]byte) {
+	b.currentL2Root = preRoot
 	for id := batchID; id <= b.lastBatchID; id++ {
 		if old := b.batchHistory[id]; old != nil {
 			delete(b.seenBatchHashes, old.Hash())
@@ -127,7 +110,6 @@ func (b *L1Bridge) ChallengeBatch(batchID uint64, reason string) error {
 		delete(b.acceptedAtL1, id)
 	}
 	b.lastBatchID = batchID - 1
-	return nil
 }
 
 // FinalizedRoot returns the latest L2 state root finalized past the dispute window.
