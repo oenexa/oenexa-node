@@ -69,20 +69,18 @@ type keystoreFile struct {
 // Encrypt / Decrypt
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Encrypt creates an encrypted keystore file at the path using password.
-// If the file already exists, it is overwritten.
-func Encrypt(path, password string, w *crypto.Wallet) error {
+func sealKeystoreFile(password string, w *crypto.Wallet) (*keystoreFile, error) {
 	if w == nil || len(w.PrivateKey) != crypto.PrivateKeySize || len(w.PublicKey) != crypto.PublicKeySize {
-		return errors.New("keystore: invalid wallet keys")
+		return nil, errors.New("keystore: invalid wallet keys")
 	}
 	if crypto.DeriveAddress(w.PublicKey) != w.Address {
-		return errors.New("keystore: wallet address mismatch")
+		return nil, errors.New("keystore: wallet address mismatch")
 	}
 
 	// Generate random Argon2id salt.
 	salt := make([]byte, 16)
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
-		return fmt.Errorf("keystore: generate salt: %w", err)
+		return nil, fmt.Errorf("keystore: generate salt: %w", err)
 	}
 
 	kdfP := argon2idParams{
@@ -99,7 +97,7 @@ func Encrypt(path, password string, w *crypto.Wallet) error {
 	// Generate random 12-byte AES-GCM nonce.
 	iv := make([]byte, 12)
 	if _, err := io.ReadFull(rand.Reader, iv); err != nil {
-		return fmt.Errorf("keystore: generate IV: %w", err)
+		return nil, fmt.Errorf("keystore: generate IV: %w", err)
 	}
 
 	// Populate authenticated metadata before sealing so AAD protects KDF/address/pubkey headers.
@@ -118,9 +116,32 @@ func Encrypt(path, password string, w *crypto.Wallet) error {
 
 	ciphertext, err := aesgcmSealAADFunc(key, iv, w.PrivateKey, keystoreAAD(&kf))
 	if err != nil {
-		return fmt.Errorf("keystore: encrypt: %w", err)
+		return nil, fmt.Errorf("keystore: encrypt: %w", err)
 	}
 	kf.CipherParams.Ciphertext = base64.StdEncoding.EncodeToString(ciphertext)
+	return &kf, nil
+}
+
+// EncryptToBytes encrypts a wallet with password and serializes the keystore JSON in memory.
+func EncryptToBytes(password string, w *crypto.Wallet) ([]byte, error) {
+	kf, err := sealKeystoreFile(password, w)
+	if err != nil {
+		return nil, err
+	}
+	encData, err := jsonMarshalIndent(kf, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("keystore: marshal: %w", err)
+	}
+	return encData, nil
+}
+
+// Encrypt creates an encrypted keystore file at the path using password.
+// If the file already exists, it is overwritten.
+func Encrypt(path, password string, w *crypto.Wallet) error {
+	kf, err := sealKeystoreFile(password, w)
+	if err != nil {
+		return err
+	}
 
 	// Write atomically via temp file.
 	if err := osMkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -191,6 +212,14 @@ func Decrypt(path, password string) (*crypto.Wallet, error) {
 	data, err := readBoundedKeystore(path)
 	if err != nil {
 		return nil, fmt.Errorf("keystore: read %s: %w", path, err)
+	}
+	return DecryptFromBytes(data, password)
+}
+
+// DecryptFromBytes parses and decrypts an in-memory encrypted keystore JSON document.
+func DecryptFromBytes(data []byte, password string) (*crypto.Wallet, error) {
+	if len(data) > maxKeystoreFileBytes {
+		return nil, fmt.Errorf("keystore: payload exceeds %d byte limit", maxKeystoreFileBytes)
 	}
 	var kf keystoreFile
 	if err := json.Unmarshal(data, &kf); err != nil {
@@ -309,6 +338,14 @@ func PeekAddress(path string) (string, error) {
 	data, err := readBoundedKeystore(path)
 	if err != nil {
 		return "", err
+	}
+	return PeekAddressFromBytes(data)
+}
+
+// PeekAddressFromBytes reads the stored account address from an in-memory keystore JSON document.
+func PeekAddressFromBytes(data []byte) (string, error) {
+	if len(data) > maxKeystoreFileBytes {
+		return "", fmt.Errorf("keystore: payload exceeds %d byte limit", maxKeystoreFileBytes)
 	}
 	var kf struct {
 		Address string `json:"address"`

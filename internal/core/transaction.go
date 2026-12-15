@@ -1,7 +1,9 @@
 package core
 
 import (
+	"bytes"
 	"encoding/binary"
+	"encoding/gob"
 	"errors"
 	"fmt"
 	"math"
@@ -96,6 +98,18 @@ type Transaction struct {
 	PublicKey []byte // ML-DSA-65 public key (1952 bytes)
 	Signature []byte // ML-DSA-65 signature (3309 bytes)
 	Hash      [crypto.HashSize]byte
+}
+
+// MarshalGob encodes the transaction in Go gob binary wire format compatible with onxc_sendRawTransaction.
+func (tx *Transaction) MarshalGob() ([]byte, error) {
+	if tx == nil {
+		return nil, errors.New("nil transaction")
+	}
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(tx); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // signingPayload returns the canonical bytes that are signed.

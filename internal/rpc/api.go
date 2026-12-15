@@ -226,7 +226,8 @@ func gobDecodeTx(raw []byte) (*core.Transaction, error) {
 
 // GobEncodeTx encodes a transaction to raw bytes suitable for sendRawTransaction.
 func GobEncodeTx(tx *core.Transaction) ([]byte, error) {
-	var buf bytes.Buffer
-	_ = gob.NewEncoder(&buf).Encode(tx)
-	return buf.Bytes(), nil
+	if tx == nil {
+		return nil, fmt.Errorf("nil transaction")
+	}
+	return tx.MarshalGob()
 }
