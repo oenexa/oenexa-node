@@ -95,6 +95,9 @@ func NewServer(addr string, api *API, readTimeout, writeTimeout time.Duration) *
 		if api.blockStore != nil {
 			rosettaHandler.SetBlockStore(api.blockStore)
 		}
+		if api.peerIDsFn != nil {
+			rosettaHandler.SetPeerIDsFn(api.peerIDsFn)
+		}
 		rosettaHandler.RegisterRoutes(mux)
 		s.rosetta = rosettaHandler
 	}

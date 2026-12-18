@@ -275,3 +275,76 @@ func TestState_AccountFlatSyncInvariantOnTrieBackend(t *testing.T) {
 	// Ensure overlay PreviewRoot and CommitRoot interact cleanly with mpt.New
 	_ = mpt.ZeroHashOf()
 }
+
+func TestState_TotalSupplyAcrossCommitAndLevelDBRestart(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	dbClosed := false
+	t.Cleanup(func() {
+		if !dbClosed {
+			_ = db.Close()
+		}
+	})
+	ss := NewStateStore(db)
+
+	w1, _ := crypto.NewWallet()
+	w2, _ := crypto.NewWallet()
+	st := state.NewStateDB()
+	st.SetAccount(w1.Address, &state.Account{Balance: 2_000, Nonce: 1})
+	st.SetAccount(w2.Address, &state.Account{Balance: 3_000, Nonce: 0})
+	st.CreditShieldedPool(600)
+
+	// In-memory CommitRoot preserves dirty buffer; supply reflects dirty + shielded.
+	_ = st.CommitRoot()
+	if got := st.TotalTransparentSupply(); got != 5_000 {
+		t.Fatalf("in-memory TotalTransparentSupply: want 5000, got %d", got)
+	}
+	if got := st.TotalSupply(); got != 5_600 {
+		t.Fatalf("in-memory TotalSupply: want 5600, got %d", got)
+	}
+
+	// Persist accounts and shielded state cleanly, close, and reopen from LevelDB.
+	if err := ss.SaveState(st); err != nil {
+		t.Fatalf("SaveState: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close initial db: %v", err)
+	}
+	dbClosed = true
+
+	db2, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open reopened: %v", err)
+	}
+	t.Cleanup(func() { _ = db2.Close() })
+	st2, err := NewStateStore(db2).LoadState()
+	if err != nil {
+		t.Fatalf("LoadState: %v", err)
+	}
+
+	// Clear dirty via CommitRoot against LevelDB backend, then verify supply still holds.
+	_ = st2.CommitRoot()
+	if st2.Len() != 0 {
+		t.Fatalf("expected dirty buffer empty after LevelDB CommitRoot, got %d", st2.Len())
+	}
+	if got := st2.TotalTransparentSupply(); got != 5_000 {
+		t.Fatalf("LevelDB post-CommitRoot TotalTransparentSupply: want 5000, got %d", got)
+	}
+	if got := st2.TotalSupply(); got != 5_600 {
+		t.Fatalf("LevelDB post-CommitRoot TotalSupply: want 5600, got %d", got)
+	}
+
+	// Dirty shadow update on w1 + brand new account w3 must override persisted w1 without double-counting.
+	w3, _ := crypto.NewWallet()
+	st2.SetAccount(w1.Address, &state.Account{Balance: 2_500, Nonce: 2})
+	st2.SetAccount(w3.Address, &state.Account{Balance: 500, Nonce: 0})
+	if got := st2.TotalTransparentSupply(); got != 6_000 {
+		t.Fatalf("dirty shadow + persisted TotalTransparentSupply: want 6000, got %d", got)
+	}
+	if got := st2.TotalSupply(); got != 6_600 {
+		t.Fatalf("dirty shadow + persisted TotalSupply: want 6600, got %d", got)
+	}
+}

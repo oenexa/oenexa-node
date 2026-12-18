@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 
 	"github.com/oenexa/oenexa/internal/consensus"
 	"github.com/oenexa/oenexa/internal/core"
@@ -19,17 +20,52 @@ import (
 
 // API holds references to node subsystems and handles JSON-RPC method calls.
 type API struct {
-	engine        *consensus.Engine
-	st            *state.DB
-	pool          *mempool.Mempool
-	execVM        *vm.VM
-	blockStore    *storage.BlockStore
-	delegationMgr *consensus.DelegationManager
-	peersFn       func() int // returns current peer count
-	broadcastTxFn func(*core.Transaction)
-	version       string
-	networkName   string
-	chainID       uint64
+	engine            *consensus.Engine
+	st                *state.DB
+	pool              *mempool.Mempool
+	execVM            *vm.VM
+	blockStore        *storage.BlockStore
+	delegationMgr     *consensus.DelegationManager
+	peersFn           func() int // returns current peer count
+	peerIDsFn         func() []string
+	broadcastTxFn     func(*core.Transaction)
+	version           string
+	networkName       string
+	chainID           uint64
+	burnedMu          sync.Mutex
+	burnedCacheHeight uint64
+	burnedCacheNano   uint64
+}
+
+// SetPeerIDsFn attaches a callback returning real connected P2P peer IDs.
+func (a *API) SetPeerIDsFn(fn func() []string) {
+	a.peerIDsFn = fn
+}
+
+func (a *API) cumulativeBurnedFees(height uint64) uint64 {
+	if a.engine == nil || height == 0 {
+		return 0
+	}
+	a.burnedMu.Lock()
+	defer a.burnedMu.Unlock()
+	if height < a.burnedCacheHeight {
+		a.burnedCacheHeight = 0
+		a.burnedCacheNano = 0
+	}
+	for i := a.burnedCacheHeight; i < height; i++ {
+		blk := a.engine.BlockByHeight(i)
+		if blk == nil && a.blockStore != nil {
+			if stored, err := a.blockStore.GetBlockByHeight(i); err == nil {
+				blk = stored
+			}
+		}
+		if blk == nil {
+			break
+		}
+		a.burnedCacheNano += blk.Header.BurnedFees
+		a.burnedCacheHeight = i + 1
+	}
+	return a.burnedCacheNano
 }
 
 // SetDelegationManager sets the optional staking delegation manager for the API.

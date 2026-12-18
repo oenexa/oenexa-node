@@ -96,12 +96,18 @@ type Handler struct {
 	pool        *mempool.Mempool
 	blockStore  *storage.BlockStore
 	peersFn     func() int
+	peerIDsFn   func() []string
 	broadcastFn func(*core.Transaction)
 }
 
 // SetBlockStore attaches an indexed BlockStore for historical /block lookups.
 func (h *Handler) SetBlockStore(bs *storage.BlockStore) {
 	h.blockStore = bs
+}
+
+// SetPeerIDsFn attaches a callback returning real connected P2P peer ID strings.
+func (h *Handler) SetPeerIDsFn(fn func() []string) {
+	h.peerIDsFn = fn
 }
 
 // SetNetwork updates the Rosetta network identifier label (e.g. "mainnet" or "testnet").

@@ -31,6 +31,9 @@ func (l *levelDBBackend) Get(key []byte) ([]byte, error) { return l.db.Get(key) 
 func (l *levelDBBackend) NewBatch() mpt.Batch {
 	return &levelDBBatch{db: l.db.db, bat: new(leveldb.Batch)}
 }
+func (l *levelDBBackend) IterPrefix(prefix []byte, fn func(key, val []byte) error) error {
+	return l.db.IterPrefix(prefix, fn)
+}
 
 var (
 	keyPrefixAccount        = []byte("a:")         // "a:" + addr[32] → 80B encoded account

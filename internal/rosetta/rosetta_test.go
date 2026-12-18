@@ -237,3 +237,34 @@ func TestRosetta_AccountAndBlock(t *testing.T) {
 		t.Fatalf("block/transaction status: %d", resp.StatusCode)
 	}
 }
+
+func TestRosetta_NetworkStatusUsesRealPeerIDs(t *testing.T) {
+	valWallet, _ := crypto.NewWallet()
+	val := &consensus.Validator{Address: valWallet.Address, PublicKey: valWallet.PublicKey, VotingPower: 1}
+	vs, _ := consensus.NewValidatorSet([]*consensus.Validator{val})
+	st := state.NewStateDB()
+	genesis := core.DefaultGenesisConfig([][crypto.AddressSize]byte{valWallet.Address}).Build()
+	pool := mempool.New(100)
+	engine := consensus.NewEngine(valWallet.Address, valWallet.PublicKey, valWallet.PrivateKey, vs, st, pool, genesis, nil, nil)
+
+	handler := rosetta.NewHandler(engine, st, pool, func() int { return 99 }, nil)
+	handler.SetPeerIDsFn(func() []string { return []string{"12D3KooWAlpha", "12D3KooWBeta"} })
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	resp, data := postJSON(t, ts.URL+"/network/status", map[string]interface{}{
+		"network_identifier": rosetta.NetworkIdentifier{Blockchain: "oenexa", Network: "mainnet"},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("network/status code: %d", resp.StatusCode)
+	}
+	var statusResp rosetta.NetworkStatusResponse
+	if err := json.Unmarshal(data, &statusResp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(statusResp.Peers) != 2 || statusResp.Peers[0].PeerID != "12D3KooWAlpha" || statusResp.Peers[1].PeerID != "12D3KooWBeta" {
+		t.Fatalf("expected real peer IDs, got %+v", statusResp.Peers)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/oenexa/oenexa/internal/consensus"
 	"github.com/oenexa/oenexa/internal/core"
 	"github.com/oenexa/oenexa/internal/crypto"
 	"github.com/oenexa/oenexa/internal/state"
@@ -205,25 +206,37 @@ func (a *API) getTransactionByHash(req *Request) *Response {
 
 func (a *API) getCirculatingSupply(req *Request) *Response {
 	h := a.engine.Height()
-	supplyNano := core.CirculatingSupply(h)
+	grossNano := core.CirculatingSupply(h)
+	burnedNano := a.cumulativeBurnedFees(h)
+	supplyNano := core.NetCirculatingSupply(h, burnedNano)
 	return okResponse(req.ID, map[string]interface{}{
-		"height":                  h,
-		"circulating_supply_nano": supplyNano,
-		"circulating_supply_onxc": float64(supplyNano) / float64(core.OneONXC),
-		"max_supply_onxc":         float64(core.MaxSupply) / float64(core.OneONXC),
-		"ticker":                  core.Ticker,
-		"coin_name":               core.CoinName,
+		"height":                        h,
+		"gross_circulating_supply_nano": grossNano,
+		"burned_fees_nano":              burnedNano,
+		"circulating_supply_nano":       supplyNano,
+		"circulating_supply_onxc":       float64(supplyNano) / float64(core.OneONXC),
+		"max_supply_onxc":               float64(core.MaxSupply) / float64(core.OneONXC),
+		"ticker":                        core.Ticker,
+		"coin_name":                     core.CoinName,
 	})
 }
 
 func (a *API) getTotalSupply(req *Request) *Response {
 	h := a.engine.Height()
-	circNano := core.CirculatingSupply(h)
-	shieldedNano := a.st.GetShieldedBalance()
+	burnedNano := a.cumulativeBurnedFees(h)
+	netNano := core.NetCirculatingSupply(h, burnedNano)
+	shieldedNano := uint64(0)
+	stateSupply := uint64(0)
+	if a.st != nil {
+		shieldedNano = a.st.GetShieldedBalance()
+		stateSupply = a.st.TotalSupply()
+	}
 	return okResponse(req.ID, map[string]interface{}{
-		"total_supply_nano":    circNano,
-		"total_supply_onxc":    float64(circNano) / float64(core.OneONXC),
+		"total_supply_nano":    netNano,
+		"total_supply_onxc":    float64(netNano) / float64(core.OneONXC),
 		"max_supply_onxc":      float64(core.MaxSupply) / float64(core.OneONXC),
+		"burned_fees_nano":     burnedNano,
+		"state_supply_nano":    stateSupply,
 		"shielded_supply_nano": shieldedNano,
 		"ticker":               core.Ticker,
 		"coin_name":            core.CoinName,
@@ -233,7 +246,8 @@ func (a *API) getTotalSupply(req *Request) *Response {
 func (a *API) getTokenomics(req *Request) *Response {
 	h := a.engine.Height()
 	reward := core.BlockReward(h)
-	circ := core.CirculatingSupply(h)
+	burnedNano := a.cumulativeBurnedFees(h)
+	circ := core.NetCirculatingSupply(h, burnedNano)
 	countdown := core.HalvingCountdown(h)
 	era := uint64(0)
 	if h > 0 {
@@ -270,7 +284,7 @@ func (a *API) getStakingInfo(req *Request) *Response {
 		"estimated_apy_at_67pct":  core.StakingYieldEstimate(h, 0.67),
 		"estimated_apy_at_80pct":  core.StakingYieldEstimate(h, 0.80),
 		"active_validators":       validators,
-		"unbonding_period_blocks": 43200, // ~24h at 2s/block
+		"unbonding_period_blocks": consensus.DefaultUnbondingDelayBlocks,
 	})
 }
 

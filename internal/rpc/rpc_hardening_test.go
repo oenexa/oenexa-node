@@ -168,3 +168,75 @@ func TestRPC_QuantumTelemetryAccurate(t *testing.T) {
 		t.Fatalf("quantum_security_level must truthfully report ML-DSA-65 Category 3, got %q", level)
 	}
 }
+
+func TestRPC_ChainInfoHeightZeroAndStakingAndBurnedSupply(t *testing.T) {
+	w, _ := crypto.NewWallet()
+	val := &consensus.Validator{Address: w.Address, PublicKey: w.PublicKey, VotingPower: 1}
+	vs, _ := consensus.NewValidatorSet([]*consensus.Validator{val})
+	stEmpty := state.NewStateDB()
+	poolEmpty := mempool.New(10)
+	engineEmpty := consensus.NewEngine(w.Address, w.PublicKey, w.PrivateKey, vs, stEmpty, poolEmpty, nil, nil, nil)
+	apiEmpty := rpc.NewAPI(engineEmpty, stEmpty, poolEmpty, nil, nil, "1.0.0")
+	srvEmpty := rpc.NewServer("127.0.0.1:0", apiEmpty, 5*time.Second, 5*time.Second)
+	tsEmpty := httptest.NewServer(srvEmpty)
+	t.Cleanup(tsEmpty.Close)
+
+	info0 := rpcCall(t, tsEmpty, "onxc_chainInfo", nil)
+	if info0["ticker"] != core.Ticker {
+		t.Fatalf("expected ticker %s with nil genesis, got %v", core.Ticker, info0["ticker"])
+	}
+
+	// Verify staking unbonding matches consensus and burned fees reduce circulating supply.
+	recipient, _ := crypto.NewWallet()
+	st := state.NewStateDB()
+	st.SetAccount(w.Address, &state.Account{Balance: 100 * core.OneONXC})
+	pool := mempool.New(100)
+	tx := &core.Transaction{
+		Version:   1,
+		ChainID:   core.ChainID,
+		Type:      core.TxTransfer,
+		Nonce:     0,
+		From:      w.Address,
+		To:        recipient.Address,
+		Amount:    core.OneONXC,
+		GasLimit:  core.GasTransfer,
+		GasPrice:  core.InitialBaseFee + 5,
+		Timestamp: time.Now().UnixNano(),
+		PublicKey: w.PublicKey,
+	}
+	_ = tx.Sign(w.PrivateKey)
+	_ = pool.Add(tx)
+
+	genesis := core.DefaultGenesisConfig([][crypto.AddressSize]byte{w.Address}).Build()
+	engine := consensus.NewEngine(w.Address, w.PublicKey, w.PrivateKey, vs, st, pool, genesis, nil, nil)
+	blk1, snap1, err := engine.BuildBlock(1)
+	if err != nil {
+		t.Fatalf("BuildBlock: %v", err)
+	}
+	if err := engine.Commit(blk1, snap1); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if blk1.Header.BurnedFees == 0 {
+		t.Fatalf("expected non-zero burned fees in committed block")
+	}
+
+	api := rpc.NewAPI(engine, st, pool, nil, nil, "1.0.0")
+	srv := rpc.NewServer("127.0.0.1:0", api, 5*time.Second, 5*time.Second)
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	staking := rpcCall(t, ts, "onxc_getStakingInfo", nil)
+	if staking["unbonding_period_blocks"] != float64(consensus.DefaultUnbondingDelayBlocks) {
+		t.Fatalf("expected unbonding_period_blocks=%d, got %v", consensus.DefaultUnbondingDelayBlocks, staking["unbonding_period_blocks"])
+	}
+
+	circ := rpcCall(t, ts, "onxc_getCirculatingSupply", nil)
+	gross := core.CirculatingSupply(engine.Height())
+	wantNet := core.NetCirculatingSupply(engine.Height(), blk1.Header.BurnedFees)
+	if circ["burned_fees_nano"] != float64(blk1.Header.BurnedFees) {
+		t.Fatalf("expected burned_fees_nano=%d, got %v", blk1.Header.BurnedFees, circ["burned_fees_nano"])
+	}
+	if circ["gross_circulating_supply_nano"] != float64(gross) || circ["circulating_supply_nano"] != float64(wantNet) {
+		t.Fatalf("supply mismatch: gross=%v net=%v wantNet=%d", circ["gross_circulating_supply_nano"], circ["circulating_supply_nano"], wantNet)
+	}
+}

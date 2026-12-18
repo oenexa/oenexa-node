@@ -57,7 +57,11 @@ func (h *Handler) handleNetworkStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var peerList []*Peer
-	if h.peersFn != nil {
+	if h.peerIDsFn != nil {
+		for _, id := range h.peerIDsFn() {
+			peerList = append(peerList, &Peer{PeerID: id})
+		}
+	} else if h.peersFn != nil {
 		pCount := h.peersFn()
 		for i := 0; i < pCount; i++ {
 			peerList = append(peerList, &Peer{PeerID: fmt.Sprintf("peer-%d", i+1)})

@@ -2,6 +2,7 @@ package mpt
 
 import (
 	"errors"
+	"strings"
 	"sync"
 
 	"github.com/oenexa/oenexa/internal/crypto"
@@ -38,6 +39,30 @@ func (m *mapBackend) Get(key []byte) ([]byte, error) {
 }
 
 func (m *mapBackend) NewBatch() Batch { return &mapBatch{b: m} }
+
+// IterPrefix calls fn for every entry whose key starts with prefix.
+func (m *mapBackend) IterPrefix(prefix []byte, fn func(key, val []byte) error) error {
+	p := string(prefix)
+	type kv struct{ k, v []byte }
+	m.mu.RLock()
+	items := make([]kv, 0, len(m.data))
+	for k, v := range m.data {
+		if !strings.HasPrefix(k, p) {
+			continue
+		}
+		kk := []byte(k)
+		vv := make([]byte, len(v))
+		copy(vv, v)
+		items = append(items, kv{kk, vv})
+	}
+	m.mu.RUnlock()
+	for _, it := range items {
+		if err := fn(it.k, it.v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // mapBatch accumulates writes and applies them to the mapBackend on Write().
 type mapBatch struct {

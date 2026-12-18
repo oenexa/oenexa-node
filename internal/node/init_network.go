@@ -288,6 +288,9 @@ func (n *Node) initRPC(chainID uint64) {
 		peersFn = n.p2pNode.PeerCount
 	}
 	api := rpc.NewAPI(n.engine, n.st, n.pool, n.execVM, peersFn, upgrade.Current().String())
+	if n.p2pNode != nil {
+		api.SetPeerIDsFn(n.p2pNode.PeerIDs)
+	}
 	api.SetChainID(chainID)
 	api.SetBlockStore(n.blockStore)
 	if n.delegationMgr != nil {

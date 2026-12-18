@@ -5,30 +5,52 @@ import (
 	"github.com/oenexa/oenexa/internal/mpt"
 )
 
-// TotalTransparentSupply sums balances across all dirty accounts.
-//
-// NOTE: This only covers accounts currently in the dirty buffer. In production
-// a full supply calculation would require iterating the committed trie.
-// For the current prototype this is sufficient for block-level accounting.
+type prefixScanner interface {
+	IterPrefix(prefix []byte, fn func(key, val []byte) error) error
+}
+
+// TotalTransparentSupply sums balances across all dirty and persisted accounts
+// in the state backend (with dirty entries shadowing persisted records).
 func (s *DB) TotalTransparentSupply() uint64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.totalTransparentSupplyLocked()
+}
+
+func (s *DB) totalTransparentSupplyLocked() uint64 {
 	var total uint64
-	for _, a := range s.dirty {
+	seen := make(map[[crypto.AddressSize]byte]struct{}, len(s.dirty))
+	for addr, a := range s.dirty {
+		seen[addr] = struct{}{}
 		total += a.Balance
+	}
+	if s.trie == nil {
+		return total
+	}
+	if scanner, ok := s.trie.BackendRef().(prefixScanner); ok {
+		keyPrefix := []byte("a:")
+		_ = scanner.IterPrefix(keyPrefix, func(key, val []byte) error {
+			if len(key) != len(keyPrefix)+crypto.AddressSize {
+				return nil
+			}
+			var addr [crypto.AddressSize]byte
+			copy(addr[:], key[len(keyPrefix):])
+			if _, exists := seen[addr]; exists {
+				return nil
+			}
+			acc := DeserializeAccount(val)
+			total += acc.Balance
+			return nil
+		})
 	}
 	return total
 }
 
-// TotalSupply returns transparent + shielded supply (dirty accounts only).
+// TotalSupply returns transparent + shielded supply across dirty and persisted state.
 func (s *DB) TotalSupply() uint64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var total uint64
-	for _, a := range s.dirty {
-		total += a.Balance
-	}
-	return total + s.shieldedPool
+	return s.totalTransparentSupplyLocked() + s.shieldedPool
 }
 
 // Snapshot returns a lightweight copy of the current state for rollback.

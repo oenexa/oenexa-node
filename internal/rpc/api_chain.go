@@ -18,10 +18,12 @@ func (a *API) chainInfo(req *Request) *Response {
 	tipHash := ""
 	baseFee := core.InitialBaseFee
 	gasLimit := core.BlockGasLimit
-	if blk := a.engine.BlockByHeight(height - 1); blk != nil {
-		tipHash = crypto.ToHex(blk.Hash)
-		baseFee = blk.Header.BaseFee
-		gasLimit = blk.Header.GasLimit
+	if height > 0 {
+		if blk := a.engine.BlockByHeight(height - 1); blk != nil {
+			tipHash = crypto.ToHex(blk.Hash)
+			baseFee = blk.Header.BaseFee
+			gasLimit = blk.Header.GasLimit
+		}
 	}
 	validators := a.engine.ValidatorCount()
 	if validators == 0 {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -322,6 +323,20 @@ func (n *Node) PeerCount() int {
 		return 0
 	}
 	return len(n.host.Network().Peers())
+}
+
+// PeerIDs returns the sorted peer ID strings of connected libp2p peers.
+func (n *Node) PeerIDs() []string {
+	if n == nil || n.host == nil {
+		return nil
+	}
+	peers := n.host.Network().Peers()
+	ids := make([]string, 0, len(peers))
+	for _, p := range peers {
+		ids = append(ids, p.String())
+	}
+	sort.Strings(ids)
+	return ids
 }
 
 // ListenAddrs returns the node's listening multiaddresses, prioritizing loopback.

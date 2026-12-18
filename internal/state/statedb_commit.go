@@ -2,6 +2,7 @@ package state
 
 import (
 	"encoding/binary"
+	"strings"
 	"sync"
 
 	"github.com/oenexa/oenexa/internal/crypto"
@@ -165,6 +166,39 @@ func (o *readOnlyOverlayBackend) Get(key []byte) ([]byte, error) {
 		return base.Get(key)
 	}
 	return nil, nil
+}
+
+func (o *readOnlyOverlayBackend) IterPrefix(prefix []byte, fn func(key, val []byte) error) error {
+	p := string(prefix)
+	type kv struct{ k, v []byte }
+	o.mu.RLock()
+	items := make([]kv, 0, len(o.mem))
+	seen := make(map[string]struct{}, len(o.mem))
+	for k, v := range o.mem {
+		if !strings.HasPrefix(k, p) {
+			continue
+		}
+		seen[k] = struct{}{}
+		vv := make([]byte, len(v))
+		copy(vv, v)
+		items = append(items, kv{[]byte(k), vv})
+	}
+	base := o.base
+	o.mu.RUnlock()
+	for _, it := range items {
+		if err := fn(it.k, it.v); err != nil {
+			return err
+		}
+	}
+	if scanner, ok := base.(prefixScanner); ok {
+		return scanner.IterPrefix(prefix, func(key, val []byte) error {
+			if _, exists := seen[string(key)]; exists {
+				return nil
+			}
+			return fn(key, val)
+		})
+	}
+	return nil
 }
 
 func (o *readOnlyOverlayBackend) NewBatch() mpt.Batch {
