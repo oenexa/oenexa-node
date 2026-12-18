@@ -37,7 +37,7 @@ Implemented in `internal/rpc/api.go` and `internal/rpc/quantum_telemetry.go`. Bo
 
 ### Chain & Telemetry
 
-- **`onxc_chainInfo`**: Returns `chain_id`, `chainId`, `network_id`, `height`, `tip_hash`, `tipHash`, `peer_count`, `mempool_len`, `validators`, `validator_addr`, `round`, `base_fee`, `gas_limit`, `circulating_supply`, `burned_supply`, `version`.
+- **`onxc_chainInfo`**: Returns `chain_id`, `chainId`, `network_id`, `height`, `tip_hash`, `tipHash`, `peer_count`, `mempool_len`, `mempool_size`, `validators`, `validator_addr`, `round`, `base_fee`, `baseFee`, `gas_limit`, `gasLimit`, `gas_target_ratio`, `gasTargetRatio`, `version`, `ticker`. (Use `onxc_getCirculatingSupply`, `onxc_getTotalSupply`, or `onxc_getTokenomics` for supply and burned-fee metrics.)
 - **`onxc_blockHeight` / `eth_blockNumber`**: Returns next chain height (`uint64`).
 - **`eth_chainId`**: Returns hex chain ID (`"0x1"` on mainnet, matching `chain.network_id`).
 - **`net_version`**: Returns decimal chain ID string (`"1"` on mainnet).
@@ -60,11 +60,11 @@ Implemented in `internal/rpc/api.go` and `internal/rpc/quantum_telemetry.go`. Bo
 - **`onxc_call` / `eth_call`**: `[{ "to": "<contractHex>", "data": "<hex>", "from": "<callerHex>", "gasLimit": 500000 }]` -> read-only WASM VM execution on state snapshot (no persistent mutation).
 - **`onxc_feeEstimate`**: Returns `low`, `standard`, and `fast` fee suggestions derived from current tip `base_fee`.
 - **`onxc_gasPrice` / `eth_gasPrice`**: Returns current `base_fee` and suggested tip.
-- **`onxc_getCirculatingSupply` / `eth_circulatingSupply`**, **`onxc_getTotalSupply` / `eth_totalSupply`**, **`onxc_getTokenomics`**: Real-time minted, burned, net circulating, and max supply figures.
+- **`onxc_getCirculatingSupply` / `eth_circulatingSupply`**, **`onxc_getTotalSupply` / `eth_totalSupply`**, **`onxc_getTokenomics`**: Real-time gross minted (`gross_circulating_supply_nano`), cumulative EIP-1559 burned fees (`burned_fees_nano`), net circulating supply (`circulating_supply_nano` / `circulating_supply_onxc`), live committed+dirty state supply (`state_supply_nano`), and hard supply cap (`max_supply_onxc`) figures.
 - **`onxc_getShieldedBalance`**: Returns total shielded pool reserve (`shielded_balance_nano_onxc`), `tree_leaf_count`, and `tree_root`.
 - **`onxc_getShieldedWitness`**: `[leafIndexOrCommitmentHex]` -> returns `{ "leaf_index", "commitment", "tree_root", "tree_leaf_count", "merkle_path", "verified" }` (`32`-element SHA-3-256 Merkle inclusion proof for building `TxUnshield` / `TxShieldedTransfer` payloads).
 - **`onxc_getTurnstileStatus`**: Reports transparent sum, shielded pool, burned fees, and Turnstile conservation invariant status.
-- **`onxc_getStakingInfo`**, **`onxc_getDelegations`**, **`onxc_getTotalDelegated`**: Query validator delegation registry when attached.
+- **`onxc_getStakingInfo`**, **`onxc_getDelegations`**, **`onxc_getTotalDelegated`**: Query validator delegation registry (`unbonding_period_blocks` = `100` blocks per `consensus.DefaultUnbondingDelayBlocks`, estimated APY curves, active validators, and account/total delegated amounts).
 
 ### Example Requests
 

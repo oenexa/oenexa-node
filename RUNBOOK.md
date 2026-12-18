@@ -5,9 +5,9 @@
 - **Service Name:** `oenexa-node`
 - **Role:** Layer-1 Post-Quantum Sovereign Blockchain Node (ONXC)
 - **Cryptography:** `ML-DSA-65` (FIPS 204), `ML-KEM-768` (FIPS 203), `SHA-3-256` (FIPS 202)
-- **JSON-RPC / Rosetta Port:** `8545` (default bind `127.0.0.1:8545`)
+- **JSON-RPC / Rosetta Port:** `8545` (default bind `127.0.0.1:8545` in [`configs/mainnet.toml`](configs/mainnet.toml); configure explicit TLS proxy & `cors_origins` allowlist before public exposure)
 - **P2P Port:** `8765` (TCP libp2p GossipSub & direct sync streams)
-- **Prometheus Metrics Port:** `9090` (`GET /metrics`, `/healthz`, `/livez`)
+- **Prometheus Metrics Port:** `9090` (`GET /metrics`, `/healthz`, `/livez`; default loopback bind `127.0.0.1:9090`)
 
 ## Quick Diagnostic Commands
 

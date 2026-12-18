@@ -31,6 +31,12 @@ To enforce a strict fail-closed posture:
 
 * Minimum shared Phase 1 FFT domain `N` covering shielded-only circuits: `8192`.
 * Minimum shared Phase 1 FFT domain `N` covering all four circuits (including L2 validity rollup): `131072`.
+* Canonical verified dossier digest (`oenexa-node zk audit`, report SHA-3-256 `3904bc10168b2562f66ba297eda9eb36b13cca64cb758b1297a8a3f9a4961917`):
+  - `shield` R1CS prefix: `eb55f0fe848bef2f` (`3` probes passed)
+  - `unshield` R1CS prefix: `87206ddcf4620834` (`3` probes passed)
+  - `transfer` R1CS prefix: `e9a875db1171c266` (`3` probes passed)
+  - `rollup_tx` R1CS prefix: `90aa13712fe59038` (`3` probes passed)
+  - Status: `INTERNAL_R1CS_VERIFIED_PENDING_EXTERNAL_AUDIT` (`[zk] enabled = false` remains fail-closed in production).
 
 Run the reproducible local R1CS dossier and automated adversarial witness probes:
 ```bash

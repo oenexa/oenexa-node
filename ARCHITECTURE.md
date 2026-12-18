@@ -24,4 +24,6 @@ flowchart TB
     MPT --> Storage
 ```
 
-For full wire specifications and cryptographic invariants, see [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
+For full wire specifications and cryptographic invariants, see [`docs/PROTOCOL.md`](docs/PROTOCOL.md) and [`docs/adr/`](docs/adr/).
+
+> Note: [`cmd/onx-wallet-wasm`](cmd/onx-wallet-wasm/) includes a non-WASM stub entrypoint (`main_stub.go`) so cross-platform `go build ./...` succeeds cleanly alongside `GOOS=js GOARCH=wasm` client wallet builds.

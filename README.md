@@ -5,6 +5,7 @@
 ## Documentation Index
 
 - [Protocol Specification](docs/PROTOCOL.md) — coin parameters, binary formats, EIP-1559 fees, BFT consensus, WASM metering, shielded Turnstile, P2P & sync
+- [Architecture Decision Records](docs/adr/) — post-quantum BFT consensus, persistent supply accounting, and fail-closed ZK policy
 - [Operator Guide](docs/OPERATOR_GUIDE.md) — build, TOML config, systemd/Docker/K8s packaging, keystores, backups/restore, upgrades & rollback
 - [API Reference](docs/API.md) & [`api/v1/openapi.json`](api/v1/openapi.json) — JSON-RPC 2.0, Rosetta v1.4.14, health/readiness probes, Bearer auth
 - [Security Policy](SECURITY.md) & [Threat Model](security/threat-model.md) — cryptographic model, defenses, disclosure, pre-mainnet audit scope

@@ -89,7 +89,8 @@ func (r *OracleReport) Verify(pubKey []byte) error {
 }
 
 // OracleNode represents an off-chain oracle client that fetches sovereign valuation
-// data and submits cryptographically attested reports to the OENEXA Layer-1 blockchain.
+// data from live HTTPS feeds and submits ML-DSA-65 attested reports to ONX Chain.
+// Requires live market listing/feed connectivity; no synthetic prices are emitted.
 type OracleNode struct {
 	NodeID      string
 	StakeAmount uint64
@@ -119,7 +120,8 @@ func NewSignedNode(id string, stake uint64, rpc string, w *crypto.Wallet) *Oracl
 
 type coinGeckoSimplePrice map[string]map[string]float64
 
-// FetchSovereignPrice fetches live valuation data for sovereign ONXC pairs.
+// FetchSovereignPrice fetches live valuation data for supported ONXC pairs via CoinGecko
+// (`ids=oenexa`) and fails closed when the feed is unreachable or the pair is unlisted.
 func (n *OracleNode) FetchSovereignPrice(pair string) (uint64, error) {
 	upper := strings.ToUpper(strings.TrimSpace(pair))
 	curr, ok := SovereignValuationPairs[upper]

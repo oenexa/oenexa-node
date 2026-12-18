@@ -65,7 +65,7 @@ Key sections (`internal/config/config.go`):
   - `auth_token`: optional Bearer token (`Authorization: Bearer <token>`). Health endpoints `/healthz`, `/livez`, `/readyz` stay unauthenticated for probes.
   - `admin_token` / `admin_methods`: optional separate Bearer token protecting administrative diagnostics (`onxc_getQuantumSecurityReport`, `onxc_getConsensusStatus`, or custom allowlists).
   - `tls_cert_file` / `tls_key_file`: optional PEM certificate and key paths for native TLS 1.3 serving.
-  - `cors_origins`: strict origin allowlist; empty defaults to local origins (`http://localhost:3000`, `http://127.0.0.1:3000`) when unauthenticated or denies cross-origin requests when `auth_token` is enabled.
+  - `cors_origins`: strict origin allowlist; empty defaults to local origins (`http://localhost:3000`, `http://127.0.0.1:3000`, `http://localhost:5173`, `http://127.0.0.1:5173`) when unauthenticated or denies cross-origin requests when `auth_token` is enabled.
 - `[kms]`:
   - `enabled`, `endpoint`, `key_uri`, `auth_token`, `tls_ca_cert`, `tls_cert`, `tls_key`, `timeout`: optional HTTPS/mTLS Cloud KMS / HSM validator signing (`OpenPersistentKMSSigner` with disk-persisted `validator_hwm.json` guard).
 - `[zk]`:

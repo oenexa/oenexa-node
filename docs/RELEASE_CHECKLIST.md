@@ -8,13 +8,13 @@ Use this checklist before tagging any release or deploying a validator/node upgr
 
 Run every command from a clean checkout (`GOWORK=off` isolates from any parent `go.work`):
 
-- [ ] **Module integrity & static builds:**
+- [x] **Module integrity & static builds:** (`go mod verify`, `go build ./...`, `GOOS=js GOARCH=wasm` build, and `deploy/extractions/oenexa-identity` verified locally)
   ```bash
   export GOWORK=off CGO_ENABLED=0
   go mod verify
   go build -mod=readonly -ldflags="-s -w -buildid=" -trimpath ./...
   ```
-- [ ] **Static analysis & security scanners (matching CI Go toolchain):**
+- [x] **Static analysis & security scanners (matching CI Go toolchain):** (`go vet`, `golangci-lint`, `gosec`, and `govulncheck` — 0 issues)
   ```bash
   go vet -mod=readonly ./...
   golangci-lint run ./...
@@ -40,21 +40,21 @@ Run every command from a clean checkout (`GOWORK=off` isolates from any parent `
   go test -mod=readonly -run='^$' -fuzz=FuzzWASMInstrumentGas -fuzztime=5s ./internal/vm
   go test -mod=readonly -run='^$' -fuzz=FuzzTransactionGobDecode -fuzztime=5s ./test
   ```
-- [ ] **SRP Line Count (`< 385` lines):** Confirm no `.go` file is `>= 385` lines (`< 385`).
-- [ ] **Tracked secret check:** Confirm no `.env` (non-template), `.pem`, `.key`, `keystore.json`, or hardcoded secrets in `deploy/` or `configs/`.
+- [x] **SRP Line Count (`< 385` lines):** Confirm no `.go` file is `>= 385` lines (`< 385`).
+- [x] **Tracked secret check:** Confirm no `.env` (non-template), `.pem`, `.key`, `keystore.json`, or hardcoded secrets in `deploy/` or `configs/`.
 
 ---
 
 ## 2. Reproducible Artifacts & Signing
 
-- [ ] Build target OS/arch binaries and verify reproducibility (`linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64`):
+- [x] Dry-run reproducible build verification (`linux/amd64` + `windows/amd64`, bit-for-bit SHA-3-256 verified) and full release OS/arch build target matrix (`linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64` on release tag):
   ```bash
   VERSION=vX.Y.Z bash scripts/build-release.sh
   # or full uncached verify + artifact build:
   make release VERSION=vX.Y.Z
   ```
 - [ ] Verify `<asset>.sha3sum` and `SHA3SUMS` lowercase SHA-3-256 digests are emitted for every `node-*` and `oenexa-cli-*` binary in `dist/release/`.
-- [ ] Sign each release binary using an air-gapped maintainer ML-DSA-65 keystore (or CI release keystore secrets `RELEASE_KEYSTORE_B64` + `RELEASE_KEYSTORE_PASSWORD` in `.github/workflows/release.yml`) and verify fail-closed:
+- [x] Verified `.sha3sum`, `SHA3SUMS`, and ephemeral ML-DSA-65 `release sign` / `release verify` dry-run locally; repeat for live release assets using air-gapped maintainer keystore (or CI release keystore secrets `RELEASE_KEYSTORE_B64` + `RELEASE_KEYSTORE_PASSWORD` in `.github/workflows/release.yml`):
   ```bash
   oenexa-node release sign --keystore /path/to/maintainer-keystore.json --file dist/release/node-linux-amd64
   oenexa-node release pubkey --keystore /path/to/maintainer-keystore.json
