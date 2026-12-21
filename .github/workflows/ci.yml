@@ -147,7 +147,7 @@ jobs:
             echo "ERROR: secret or key file tracked in repository"
             exit 1
           fi
-          if git grep -n -E 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|ONXC_PASSWORD:[[:space:]]*"[^$]|ONXC_PASSWORD=dev' -- ':!AUDIT.md' ':!.github/workflows/ci.yml'; then
+          if git grep -n -E 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|ONXC_PASSWORD:[[:space:]]*"[^$]|ONXC_PASSWORD=dev' -- ':!docs/audit/PHASE1_READINESS_AUDIT.md' ':!.github/workflows/ci.yml'; then
             echo "ERROR: hardcoded credential or private key detected"
             exit 1
           fi

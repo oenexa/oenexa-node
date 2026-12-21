@@ -10,6 +10,7 @@
 - [API Reference](docs/API.md) & [`api/v1/openapi.json`](api/v1/openapi.json) — JSON-RPC 2.0, Rosetta v1.4.14, health/readiness probes, Bearer auth
 - [Security Policy](SECURITY.md) & [Threat Model](security/threat-model.md) — cryptographic model, defenses, disclosure, pre-mainnet audit scope
 - [Release Checklist](docs/RELEASE_CHECKLIST.md) — reproducible build verification, signing, rollout/rollback, and external sign-off gates
+- [Audit, Remediation & Full Index](docs/README.md) — [`docs/audit/`](docs/audit/README.md), [`docs/remediation/`](docs/REMEDIATION_PLAN_AND_NOTES.md), benchmarks & operations manuals
 - [Changelog](CHANGELOG.md) — unreleased and versioned release history
 
 ---

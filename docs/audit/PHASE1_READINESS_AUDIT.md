@@ -6,6 +6,8 @@
 **Audit Date:** 2026-11-30  
 
 > **Audit Scope & Method:** Every tracked non-test source file, configuration, deployment manifest, script, and document in the repository was read in full. Binaries were built and the test/lint suite was executed directly (`GOWORK=off`). Zero source code changes were made.
+>
+> **Historical Baseline Note:** This Nov 30, 2026 baseline snapshot documents pre-remediation Phase 1 defects that were subsequently addressed across Phases 1–7.10. See [Engineering Remediation Plan & Notes](../REMEDIATION_PLAN_AND_NOTES.md) and [Upgrade Status](./UPGRADE_STATUS.md) for current verification state.
 
 ---
 
