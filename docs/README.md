@@ -20,3 +20,12 @@ Engineering, protocol, operator, security, and audit documentation for **ONX Cha
 ## Audit & Remediation History
 - [`audit/README.md`](./audit/README.md) — Phase 1 readiness baseline & upgrade verification status
 - [`REMEDIATION_PLAN_AND_NOTES.md`](./REMEDIATION_PLAN_AND_NOTES.md) — Phases 1–7.10 implementation index & feature notes
+
+## Repository Documents
+- [`ARCHITECTURE.md`](ARCHITECTURE.md)
+- [`CHANGELOG.md`](CHANGELOG.md)
+- [`CONTRIBUTING.md`](CONTRIBUTING.md)
+- [`DEPLOYMENT.md`](DEPLOYMENT.md)
+- [`ROADMAP.md`](ROADMAP.md)
+- [`RUNBOOK.md`](RUNBOOK.md)
+- [`SECURITY.md`](SECURITY.md)

@@ -22,7 +22,7 @@
   - WASM contract execution uses deterministic bytecode fuel instrumentation (`InstrumentGas`).
   - Shielded pool execution (`TxShield`, `TxUnshield`, `TxShieldedTransfer`) fails closed unless an explicit audited verifier is registered via `StateDB.SetShieldedVerifier`.
   - Release upgrades require SHA-3-256 verification and support detached ML-DSA-65 release signatures (`trusted_release_pubkeys`) with governance timelock (`MinActivationDelay`).
-  - Edge/RPC hardening: [`configs/mainnet.toml`](configs/mainnet.toml) defaults RPC & metrics listeners to `127.0.0.1` and empty `cors_origins = []`; [`Caddyfile`](Caddyfile) enforces HSTS, `X-Frame-Options`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, and `X-Permitted-Cross-Domain-Policies`.
+  - Edge/RPC hardening: [`configs/mainnet.toml`](../configs/mainnet.toml) defaults RPC & metrics listeners to `127.0.0.1` and empty `cors_origins = []`; [`Caddyfile`](../Caddyfile) enforces HSTS, `X-Frame-Options`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, and `X-Permitted-Cross-Domain-Policies`.
 
 ---
 

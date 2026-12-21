@@ -1,11 +1,11 @@
-﻿# Operations Runbook: oenexa-node
+# Operations Runbook: oenexa-node
 
 ## Service Overview
 
 - **Service Name:** `oenexa-node`
 - **Role:** Layer-1 Post-Quantum Sovereign Blockchain Node (ONXC)
 - **Cryptography:** `ML-DSA-65` (FIPS 204), `ML-KEM-768` (FIPS 203), `SHA-3-256` (FIPS 202)
-- **JSON-RPC / Rosetta Port:** `8545` (default bind `127.0.0.1:8545` in [`configs/mainnet.toml`](configs/mainnet.toml); configure explicit TLS proxy & `cors_origins` allowlist before public exposure)
+- **JSON-RPC / Rosetta Port:** `8545` (default bind `127.0.0.1:8545` in [`configs/mainnet.toml`](../configs/mainnet.toml); configure explicit TLS proxy & `cors_origins` allowlist before public exposure)
 - **P2P Port:** `8765` (TCP libp2p GossipSub & direct sync streams)
 - **Prometheus Metrics Port:** `9090` (`GET /metrics`, `/healthz`, `/livez`; default loopback bind `127.0.0.1:9090`)
 
@@ -57,7 +57,7 @@ curl -s -X POST http://127.0.0.1:8545 \
    ```
 4. Start the node and confirm `GET /readyz` returns HTTP `200`.
 
-For full procedures, see [`docs/OPERATOR_GUIDE.md`](docs/OPERATOR_GUIDE.md) and [`docs/TROUBLESHOOTING_AND_OPERATIONS_MANUAL.md`](docs/TROUBLESHOOTING_AND_OPERATIONS_MANUAL.md).
+For full procedures, see [`docs/OPERATOR_GUIDE.md`](OPERATOR_GUIDE.md) and [`docs/TROUBLESHOOTING_AND_OPERATIONS_MANUAL.md`](TROUBLESHOOTING_AND_OPERATIONS_MANUAL.md).
 
 
 ## Service Degradation Triage (`RB-001`)
@@ -77,4 +77,4 @@ For full procedures, see [`docs/OPERATOR_GUIDE.md`](docs/OPERATOR_GUIDE.md) and 
    ```
 3. **Restart or Roll Back Safely:**
    - Kubernetes: `kubectl rollout restart deployment/oenexa-node -n oenexa-network`
-   - Bare-metal / DB restore: `oenexa-node db restore --datadir <dir> --from <backup>` (see [`docs/OPERATOR_GUIDE.md`](docs/OPERATOR_GUIDE.md)).
+   - Bare-metal / DB restore: `oenexa-node db restore --datadir <dir> --from <backup>` (see [`docs/OPERATOR_GUIDE.md`](OPERATOR_GUIDE.md)).
