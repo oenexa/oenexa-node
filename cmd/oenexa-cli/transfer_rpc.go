@@ -91,6 +91,7 @@ func runTransferCLI(args []string) error {
 	rpcURL := fs.String("rpc", defaultRPCURL, "JSON-RPC endpoint")
 	tok := fs.String("rpc-token", "", "Bearer auth token (or ONXC_RPC_TOKEN env)")
 	chainID := fs.Uint64("chain-id", 0, "override target Chain ID (auto-detected from RPC if 0)")
+	memo := fs.String("memo", "", "optional UTF-8 payment reference memo (max 256 bytes)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -109,7 +110,7 @@ func runTransferCLI(args []string) error {
 			return err
 		}
 		defer wallet.Zeroize()
-		return transferWithWalletAndChainID(wallet, *to, *amt, *rpcURL, token, *chainID)
+		return transferWithWalletAndMemo(wallet, *to, *amt, *rpcURL, token, *chainID, *memo)
 	}
 
 	if len(args) < 3 {
@@ -194,6 +195,13 @@ func transferWithWallet(wallet *crypto.Wallet, toAddrHex, amountStr, rpcURL, rpc
 }
 
 func transferWithWalletAndChainID(wallet *crypto.Wallet, toAddrHex, amountStr, rpcURL, rpcToken string, chainIDOverride uint64) error {
+	return transferWithWalletAndMemo(wallet, toAddrHex, amountStr, rpcURL, rpcToken, chainIDOverride, "")
+}
+
+func transferWithWalletAndMemo(wallet *crypto.Wallet, toAddrHex, amountStr, rpcURL, rpcToken string, chainIDOverride uint64, memo string) error {
+	if len(memo) > 256 {
+		return errors.New("transfer memo exceeds 256 bytes")
+	}
 	toAddr, err := crypto.HexToAddress(toAddrHex)
 	if err != nil {
 		return fmt.Errorf("invalid recipient address: %w", err)
@@ -242,6 +250,9 @@ func transferWithWalletAndChainID(wallet *crypto.Wallet, toAddrHex, amountStr, r
 
 	tx := core.NewTransfer(wallet.Address, toAddr, wallet.PublicKey, nonce, amountNano, gasPrice)
 	tx.ChainID = chainID
+	if memo != "" {
+		tx.Data = []byte(memo)
+	}
 	if err := tx.Sign(wallet.PrivateKey); err != nil {
 		return fmt.Errorf("sign transaction with ML-DSA-65: %w", err)
 	}

@@ -90,6 +90,23 @@ func (d *DB) IterPrefix(prefix []byte, fn func(key, val []byte) error) error {
 	return iter.Error()
 }
 
+// IterPrefixReverse calls fn for every key-value pair whose key starts with prefix
+// in reverse lexicographical order. Iteration stops early if fn returns a non-nil error.
+func (d *DB) IterPrefixReverse(prefix []byte, fn func(key, val []byte) error) error {
+	iter := d.db.NewIterator(util.BytesPrefix(prefix), nil)
+	defer iter.Release()
+	for ok := iter.Last(); ok; ok = iter.Prev() {
+		k := make([]byte, len(iter.Key()))
+		v := make([]byte, len(iter.Value()))
+		copy(k, iter.Key())
+		copy(v, iter.Value())
+		if err := fn(k, v); err != nil {
+			return err
+		}
+	}
+	return iter.Error()
+}
+
 // Backup writes a consistent point-in-time snapshot of all keys and values to dstPath
 // with a trailing SHA-3-256 integrity checksum, fsynced and atomically renamed.
 func (d *DB) Backup(dstPath string) error {

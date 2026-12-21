@@ -16,7 +16,10 @@ import (
 	"github.com/oenexa/oenexa/internal/keystore"
 )
 
-const minKeystorePasswordLen = 8
+const (
+	minKeystorePasswordLen = 8
+	maxTransferMemoBytes   = 256
+)
 
 // CreateWalletOutput represents a newly generated encrypted ONXC keystore bundle.
 type CreateWalletOutput struct {
@@ -49,6 +52,8 @@ type SignTxRequest struct {
 	Nonce        uint64 `json:"nonce"`
 	GasPrice     uint64 `json:"gasPrice"`
 	ChainID      uint64 `json:"chainId"`
+	Memo         string `json:"memo,omitempty"`
+	DataHex      string `json:"dataHex,omitempty"`
 }
 
 // SignTxOutput contains the signed gob-encoded payload ready for onxc_sendRawTransaction.
@@ -197,6 +202,27 @@ func SignTransactionFromKeystore(reqJSON string) (*SignTxOutput, error) {
 		return nil, errors.New("amountNano must be a positive unsigned 64-bit integer string")
 	}
 
+	var txData []byte
+	if req.Memo != "" && strings.TrimSpace(req.DataHex) != "" {
+		return nil, errors.New("specify either memo or dataHex, not both")
+	}
+	if req.Memo != "" {
+		if len(req.Memo) > maxTransferMemoBytes {
+			return nil, fmt.Errorf("memo exceeds maximum length of %d bytes", maxTransferMemoBytes)
+		}
+		txData = []byte(req.Memo)
+	} else if strings.TrimSpace(req.DataHex) != "" {
+		clean := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(req.DataHex), "0x"), "0X")
+		decoded, decErr := hex.DecodeString(clean)
+		if decErr != nil {
+			return nil, fmt.Errorf("invalid dataHex: %w", decErr)
+		}
+		if len(decoded) > maxTransferMemoBytes {
+			return nil, fmt.Errorf("dataHex exceeds maximum length of %d bytes", maxTransferMemoBytes)
+		}
+		txData = decoded
+	}
+
 	w, err := keystore.DecryptFromBytes([]byte(req.KeystoreJSON), req.Password)
 	if err != nil {
 		return nil, err
@@ -217,6 +243,7 @@ func SignTransactionFromKeystore(reqJSON string) (*SignTxOutput, error) {
 		GasLimit:  spec.gasLimit,
 		GasPrice:  req.GasPrice,
 		Timestamp: time.Now().UnixNano(),
+		Data:      txData,
 		PublicKey: pubCopy,
 	}
 

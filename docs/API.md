@@ -52,6 +52,8 @@ Implemented in `internal/rpc/api.go` and `internal/rpc/quantum_telemetry.go`. Bo
 - **`onxc_getTransactionByHash` / `eth_getTransactionByHash`**: `[txHashHex]` -> persisted transaction details (`BlockHeight` / sender / amount / nonce / status).
 - **`onxc_getTransactionReceipt` / `eth_getTransactionReceipt`**: `[txHashHex]` -> indexed execution receipt (`gasUsed`, `effectiveGasPrice`, `status`, `error`). Fails closed when a block lacks receipt execution metadata instead of fabricating success.
 - **`onxc_sendRawTransaction` / `eth_sendRawTransaction`**: `[rawGobHex]` -> validates `ChainID`, signature, state nonce/balance/baseFee (`ValidateTxState`), inserts into mempool, and broadcasts via P2P. Returns `{"tx_hash": "..."}`.
+- **`onxc_verifyPayment`**: `[{ "tx_hash", "expected_to", "min_amount_nano", "expected_memo_utf8"?, "expected_memo_hex"?, "min_confirmations"? }]` -> atomic L1 payment finality verifier. Fails closed if receipt is missing, execution reverted, recipient/amount/memo mismatches, or confirmations are below threshold.
+- **`onxc_getAddressTransactions`**: `[addressHex, limit?]` -> newest confirmed inbound/outbound/self transactions for `addressHex` (default `25`, max `100`) served via persistent `atx:` index with block-height, confirmations, receipt status, and payment memo metadata.
 
 ### Accounts, Staking, Fees & Shielded Status
 

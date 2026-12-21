@@ -103,6 +103,7 @@ func (s *BlockStore) PutBlockWithReceipts(blk *core.Block, receipts []*TxReceipt
 		}
 		batch.Put(txKey(tx.Hash), encodeTxLocation(blk.Hash, blk.Header.Height, uint32(i))) // #nosec G115 -- block tx count bounded
 	}
+	putBlockAddressIndexes(batch, blk)
 	for _, rcpt := range receipts {
 		if rcpt == nil {
 			continue
@@ -251,6 +252,7 @@ func (s *BlockStore) Migrate() error {
 				batch.Put(txKey(tx.Hash), encodeTxLocation(blk.Hash, blk.Header.Height, uint32(i))) // #nosec G115 -- block tx count bounded
 			}
 		}
+		putBlockAddressIndexes(batch, blk)
 		return nil
 	})
 	if err != nil {
@@ -279,6 +281,7 @@ func (s *BlockStore) RebuildIndexes() error {
 				batch.Put(txKey(tx.Hash), encodeTxLocation(blk.Hash, blk.Header.Height, uint32(i))) // #nosec G115 -- block tx count bounded
 			}
 		}
+		putBlockAddressIndexes(batch, blk)
 		return nil
 	})
 	if err != nil {

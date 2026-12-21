@@ -104,3 +104,76 @@ func TestWalletBridge_ValidationErrors(t *testing.T) {
 		t.Fatal("expected chainId=0 validation error")
 	}
 }
+
+func TestSignTransactionFromKeystore_PaymentMemoAndValidation(t *testing.T) {
+	created, err := CreateKeystoreJSON("strong-pw-1234", "")
+	if err != nil {
+		t.Fatalf("CreateKeystoreJSON: %v", err)
+	}
+	recipient := "0x" + strings.Repeat("cd", 32)
+	memo := "pi_checkout_9988"
+
+	reqBytes, _ := json.Marshal(SignTxRequest{
+		TxType:       "transfer",
+		KeystoreJSON: created.KeystoreJSON,
+		Password:     "strong-pw-1234",
+		To:           recipient,
+		AmountNano:   "2000000000",
+		Nonce:        0,
+		GasPrice:     10,
+		ChainID:      1,
+		Memo:         memo,
+	})
+	signed, err := SignTransactionFromKeystore(string(reqBytes))
+	if err != nil {
+		t.Fatalf("SignTransactionFromKeystore with memo: %v", err)
+	}
+
+	rawBytes, err := hex.DecodeString(strings.TrimPrefix(signed.RawTxHex, "0x"))
+	if err != nil {
+		t.Fatalf("decode rawTxHex: %v", err)
+	}
+	var decoded core.Transaction
+	if err := gob.NewDecoder(bytes.NewReader(rawBytes)).Decode(&decoded); err != nil {
+		t.Fatalf("gob decode: %v", err)
+	}
+	if string(decoded.Data) != memo {
+		t.Fatalf("expected memo %q, got %q", memo, string(decoded.Data))
+	}
+	if err := decoded.ValidateForChain(1); err != nil {
+		t.Fatalf("ValidateForChain failed on memo tx: %v", err)
+	}
+
+	// Oversized memo rejected
+	tooLongReq, _ := json.Marshal(SignTxRequest{
+		TxType:       "transfer",
+		KeystoreJSON: created.KeystoreJSON,
+		Password:     "strong-pw-1234",
+		To:           recipient,
+		AmountNano:   "1000000000",
+		Nonce:        1,
+		GasPrice:     10,
+		ChainID:      1,
+		Memo:         strings.Repeat("a", 257),
+	})
+	if _, err := SignTransactionFromKeystore(string(tooLongReq)); err == nil {
+		t.Fatal("expected oversized memo rejection")
+	}
+
+	// Conflicting memo + dataHex rejected
+	bothReq, _ := json.Marshal(SignTxRequest{
+		TxType:       "transfer",
+		KeystoreJSON: created.KeystoreJSON,
+		Password:     "strong-pw-1234",
+		To:           recipient,
+		AmountNano:   "1000000000",
+		Nonce:        1,
+		GasPrice:     10,
+		ChainID:      1,
+		Memo:         "abc",
+		DataHex:      "0x616263",
+	})
+	if _, err := SignTransactionFromKeystore(string(bothReq)); err == nil {
+		t.Fatal("expected conflicting memo/dataHex rejection")
+	}
+}

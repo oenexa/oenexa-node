@@ -169,8 +169,10 @@ func (a *API) Dispatch(req *Request) *Response {
 		return a.getBalance(req)
 	case "onxc_getTransactionCount", "eth_getTransactionCount":
 		return a.getTransactionCount(req)
+	case "onxc_getAddressTransactions":
+		return a.getAddressTransactions(req)
 
-	// ── Transactions ───────────────────────────────────────────────────────
+	// ── Transactions & L1 Payment Verification ─────────────────────────────
 	case "onxc_sendRawTransaction", "eth_sendRawTransaction":
 		return a.sendRawTransaction(req)
 	case "onxc_call", "eth_call":
@@ -179,6 +181,8 @@ func (a *API) Dispatch(req *Request) *Response {
 		return a.getTransactionReceipt(req)
 	case "onxc_getTransactionByHash", "eth_getTransactionByHash":
 		return a.getTransactionByHash(req)
+	case "onxc_verifyPayment":
+		return a.verifyPayment(req)
 
 	// ── Staking Delegation ────────────────────────────────────────────────
 	case "onxc_getDelegations":
