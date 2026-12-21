@@ -58,3 +58,23 @@ curl -s -X POST http://127.0.0.1:8545 \
 4. Start the node and confirm `GET /readyz` returns HTTP `200`.
 
 For full procedures, see [`docs/OPERATOR_GUIDE.md`](docs/OPERATOR_GUIDE.md) and [`docs/TROUBLESHOOTING_AND_OPERATIONS_MANUAL.md`](docs/TROUBLESHOOTING_AND_OPERATIONS_MANUAL.md).
+
+
+## Service Degradation Triage (`RB-001`)
+**Symptoms:** Elevated HTTP `429`/`5xx` on `:8545`, failing `/readyz` (`503`) or `/livez`, or flat `onxc_chain_height` while `onxc_peer_count` drops.
+
+1. **Inspect Service / Container Status:**
+   ```bash
+   docker ps --filter name=oenexa-node && docker logs oenexa-node --tail=100
+   # Or bare-metal systemd:
+   systemctl status oenexa-node && journalctl -u oenexa-node -n 100 --no-pager
+   ```
+2. **Verify Probes & Metrics:**
+   ```bash
+   curl -fsS http://127.0.0.1:8545/livez
+   curl -i http://127.0.0.1:8545/readyz
+   curl -fsS http://127.0.0.1:9090/metrics | grep -E 'onxc_chain_height|onxc_peer_count|onxc_mempool_size'
+   ```
+3. **Restart or Roll Back Safely:**
+   - Kubernetes: `kubectl rollout restart deployment/oenexa-node -n oenexa-network`
+   - Bare-metal / DB restore: `oenexa-node db restore --datadir <dir> --from <backup>` (see [`docs/OPERATOR_GUIDE.md`](docs/OPERATOR_GUIDE.md)).

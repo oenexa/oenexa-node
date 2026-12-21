@@ -107,3 +107,9 @@ Registered by `internal/rosetta/handler.go`:
   - `POST /construction/submit`
 
 The machine-readable schema summary is maintained in [`api/v1/openapi.json`](../api/v1/openapi.json).
+
+
+## Emitted Domain Events (`com.oenexa.node`)
+JSON Schema (`Draft 2020-12`) catalog maintained in [`events/v1/event-catalog.json`](../events/v1/event-catalog.json):
+- `com.oenexa.node.block.committed.v1` — Emitted when a new block reaches BFT consensus and commits to the state tree.
+- `com.oenexa.node.mempool.tx_admitted.v1` — Emitted when a validated transaction enters the local node mempool.
