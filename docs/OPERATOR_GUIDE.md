@@ -178,6 +178,15 @@ Always stop the running node before performing offline database maintenance so L
 
 ---
 
+## Deployment Models & Continuous Delivery
+
+- **Docker Compose:** [`docker-compose.yml`](../docker-compose.yml) (local/devnet standalone + optional monitoring) and [`docker-compose.prod.yml`](../docker-compose.prod.yml) (hardened production stack with Caddy TLS, Prometheus, Grafana).
+- **Kubernetes (`deploy/`):** Base manifests ([`deploy/base/kustomization.yaml`](../deploy/base/kustomization.yaml)), staging ([`deploy/overlays/staging/kustomization.yaml`](../deploy/overlays/staging/kustomization.yaml)), and production ([`deploy/overlays/production/kustomization.yaml`](../deploy/overlays/production/kustomization.yaml)).
+- **Bare-Metal `systemd` / Scaleway Cloud:** [`configs/oenexa-node.service`](../configs/oenexa-node.service), [`scaleway-cloud-init.yaml`](../scaleway-cloud-init.yaml), [`scaleway-deploy.sh`](../scaleway-deploy.sh) (details in [`SCALEWAY_DEPLOYMENT_GUIDE.md`](SCALEWAY_DEPLOYMENT_GUIDE.md)).
+- **CI/CD:** Pushes to `main` run [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (`CGO_ENABLED=0` static build, `go vet`, `golangci-lint`, `gosec`, `govulncheck`, `go test -race`, fuzz smoke, SRP `< 385`-line check) and publish multi-arch `ghcr.io/oenexa/oenexa-node` images from [`Dockerfile`](../Dockerfile).
+
+---
+
 ## 7. Observability, Health Checks & Monitoring
 
 - **Structured Logging:** `node.ConfigureLogging(cfg.Node.LogLevel)` configures `log/slog` JSON handlers on `stderr` at `debug`, `info`, `warn`, or `error`.

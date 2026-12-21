@@ -15,7 +15,7 @@ Engineering, protocol, operator, security, and audit documentation for **ONX Cha
 
 ## Security, ZK Circuits & ADRs
 - [`ZK_CIRCUIT_AUDIT_SPEC.md`](./ZK_CIRCUIT_AUDIT_SPEC.md) — R1CS circuit audit spec & Groth16 ceremony requirements
-- [`adr/`](./adr/0001-pqc-signatures-and-consensus.md) — Architecture Decision Records (`0001`–`0003` + `template.md`)
+- [`adr/`](./adr/0001-pqc-signatures-and-consensus.md) — Architecture Decision Records (`0001`–`0003`)
 
 ## Audit & Remediation History
 - [`audit/README.md`](./audit/README.md) — Phase 1 readiness baseline & upgrade verification status
@@ -25,7 +25,6 @@ Engineering, protocol, operator, security, and audit documentation for **ONX Cha
 - [`ARCHITECTURE.md`](ARCHITECTURE.md)
 - [`CHANGELOG.md`](CHANGELOG.md)
 - [`CONTRIBUTING.md`](CONTRIBUTING.md)
-- [`DEPLOYMENT.md`](DEPLOYMENT.md)
 - [`ROADMAP.md`](ROADMAP.md)
 - [`RUNBOOK.md`](RUNBOOK.md)
 - [`SECURITY.md`](SECURITY.md)
