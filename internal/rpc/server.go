@@ -40,6 +40,7 @@ type Server struct {
 	tlsKeyFile   string
 	readyFn      func() bool
 	networkName  string
+	wasmDir      string
 	streamMu     sync.RWMutex
 	streamSeq    uint64
 	streamSubs   map[uint64]chan *BlockInfo
@@ -63,6 +64,7 @@ func NewServer(addr string, api *API, readTimeout, writeTimeout time.Duration) *
 		rateBurst:   250,
 		buckets:     make(map[string]*ipBucket),
 		networkName: "mainnet",
+		wasmDir:     resolveDefaultWasmDir(),
 		streamSubs:  make(map[uint64]chan *BlockInfo),
 	}
 	mux.HandleFunc("/", s.handleRPC)
@@ -88,6 +90,7 @@ func NewServer(addr string, api *API, readTimeout, writeTimeout time.Duration) *
 	mux.HandleFunc("/api/status", s.handleStatus)
 	mux.HandleFunc("/api/events", s.handleEventsSSE)
 	mux.HandleFunc("/ws", s.handleWebSocket)
+	mux.HandleFunc("/wasm/", s.handleWasmAssets)
 
 	// Mount Coinbase Rosetta v1.4.14 Data & Construction API endpoints
 	if api != nil {
