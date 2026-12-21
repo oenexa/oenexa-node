@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"strconv"
-	"strings"
 
 	"github.com/oenexa/oenexa/internal/core"
 	"github.com/oenexa/oenexa/internal/crypto"
@@ -14,34 +13,40 @@ import (
 )
 
 func (a *API) chainInfo(req *Request) *Response {
-	height := a.engine.Height()
+	height := a.engineHeight()
 	tipHash := ""
 	baseFee := core.InitialBaseFee
 	gasLimit := core.BlockGasLimit
 	if height > 0 {
-		if blk := a.engine.BlockByHeight(height - 1); blk != nil {
+		if blk := a.lookupBlockByHeight(height - 1); blk != nil {
 			tipHash = crypto.ToHex(blk.Hash)
 			baseFee = blk.Header.BaseFee
 			gasLimit = blk.Header.GasLimit
 		}
 	}
-	validators := a.engine.ValidatorCount()
-	if validators == 0 {
-		validators = 1
+	validators := 1
+	var validatorAddr string
+	var round int
+	if a.engine != nil {
+		if vc := a.engine.ValidatorCount(); vc > 0 {
+			validators = vc
+		}
+		validatorAddr = crypto.AddressToHex(a.engine.ValidatorAddr())
+		round = int(a.engine.Round())
 	}
-	round := int(a.engine.Round())
+	poolLen := a.poolLen()
 	return okResponse(req.ID, &ChainInfo{
 		ChainID:             a.effectiveChainIDU32(),
-		ChainIdCamel:        fmt.Sprintf("%d", a.effectiveChainID()),
+		ChainIdCamel:        strconv.FormatUint(a.effectiveChainID(), 10),
 		NetworkID:           a.effectiveChainIDU32(),
 		Height:              height,
 		TipHash:             tipHash,
 		TipHashCamel:        tipHash,
 		PeerCount:           a.peersFn(),
-		MempoolLen:          a.pool.Len(),
-		MempoolSize:         a.pool.Len(),
+		MempoolLen:          poolLen,
+		MempoolSize:         poolLen,
 		Validators:          validators,
-		ValidatorAddr:       crypto.AddressToHex(a.engine.ValidatorAddr()),
+		ValidatorAddr:       validatorAddr,
 		Round:               round,
 		BaseFee:             baseFee,
 		BaseFeeCamel:        baseFee,
@@ -65,7 +70,7 @@ func (a *API) recentBlocks(req *Request) *Response {
 			}
 		}
 	}
-	height := a.engine.Height()
+	height := a.engineHeight()
 	blocks := make([]*BlockInfo, 0, count)
 	if height == 0 {
 		return okResponse(req.ID, blocks)
@@ -76,7 +81,7 @@ func (a *API) recentBlocks(req *Request) *Response {
 		end = start - (count - 1)
 	}
 	for h := start; ; h-- {
-		blk := a.engine.BlockByHeight(h)
+		blk := a.lookupBlockByHeight(h)
 		if blk != nil {
 			blocks = append(blocks, blockToInfo(blk))
 		}
@@ -122,12 +127,7 @@ func (a *API) blockByHeight(req *Request) *Response {
 			return errResponse(req.ID, CodeInvalidParams, "params: [height uint64]")
 		}
 	}
-	blk := a.engine.BlockByHeight(height)
-	if blk == nil && a.blockStore != nil {
-		if stored, err := a.blockStore.GetBlockByHeight(height); err == nil {
-			blk = stored
-		}
-	}
+	blk := a.lookupBlockByHeight(height)
 	if blk == nil {
 		return errResponse(req.ID, CodeInternalError, "block not found")
 	}
@@ -148,10 +148,8 @@ func (a *API) blockByHash(req *Request) *Response {
 			return okResponse(req.ID, blockToInfo(blk))
 		}
 	}
-	height := a.engine.Height()
-	for h := uint64(0); h < height; h++ {
-		blk := a.engine.BlockByHeight(h)
-		if blk != nil && blk.Hash == hash {
+	if a.engine != nil {
+		if blk := a.engine.BlockByHash(hash); blk != nil {
 			return okResponse(req.ID, blockToInfo(blk))
 		}
 	}
@@ -159,6 +157,9 @@ func (a *API) blockByHash(req *Request) *Response {
 }
 
 func (a *API) getBalance(req *Request) *Response {
+	if a.st == nil {
+		return errResponse(req.ID, CodeInternalError, "state unavailable")
+	}
 	var params []string
 	if err := json.Unmarshal(req.Params, &params); err != nil || len(params) == 0 {
 		return errResponse(req.ID, CodeInvalidParams, "params: [address hex-string]")
@@ -208,7 +209,7 @@ func (a *API) getShieldedWitness(req *Request) *Response {
 		if err := json.Unmarshal(rawParams[0], &hexStr); err != nil {
 			return errResponse(req.ID, CodeInvalidParams, "params[0] must be leaf index uint32 or 32-byte commitment hex")
 		}
-		clean := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(hexStr), "0x"), "0X")
+		clean := trimHexPrefix(hexStr)
 		rawCm, decErr := hex.DecodeString(clean)
 		if decErr != nil || len(rawCm) != 32 {
 			return errResponse(req.ID, CodeInvalidParams, "commitment must be a 32-byte hex string")
@@ -262,6 +263,9 @@ func (a *API) getTurnstileStatus(req *Request) *Response {
 }
 
 func (a *API) getTransactionCount(req *Request) *Response {
+	if a.st == nil {
+		return errResponse(req.ID, CodeInternalError, "state unavailable")
+	}
 	var params []string
 	if err := json.Unmarshal(req.Params, &params); err != nil || len(params) == 0 {
 		return errResponse(req.ID, CodeInvalidParams, "params: [address hex-string]")
@@ -277,15 +281,14 @@ func (a *API) getTransactionCount(req *Request) *Response {
 
 // sendRawTransaction accepts a hex-encoded gob-serialised Transaction.
 func (a *API) sendRawTransaction(req *Request) *Response {
+	if a.pool == nil {
+		return errResponse(req.ID, CodeInternalError, "mempool unavailable")
+	}
 	var params []string
 	if err := json.Unmarshal(req.Params, &params); err != nil || len(params) == 0 {
 		return errResponse(req.ID, CodeInvalidParams, "params: [raw_tx hex-string]")
 	}
-	rawStr := params[0]
-	if len(rawStr) >= 2 && (rawStr[:2] == "0x" || rawStr[:2] == "0X") {
-		rawStr = rawStr[2:]
-	}
-	raw, err := hex.DecodeString(rawStr)
+	raw, err := hex.DecodeString(trimHexPrefix(params[0]))
 	if err != nil {
 		return errResponse(req.ID, CodeInvalidParams, "invalid hex: "+err.Error())
 	}
@@ -319,11 +322,11 @@ func (a *API) sendRawTransaction(req *Request) *Response {
 }
 
 func (a *API) feeEstimate(req *Request) *Response {
-	height := a.engine.Height()
+	height := a.engineHeight()
 	if height == 0 {
 		return errResponse(req.ID, CodeInternalError, "no blocks committed yet")
 	}
-	blk := a.engine.BlockByHeight(height - 1)
+	blk := a.lookupBlockByHeight(height - 1)
 	if blk == nil {
 		return errResponse(req.ID, CodeInternalError, "tip block not found")
 	}
@@ -345,11 +348,11 @@ func (a *API) feeEstimate(req *Request) *Response {
 }
 
 func (a *API) gasPrice(req *Request) *Response {
-	height := a.engine.Height()
+	height := a.engineHeight()
 	if height == 0 {
 		return okResponse(req.ID, map[string]uint64{"base_fee": core.InitialBaseFee})
 	}
-	blk := a.engine.BlockByHeight(height - 1)
+	blk := a.lookupBlockByHeight(height - 1)
 	if blk == nil {
 		return okResponse(req.ID, map[string]uint64{"base_fee": core.InitialBaseFee})
 	}

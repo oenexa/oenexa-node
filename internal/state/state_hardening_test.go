@@ -197,7 +197,7 @@ func TestState_TxStakeAndTxUnstakeConserveSupply(t *testing.T) {
 	st := NewStateDB()
 	alice := makeAddr(21)
 	val := makeAddr(22)
-	initial := uint64(5_000 * core.OneONXC)
+	initial := 5_000 * core.OneONXC
 	st.SetAccount(alice, &Account{Balance: initial, Nonce: 0})
 
 	txStake := &core.Transaction{

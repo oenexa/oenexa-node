@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 
@@ -27,10 +28,10 @@ var txSendCmd = &cobra.Command{
 	Short: "Sign and broadcast an ONXC transfer",
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		if flagTxTo == "" {
-			return fmt.Errorf("--to address required")
+			return errors.New("--to address required")
 		}
 		if flagTxAmount == 0 {
-			return fmt.Errorf("--amount must be > 0 (in nano-ONXC)")
+			return errors.New("--amount must be > 0 (in nano-ONXC)")
 		}
 
 		toAddr, err := crypto.HexToAddress(flagTxTo)
@@ -44,7 +45,7 @@ var txSendCmd = &cobra.Command{
 		}
 		defer w.Zeroize()
 
-		nonce := resolveTxNonce(cmd, "nonce", flagTxNonce, w.Address)
+		nonce := resolveTxNonce(cmd, flagTxNonce, w.Address)
 		baseFee := resolveTxBaseFee()
 
 		tx := core.NewTransfer(w.Address, toAddr, w.PublicKey, nonce, flagTxAmount, baseFee)
@@ -84,7 +85,7 @@ var queryBalanceCmd = &cobra.Command{
 			addr = args[0]
 		}
 		if addr == "" {
-			return fmt.Errorf("address required (--address or positional arg)")
+			return errors.New("address required (--address or positional arg)")
 		}
 		result, err := rpcCall(flagRPCAddr, "onxc_getBalance", []string{addr})
 		if err != nil {
@@ -115,7 +116,7 @@ var queryBlockCmd = &cobra.Command{
 	Short: "Display a block by height",
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		if flagQueryHeight == 0 && !cmd.Flags().Changed("height") {
-			return fmt.Errorf("--height required")
+			return errors.New("--height required")
 		}
 		result, err := rpcCall(flagRPCAddr, "onxc_blockByHeight", []uint64{flagQueryHeight})
 		if err != nil {
@@ -168,8 +169,8 @@ func init() {
 	queryCmd.AddCommand(queryTurnstileCmd)
 }
 
-func resolveTxNonce(cmd *cobra.Command, flagName string, explicit uint64, addr [crypto.AddressSize]byte) uint64 {
-	if cmd != nil && cmd.Flags().Changed(flagName) {
+func resolveTxNonce(cmd *cobra.Command, explicit uint64, addr [crypto.AddressSize]byte) uint64 {
+	if cmd != nil && cmd.Flags().Changed("nonce") {
 		return explicit
 	}
 	result, err := rpcCall(flagRPCAddr, "onxc_getTransactionCount", []string{crypto.AddressToHex(addr)})

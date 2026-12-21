@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math/bits"
 	"sort"
@@ -61,13 +62,13 @@ func DefaultGenesisConfig(validators [][crypto.AddressSize]byte) *GenesisConfig 
 // TotalAllocation returns the sum of all genesis allocations with overflow protection.
 func (cfg *GenesisConfig) TotalAllocation() (uint64, error) {
 	if cfg == nil {
-		return 0, fmt.Errorf("nil genesis config")
+		return 0, errors.New("nil genesis config")
 	}
 	var total uint64
 	for _, bal := range cfg.Allocations {
 		sum, carry := bits.Add64(total, bal, 0)
 		if carry != 0 {
-			return 0, fmt.Errorf("genesis allocation sum overflows uint64")
+			return 0, errors.New("genesis allocation sum overflows uint64")
 		}
 		total = sum
 	}
@@ -88,10 +89,10 @@ func (cfg *GenesisConfig) Validate() error {
 		return fmt.Errorf("genesis chain id %d must be positive", cfg.ChainID)
 	}
 	if cfg.Timestamp <= 0 {
-		return fmt.Errorf("genesis timestamp must be positive")
+		return errors.New("genesis timestamp must be positive")
 	}
 	if bal, hasZero := cfg.Allocations[[crypto.AddressSize]byte{}]; hasZero && bal > 0 {
-		return fmt.Errorf("genesis allocation to zero address disallowed")
+		return errors.New("genesis allocation to zero address disallowed")
 	}
 	if len(cfg.Validators) > 0 {
 		seenVal := make(map[[crypto.AddressSize]byte]bool, len(cfg.Validators))

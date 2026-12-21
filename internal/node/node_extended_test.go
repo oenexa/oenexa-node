@@ -161,10 +161,7 @@ func TestNodeLoadChain(t *testing.T) {
 	defer n.shutdown()
 
 	genesis := core.DefaultGenesisConfig([][crypto.AddressSize]byte{{}}).Build()
-	chain, err := n.loadChain(genesis, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	chain := n.loadChain(genesis, 0)
 	if len(chain) != 1 {
 		t.Fatalf("expected length 1, got %d", len(chain))
 	}
@@ -175,10 +172,7 @@ func TestNodeLoadChain(t *testing.T) {
 	if err := n.blockStore.PutBlock(b1); err != nil {
 		t.Fatal(err)
 	}
-	chain, err = n.loadChain(genesis, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
+	chain = n.loadChain(genesis, 2)
 	if len(chain) != 2 { // should stop at 1
 		t.Fatalf("expected partial chain of length 2, got %d", len(chain))
 	}

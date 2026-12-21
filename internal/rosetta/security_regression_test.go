@@ -1,14 +1,16 @@
 package rosetta_test
 
 import (
+	"bytes"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/oenexa/oenexa/internal/rosetta"
 )
 
 func TestSecurity_RosettaNegativeIndicesAndMalformedConstruction(t *testing.T) {
-	ts, _, _, _, _, w := setupRosettaTestServer(t)
+	ts, _, _, _, w := setupRosettaTestServer(t)
 	netID := rosetta.NetworkIdentifier{
 		Blockchain: "oenexa",
 		Network:    "mainnet",
@@ -68,5 +70,38 @@ func TestSecurity_RosettaNegativeIndicesAndMalformedConstruction(t *testing.T) {
 	})
 	if resp.StatusCode == http.StatusOK {
 		t.Fatalf("expected non-200 error for malformed negative /construction/payloads metadata, got %d", resp.StatusCode)
+	}
+}
+
+func TestSecurity_RosettaNilEngineAndOversizedBody(t *testing.T) {
+	h := rosetta.NewHandler(nil, nil, nil, nil, nil)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	netBody := `{"network_identifier":{"blockchain":"oenexa","network":"mainnet"}}`
+	for _, route := range []string{"/network/status", "/account/balance", "/block"} {
+		body := netBody
+		switch route {
+		case "/account/balance":
+			body = `{"network_identifier":{"blockchain":"oenexa","network":"mainnet"},"account_identifier":{"address":"0x0000000000000000000000000000000000000000000000000000000000000001"}}`
+		case "/block":
+			body = `{"network_identifier":{"blockchain":"oenexa","network":"mainnet"},"block_identifier":{"index":0}}`
+		}
+		req := httptest.NewRequest(http.MethodPost, route, bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code == 0 || w.Body.Len() == 0 {
+			t.Fatalf("%s with nil engine produced empty response (code=%d)", route, w.Code)
+		}
+	}
+
+	oversized := bytes.Repeat([]byte("a"), (4<<20)+64)
+	req := httptest.NewRequest(http.MethodPost, "/network/status", bytes.NewReader(oversized))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for oversized Rosetta body, got %d", w.Code)
 	}
 }

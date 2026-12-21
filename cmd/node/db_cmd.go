@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -79,7 +80,7 @@ var dbBackupCmd = &cobra.Command{
 	Short: "Create checksummed point-in-time backups of blocks and state DBs",
 	RunE: func(_ *cobra.Command, _ []string) error {
 		if strings.TrimSpace(flagDBBackupOut) == "" {
-			return fmt.Errorf("--out directory is required")
+			return errors.New("--out directory is required")
 		}
 		if err := runDBBackup("", flagDBBackupOut); err != nil {
 			return err
@@ -94,7 +95,7 @@ var dbRestoreCmd = &cobra.Command{
 	Short: "Verify checksums and restore blocks and state DBs from a backup",
 	RunE: func(_ *cobra.Command, _ []string) error {
 		if strings.TrimSpace(flagDBBackupFrom) == "" {
-			return fmt.Errorf("--from directory is required")
+			return errors.New("--from directory is required")
 		}
 		if err := runDBRestore("", flagDBBackupFrom); err != nil {
 			return err

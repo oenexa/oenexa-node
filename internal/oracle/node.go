@@ -129,10 +129,7 @@ func (n *OracleNode) FetchSovereignPrice(pair string) (uint64, error) {
 		return 0, fmt.Errorf("unknown sovereign pair %q; supported pairs: ONXC, ONXC-USD, ONXC-EUR, ONXC-GBP, ONXC-JPY, ONXC-CHF, ONXC-USDC", pair)
 	}
 
-	url := fmt.Sprintf(
-		"https://api.coingecko.com/api/v3/simple/price?ids=oenexa&vs_currencies=%s",
-		curr,
-	)
+	url := "https://api.coingecko.com/api/v3/simple/price?ids=oenexa&vs_currencies=" + curr
 
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
@@ -144,7 +141,7 @@ func (n *OracleNode) FetchSovereignPrice(pair string) (uint64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("sovereign price feed request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return 0, fmt.Errorf("sovereign price feed returned status %d", resp.StatusCode)
@@ -335,7 +332,7 @@ func (n *OracleNode) SubmitTransaction(contractAddr string, val uint64) error {
 	if err != nil {
 		return fmt.Errorf("oracle RPC submission failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	const maxResp = 1 << 20
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResp))

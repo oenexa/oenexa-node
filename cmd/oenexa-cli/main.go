@@ -36,7 +36,7 @@ func main() {
 			fmt.Println("Usage: oenexa-cli balance <address> [--rpc <url>] [--rpc-token <tok>]")
 			return
 		}
-		rpcURL, token, _, _ := parseCommonFlags(os.Args[3:])
+		rpcURL, token := parseCommonFlags(os.Args[3:])
 		handleBalance(os.Args[2], rpcURL, token)
 	case "transfer":
 		if err := runTransferCLI(os.Args[2:]); err != nil {
@@ -44,17 +44,17 @@ func main() {
 			os.Exit(1)
 		}
 	case "info":
-		rpcURL, token, _, _ := parseCommonFlags(os.Args[2:])
+		rpcURL, token := parseCommonFlags(os.Args[2:])
 		handleInfo(rpcURL, token)
 	case "security":
-		rpcURL, token, _, _ := parseCommonFlags(os.Args[2:])
+		rpcURL, token := parseCommonFlags(os.Args[2:])
 		handleSecurity(rpcURL, token)
 	case "witness":
 		if len(os.Args) < 3 {
 			fmt.Println("Usage: oenexa-cli witness <leaf_index_or_commitment_hex> [--rpc <url>] [--rpc-token <tok>]")
 			return
 		}
-		rpcURL, token, _, _ := parseCommonFlags(os.Args[3:])
+		rpcURL, token := parseCommonFlags(os.Args[3:])
 		handleWitness(os.Args[2], rpcURL, token)
 	default:
 		printUsage()
@@ -75,27 +75,21 @@ func printUsage() {
 }
 
 func getRPCFlag(args []string) string {
-	rpcURL, _, _, _ := parseCommonFlags(args)
+	rpcURL, _ := parseCommonFlags(args)
 	return rpcURL
 }
 
-func parseCommonFlags(args []string) (rpcURL, rpcToken, ksPath, password string) {
+func parseCommonFlags(args []string) (rpcURL, rpcToken string) {
 	fs := flag.NewFlagSet("cli", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	r := fs.String("rpc", defaultRPCURL, "JSON-RPC endpoint URL")
 	tok := fs.String("rpc-token", "", "Bearer auth token (or ONXC_RPC_TOKEN env)")
-	ks := fs.String("keystore", "", "encrypted keystore file path")
-	pw := fs.String("password", "", "keystore password (or ONXC_PASSWORD env)")
 	_ = fs.Parse(args)
 	rpcToken = *tok
 	if rpcToken == "" {
 		rpcToken = os.Getenv("ONXC_RPC_TOKEN")
 	}
-	password = *pw
-	if password == "" {
-		password = os.Getenv("ONXC_PASSWORD")
-	}
-	return *r, rpcToken, *ks, password
+	return *r, rpcToken
 }
 
 func loadWalletFromKeystore(ksPath, password string) (*crypto.Wallet, error) {
@@ -289,20 +283,10 @@ func handleBalance(addrStr, rpcURL string, tokens ...string) {
 		return
 	}
 
-	var data map[string]interface{}
-	if err := json.Unmarshal(res, &data); err != nil {
+	balNano, err := extractJSONUint64(res, "balance_nano_onxc")
+	if err != nil {
 		fmt.Printf("Error decoding balance: %v\n", err)
 		return
-	}
-
-	var balNano uint64
-	if v, ok := data["balance_nano_onxc"]; ok {
-		switch n := v.(type) {
-		case float64:
-			balNano = uint64(n)
-		case uint64:
-			balNano = n
-		}
 	}
 	balONXC := float64(balNano) / float64(core.OneONXC)
 

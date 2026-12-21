@@ -3,15 +3,19 @@ package rpc
 import (
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
 const defaultWasmAssetDir = "/wasm"
 
-var allowedWasmAssets = map[string]string{
-	"onx-wallet.wasm": "application/wasm",
-	"wasm_exec.js":    "application/javascript; charset=utf-8",
+type wasmAssetSpec struct {
+	filename    string
+	contentType string
+}
+
+var allowedWasmAssets = map[string]wasmAssetSpec{
+	"onx-wallet.wasm": {filename: "onx-wallet.wasm", contentType: "application/wasm"},
+	"wasm_exec.js":    {filename: "wasm_exec.js", contentType: "application/javascript; charset=utf-8"},
 }
 
 func resolveDefaultWasmDir() string {
@@ -39,12 +43,7 @@ func (s *Server) getWasmDir() string {
 }
 
 func (s *Server) handleWasmAssets(w http.ResponseWriter, r *http.Request) {
-	if origin := s.allowOriginHeader(r.Header.Get("Origin")); origin != "" {
-		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Vary", "Origin")
-	}
-	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+	s.applyCORSHeaders(w, r, "GET, HEAD, OPTIONS", "Content-Type")
 
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
@@ -56,14 +55,20 @@ func (s *Server) handleWasmAssets(w http.ResponseWriter, r *http.Request) {
 	}
 
 	name := strings.TrimPrefix(r.URL.Path, "/wasm/")
-	contentType, ok := allowedWasmAssets[name]
+	asset, ok := allowedWasmAssets[name]
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 
-	fullPath := filepath.Join(s.getWasmDir(), name)
-	f, err := os.Open(fullPath) // #nosec G304 -- filename is strictly whitelisted in allowedWasmAssets
+	root, err := os.OpenRoot(s.getWasmDir())
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer func() { _ = root.Close() }()
+
+	f, err := root.Open(asset.filename)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -76,7 +81,7 @@ func (s *Server) handleWasmAssets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Type", asset.contentType)
 	w.Header().Set("Cache-Control", "public, max-age=300, must-revalidate")
-	http.ServeContent(w, r, name, stat.ModTime(), f)
+	http.ServeContent(w, r, asset.filename, stat.ModTime(), f)
 }

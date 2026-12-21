@@ -222,16 +222,14 @@ func (s *Syncer) ApplyBlocks(blocks []*core.Block) {
 					continue
 				}
 			}
-		} else {
-			if s.store != nil {
-				if err := s.store.PutBlockWithReceipts(blk, receipts); err != nil {
-					log.Printf("[sync] store block h=%d: %v", blk.Header.Height, err)
-					continue
-				}
-				if err := s.store.UpdateTip(blk.Header.Height, blk.Hash); err != nil {
-					log.Printf("[sync] update tip h=%d: %v", blk.Header.Height, err)
-					continue
-				}
+		} else if s.store != nil {
+			if err := s.store.PutBlockWithReceipts(blk, receipts); err != nil {
+				log.Printf("[sync] store block h=%d: %v", blk.Header.Height, err)
+				continue
+			}
+			if err := s.store.UpdateTip(blk.Header.Height, blk.Hash); err != nil {
+				log.Printf("[sync] update tip h=%d: %v", blk.Header.Height, err)
+				continue
 			}
 		}
 

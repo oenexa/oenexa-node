@@ -64,6 +64,41 @@ func putBlockAddressIndexes(batch *leveldb.Batch, blk *core.Block) {
 	}
 }
 
+func deleteBlockAddressIndexes(batch *leveldb.Batch, blk *core.Block) {
+	if batch == nil || blk == nil {
+		return
+	}
+	for i, tx := range blk.Txs {
+		if tx == nil {
+			continue
+		}
+		idx := uint32(i) // #nosec G115 -- block tx count bounded
+		batch.Delete(addrTxKey(tx.From, blk.Header.Height, idx))
+		if tx.To != tx.From {
+			batch.Delete(addrTxKey(tx.To, blk.Header.Height, idx))
+		}
+	}
+}
+
+func (s *BlockStore) loadIndexedTx(txHash [crypto.HashSize]byte) *IndexedTx {
+	tx, blkH, err := s.GetTransaction(txHash)
+	if err != nil || tx == nil {
+		return nil
+	}
+	item := &IndexedTx{
+		Tx:          tx,
+		BlockHeight: blkH,
+	}
+	if blk, bErr := s.GetBlockByHeight(blkH); bErr == nil && blk != nil {
+		item.BlockHash = blk.Hash
+		item.Timestamp = blk.Header.Timestamp
+	}
+	if rcpt, rErr := s.GetReceipt(txHash); rErr == nil && rcpt != nil {
+		item.Receipt = rcpt
+	}
+	return item
+}
+
 // GetTransactionsByAddress returns up to limit newest confirmed transactions where
 // addr is either the sender (From) or recipient (To).
 func (s *BlockStore) GetTransactionsByAddress(addr [crypto.AddressSize]byte, limit int) ([]*IndexedTx, error) {
@@ -89,20 +124,9 @@ func (s *BlockStore) GetTransactionsByAddress(addr [crypto.AddressSize]byte, lim
 		if seen[txHash] {
 			return nil
 		}
-		tx, blkH, txErr := s.GetTransaction(txHash)
-		if txErr != nil || tx == nil {
+		item := s.loadIndexedTx(txHash)
+		if item == nil {
 			return nil
-		}
-		item := &IndexedTx{
-			Tx:          tx,
-			BlockHeight: blkH,
-		}
-		if blk, bErr := s.GetBlockByHeight(blkH); bErr == nil && blk != nil {
-			item.BlockHash = blk.Hash
-			item.Timestamp = blk.Header.Timestamp
-		}
-		if rcpt, rErr := s.GetReceipt(txHash); rErr == nil && rcpt != nil {
-			item.Receipt = rcpt
 		}
 		seen[txHash] = true
 		results = append(results, item)

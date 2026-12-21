@@ -35,11 +35,8 @@ func instrumentFuncBody(body []byte, numFuncImports, gasFuncIdx uint32) ([]byte,
 	}
 	var blocks []blockAcc
 	cur := blockAcc{}
-	flushBlock := func(forceMinOne bool) {
+	flushBlock := func() {
 		cost := cur.ops
-		if forceMinOne && cost == 0 {
-			cost = 1
-		}
 		if cost > 0 {
 			if cost > math.MaxInt64 {
 				cost = math.MaxInt64
@@ -75,11 +72,11 @@ func instrumentFuncBody(body []byte, numFuncImports, gasFuncIdx uint32) ([]byte,
 			// End previous block BEFORE entering structured block, keeping opcode + blocktype cleanly.
 			cur.buf = append(cur.buf, op)
 			cur.buf = append(cur.buf, bt...)
-			flushBlock(false)
+			flushBlock()
 			depth++
 			continue
 		case 0x05: // else
-			flushBlock(false)
+			flushBlock()
 			if len(blocks) > 0 {
 				blocks[len(blocks)-1].buf = append(blocks[len(blocks)-1].buf, op)
 			}
@@ -87,7 +84,7 @@ func instrumentFuncBody(body []byte, numFuncImports, gasFuncIdx uint32) ([]byte,
 		case 0x0b: // end
 			cur.ops++
 			cur.buf = append(cur.buf, op)
-			flushBlock(false)
+			flushBlock()
 			if depth == 0 {
 				var out []byte
 				out = append(out, localsHeader...)
@@ -175,14 +172,14 @@ func instrumentFuncBody(body []byte, numFuncImports, gasFuncIdx uint32) ([]byte,
 			cur.buf = append(cur.buf, expr[p:p+n2]...)
 			p += n2
 		case 0x41: // i32.const
-			_, n, err := readSLEB128(expr[p:])
+			n, err := skipSLEB128(expr[p:], 5)
 			if err != nil {
 				return nil, err
 			}
 			cur.buf = append(cur.buf, expr[p:p+n]...)
 			p += n
 		case 0x42: // i64.const
-			_, n, err := readSLEB12864(expr[p:])
+			n, err := skipSLEB128(expr[p:], 10)
 			if err != nil {
 				return nil, err
 			}
@@ -229,7 +226,8 @@ func instrumentFuncBody(body []byte, numFuncImports, gasFuncIdx uint32) ([]byte,
 			if isFloatingPointOpcode(op) {
 				return nil, errNonDeterministicWASM
 			}
-			if op >= 0x28 && op <= 0x3e {
+			switch {
+			case op >= 0x28 && op <= 0x3e:
 				// memarg: align uleb128, offset uleb128
 				for k := 0; k < 2; k++ {
 					_, m, err := readULEB128(expr[p:])
@@ -239,16 +237,16 @@ func instrumentFuncBody(body []byte, numFuncImports, gasFuncIdx uint32) ([]byte,
 					cur.buf = append(cur.buf, expr[p:p+m]...)
 					p += m
 				}
-			} else if (op >= 0x45 && op <= 0xc4) || op == 0xd3 || op == 0xd4 {
+			case (op >= 0x45 && op <= 0xc4) || op == 0xd3 || op == 0xd4:
 				// zero-immediate scalar arithmetic/comparison/conversion/ref ops
-			} else {
+			default:
 				return nil, fmt.Errorf("unsupported WASM opcode 0x%02x", op)
 			}
 		}
 
 		// Ensure branch instructions terminate the block so backward jumps always pay loop entry cost.
 		if op == 0x0c || op == 0x0d || op == 0x0e || op == 0x0f || op == 0x00 {
-			flushBlock(false)
+			flushBlock()
 		}
 	}
 	return nil, errors.New("function body missing terminating end opcode")

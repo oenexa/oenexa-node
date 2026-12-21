@@ -126,11 +126,11 @@ func TestCirculatingSupply_HardCapInvariant(t *testing.T) {
 
 func FuzzNextBaseFeeOverflowBounds(f *testing.F) {
 	f.Add(uint64(10), uint64(0))
-	f.Add(uint64(math.MaxUint64), uint64(BlockGasLimit))
-	f.Add(uint64(InitialBaseFee), uint64(BlockGasLimit))
+	f.Add(uint64(math.MaxUint64), BlockGasLimit)
+	f.Add(InitialBaseFee, BlockGasLimit)
 	f.Fuzz(func(t *testing.T, current, gasUsed uint64) {
 		if gasUsed > BlockGasLimit {
-			gasUsed = gasUsed % (BlockGasLimit + 1)
+			gasUsed %= BlockGasLimit + 1
 		}
 		if current < MinBaseFee {
 			current = MinBaseFee

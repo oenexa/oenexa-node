@@ -152,6 +152,20 @@ func (s *Server) allowOriginHeader(origin string) string {
 	return ""
 }
 
+func (s *Server) applyCORSHeaders(w http.ResponseWriter, r *http.Request, methods, headers string) {
+	if origin := s.allowOriginHeader(r.Header.Get("Origin")); origin != "" {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Vary", "Origin")
+	}
+	w.Header().Set("Access-Control-Allow-Methods", methods)
+	w.Header().Set("Access-Control-Allow-Headers", headers)
+}
+
+const (
+	maxRateLimitBuckets = 10_000
+	rateLimitStaleAge   = 5 * time.Minute
+)
+
 func (s *Server) allowIP(ip string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -159,15 +173,26 @@ func (s *Server) allowIP(ip string) bool {
 		return true
 	}
 	now := time.Now()
-	if len(s.buckets) > 10_000 {
-		for k, b := range s.buckets {
-			if now.Sub(b.lastSeen) > 5*time.Minute {
-				delete(s.buckets, k)
-			}
-		}
-	}
 	b, ok := s.buckets[ip]
 	if !ok {
+		if len(s.buckets) >= maxRateLimitBuckets {
+			var oldestKey string
+			var oldestSeen time.Time
+			for k, entry := range s.buckets {
+				if now.Sub(entry.lastSeen) > rateLimitStaleAge {
+					delete(s.buckets, k)
+					continue
+				}
+				if oldestKey == "" || entry.lastSeen.Before(oldestSeen) {
+					oldestKey = k
+					oldestSeen = entry.lastSeen
+				}
+			}
+			// Enforce hard memory cap even under active IP-rotation floods.
+			if len(s.buckets) >= maxRateLimitBuckets && oldestKey != "" {
+				delete(s.buckets, oldestKey)
+			}
+		}
 		b = &ipBucket{tokens: float64(s.rateBurst), lastSeen: now}
 		s.buckets[ip] = b
 	} else {

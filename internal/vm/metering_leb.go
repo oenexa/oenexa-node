@@ -11,7 +11,7 @@ func readBlockType(data []byte) ([]byte, int, error) {
 	if data[0] == 0x40 || data[0] == 0x7f || data[0] == 0x7e || data[0] == 0x7d || data[0] == 0x7c || data[0] == 0x7b || data[0] == 0x70 || data[0] == 0x6f {
 		return data[:1], 1, nil
 	}
-	_, n, err := readSLEB128(data)
+	n, err := skipSLEB128(data, 5)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -69,38 +69,13 @@ func readULEB128(b []byte) (uint32, int, error) {
 	return 0, 0, errors.New("invalid uleb128")
 }
 
-func readSLEB128(b []byte) (int32, int, error) {
-	var res int32
-	var shift uint
-	for i := 0; i < len(b) && i < 5; i++ {
-		bt := b[i]
-		res |= int32(bt&0x7f) << shift
-		shift += 7
-		if bt&0x80 == 0 {
-			if shift < 32 && (bt&0x40) != 0 {
-				res |= ^0 << shift
-			}
-			return res, i + 1, nil
+func skipSLEB128(b []byte, maxBytes int) (int, error) {
+	for i := 0; i < len(b) && i < maxBytes; i++ {
+		if b[i]&0x80 == 0 {
+			return i + 1, nil
 		}
 	}
-	return 0, 0, errors.New("invalid sleb128")
-}
-
-func readSLEB12864(b []byte) (int64, int, error) {
-	var res int64
-	var shift uint
-	for i := 0; i < len(b) && i < 10; i++ {
-		bt := b[i]
-		res |= int64(bt&0x7f) << shift
-		shift += 7
-		if bt&0x80 == 0 {
-			if shift < 64 && (bt&0x40) != 0 {
-				res |= -1 << shift
-			}
-			return res, i + 1, nil
-		}
-	}
-	return 0, 0, errors.New("invalid sleb128_64")
+	return 0, errors.New("invalid sleb128")
 }
 
 func appendSLEB128(dst []byte, v int64) []byte {

@@ -88,7 +88,7 @@ func OpenPersistentLocalSigner(addr [crypto.AddressSize]byte, pubKey, privKey []
 			return nil, fmt.Errorf("corrupt signer HWM file %s: %w", hwmPath, err)
 		}
 		if st.Address != ([crypto.AddressSize]byte{}) && st.Address != addr {
-			return nil, fmt.Errorf("signer HWM file belongs to a different validator address")
+			return nil, errors.New("signer HWM file belongs to a different validator address")
 		}
 		s.lastVoteHeight = st.LastVoteHeight
 		s.hasVoted = st.HasVoted

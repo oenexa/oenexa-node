@@ -13,6 +13,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -214,11 +215,12 @@ func main() {
 func loadConfig() (*config.Config, error) {
 	var cfg *config.Config
 	var err error
-	if flagConfig != "" {
+	switch {
+	case flagConfig != "":
 		cfg, err = config.Load(flagConfig)
-	} else if flagTestnet {
+	case flagTestnet:
 		cfg = config.TestnetDefault()
-	} else {
+	default:
 		cfg = config.Default()
 	}
 	if err != nil {
@@ -261,7 +263,7 @@ func unlockKeystore() (*crypto.Wallet, error) {
 	}
 	password := resolvePassword()
 	if password == "" {
-		return nil, fmt.Errorf("password required (--password or ONXC_PASSWORD env var)")
+		return nil, errors.New("password required (--password or ONXC_PASSWORD env var)")
 	}
 	ksPath := resolvePath(cfg.Node.DataDir, cfg.Node.KeystoreFile)
 	w, err := keystore.Decrypt(ksPath, password)

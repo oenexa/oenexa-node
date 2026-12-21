@@ -33,7 +33,9 @@ func TestHandleKeygen(t *testing.T) {
 }
 
 func TestHandleBalance_WithFloatingPointResponse(t *testing.T) {
+	called := false
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"jsonrpc": "2.0",
@@ -49,10 +51,15 @@ func TestHandleBalance_WithFloatingPointResponse(t *testing.T) {
 
 	// Call handleBalance — should decode safely without panic or unmarshal error
 	handleBalance("0x1234567890abcdef1234567890abcdef12345678", ts.URL)
+	if !called {
+		t.Fatal("expected handleBalance to invoke RPC endpoint")
+	}
 }
 
 func TestHandleInfo(t *testing.T) {
+	called := false
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"jsonrpc": "2.0",
@@ -71,6 +78,9 @@ func TestHandleInfo(t *testing.T) {
 	defer ts.Close()
 
 	handleInfo(ts.URL)
+	if !called {
+		t.Fatal("expected handleInfo to invoke RPC endpoint")
+	}
 }
 
 func TestHandleTransfer_Flow(t *testing.T) {

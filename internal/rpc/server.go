@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"sync"
@@ -171,13 +172,15 @@ func (s *Server) Start(ctx context.Context) {
 		s.mu.Unlock()
 		if certFile != "" && keyFile != "" {
 			log.Printf("[rpc] JSON-RPC server listening on https://%s", s.http.Addr)
-			if err := s.http.ListenAndServeTLS(certFile, keyFile); err != nil && err != http.ErrServerClosed {
+			if err := s.http.ListenAndServeTLS(certFile, keyFile); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				log.Printf("[rpc] TLS listen error: %v", err)
 			}
 			return
 		}
 		log.Printf("[rpc] JSON-RPC server listening on http://%s", s.http.Addr)
-		_ = s.http.ListenAndServe()
+		if err := s.http.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("[rpc] HTTP listen error: %v", err)
+		}
 	}()
 }
 

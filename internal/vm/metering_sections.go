@@ -136,14 +136,14 @@ func copyAndShiftInitExpr(data []byte, threshold uint32) ([]byte, int, error) {
 		}
 		switch op {
 		case 0x41: // i32.const sleb
-			_, n, err := readSLEB128(data[pos:])
+			n, err := skipSLEB128(data[pos:], 5)
 			if err != nil {
 				return nil, 0, err
 			}
 			out = append(out, data[pos:pos+n]...)
 			pos += n
 		case 0x42: // i64.const sleb
-			_, n, err := readSLEB12864(data[pos:])
+			n, err := skipSLEB128(data[pos:], 10)
 			if err != nil {
 				return nil, 0, err
 			}

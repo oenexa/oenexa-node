@@ -3,7 +3,14 @@ run:
   modules-download-mode: readonly
 linters:
   enable:
+    - copyloopvar
+    - errorlint
+    - gocritic
     - misspell
+    - nilerr
+    - perfsprint
+    - unconvert
+    - unparam
   settings:
     errcheck:
       check-type-assertions: false

@@ -17,7 +17,7 @@ func FuzzTransactionValidate(f *testing.F) {
 		uint64(100),                        // Amount
 		uint64(21000),                      // GasLimit
 		uint64(10),                         // GasPrice
-		int64(time.Now().Unix()),           // Timestamp
+		time.Now().Unix(),                 // Timestamp
 		[]byte{},                           // Data
 		make([]byte, crypto.PublicKeySize), // PublicKey
 		make([]byte, crypto.SignatureSize), // Signature

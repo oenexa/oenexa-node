@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -23,7 +24,7 @@ func (e *Engine) ProcessVote(v *Vote) error {
 		return nil
 	}
 	if !e.validatorSet.Contains(v.Voter) {
-		return fmt.Errorf("vote from non-validator")
+		return errors.New("vote from non-validator")
 	}
 
 	voterHex := crypto.ToHex(v.Voter)

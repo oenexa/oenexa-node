@@ -117,7 +117,7 @@ func runTransferCLI(args []string) error {
 		return errors.New("usage: oenexa-cli transfer --keystore <path> --to <addr> --amount <onxc> [--rpc <url>]")
 	}
 	fmt.Fprintln(os.Stderr, "WARNING: passing raw private keys on argv exposes secrets in process listings; prefer --keystore")
-	rURL, rTok, _, _ := parseCommonFlags(args[3:])
+	rURL, rTok := parseCommonFlags(args[3:])
 	handleTransfer(args[0], args[1], args[2], rURL, rTok)
 	return nil
 }
@@ -165,26 +165,35 @@ func parseWitnessParam(target string) (interface{}, error) {
 	return "0x" + strings.ToLower(clean), nil
 }
 
+func extractJSONUint64(raw json.RawMessage, field string) (uint64, error) {
+	var data map[string]interface{}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return 0, err
+	}
+	v, ok := data[field]
+	if !ok {
+		return 0, nil
+	}
+	switch n := v.(type) {
+	case float64:
+		if n < 0 {
+			return 0, fmt.Errorf("negative %s value", field)
+		}
+		return uint64(n), nil
+	case uint64:
+		return n, nil
+	default:
+		return 0, fmt.Errorf("unexpected type %T for %s", v, field)
+	}
+}
+
 func resolveChainID(rpcURL, rpcToken string, override uint64) uint64 {
 	if override > 0 {
 		return override
 	}
-	res, err := callRPCWithAuth(rpcURL, rpcToken, "onxc_chainInfo", nil)
-	if err == nil {
-		var info map[string]interface{}
-		if json.Unmarshal(res, &info) == nil {
-			if v, ok := info["chain_id"]; ok {
-				switch n := v.(type) {
-				case float64:
-					if uint64(n) > 0 {
-						return uint64(n)
-					}
-				case uint64:
-					if n > 0 {
-						return n
-					}
-				}
-			}
+	if res, err := callRPCWithAuth(rpcURL, rpcToken, "onxc_chainInfo", nil); err == nil {
+		if id, uErr := extractJSONUint64(res, "chain_id"); uErr == nil && id > 0 {
+			return id
 		}
 	}
 	return core.ChainID
@@ -217,34 +226,15 @@ func transferWithWalletAndMemo(wallet *crypto.Wallet, toAddrHex, amountStr, rpcU
 	if err != nil {
 		return fmt.Errorf("query account nonce: %w", err)
 	}
-	var nonceData map[string]interface{}
-	_ = json.Unmarshal(nonceRes, &nonceData)
-	var nonce uint64
-	if v, ok := nonceData["nonce"]; ok {
-		switch n := v.(type) {
-		case float64:
-			nonce = uint64(n)
-		case uint64:
-			nonce = n
-		}
+	nonce, err := extractJSONUint64(nonceRes, "nonce")
+	if err != nil {
+		return fmt.Errorf("decode account nonce: %w", err)
 	}
 
-	gasRes, err := callRPCWithAuth(rpcURL, rpcToken, "onxc_gasPrice", nil)
-	gasPrice := uint64(core.MinGasPrice + 10)
-	if err == nil {
-		var gasData map[string]interface{}
-		_ = json.Unmarshal(gasRes, &gasData)
-		if v, ok := gasData["base_fee"]; ok {
-			var bf uint64
-			switch n := v.(type) {
-			case float64:
-				bf = uint64(n)
-			case uint64:
-				bf = n
-			}
-			if bf >= core.MinGasPrice {
-				gasPrice = bf + 5
-			}
+	gasPrice := core.MinGasPrice + 10
+	if gasRes, err := callRPCWithAuth(rpcURL, rpcToken, "onxc_gasPrice", nil); err == nil {
+		if bf, uErr := extractJSONUint64(gasRes, "base_fee"); uErr == nil && bf >= core.MinGasPrice {
+			gasPrice = bf + 5
 		}
 	}
 
@@ -268,7 +258,9 @@ func transferWithWalletAndMemo(wallet *crypto.Wallet, toAddrHex, amountStr, rpcU
 	}
 
 	var sendData map[string]string
-	_ = json.Unmarshal(sendRes, &sendData)
+	if err := json.Unmarshal(sendRes, &sendData); err != nil {
+		return fmt.Errorf("decode broadcast response: %w", err)
+	}
 
 	fmt.Println("================================================================================")
 	fmt.Println("                  OENEXA Transaction Broadcast Succeeded!                       ")
@@ -288,17 +280,22 @@ func callRPC(rawURL, method string, params interface{}) (json.RawMessage, error)
 	return callRPCWithAuth(rawURL, os.Getenv("ONXC_RPC_TOKEN"), method, params)
 }
 
+var rpcHTTPClient = &http.Client{Timeout: 15 * time.Second}
+
 func callRPCWithAuth(rawURL, authToken, method string, params interface{}) (json.RawMessage, error) {
 	u, err := url.ParseRequestURI(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("invalid RPC URL %q", rawURL)
 	}
-	reqBody, _ := json.Marshal(map[string]interface{}{
+	reqBody, err := json.Marshal(map[string]interface{}{
 		"jsonrpc": "2.0",
 		"id":      1,
 		"method":  method,
 		"params":  params,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("encode RPC request: %w", err)
+	}
 
 	req, err := http.NewRequest(http.MethodPost, u.String(), bytes.NewReader(reqBody))
 	if err != nil {
@@ -309,9 +306,8 @@ func callRPCWithAuth(rawURL, authToken, method string, params interface{}) (json
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
 
-	client := &http.Client{Timeout: 15 * time.Second}
 	// #nosec G107 -- CLI operator-specified RPC URL validated for http/https scheme
-	resp, err := client.Do(req)
+	resp, err := rpcHTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("node unreachable at %s: %w", rawURL, err)
 	}

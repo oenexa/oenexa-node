@@ -5,6 +5,7 @@ import (
 	"crypto/sha3"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 
@@ -81,7 +82,7 @@ func NextPowerOfTwo(n int) uint64 {
 func R1CSDigest(csys constraint.ConstraintSystem) ([32]byte, error) {
 	var out [32]byte
 	if csys == nil {
-		return out, fmt.Errorf("zk audit: nil constraint system")
+		return out, errors.New("zk audit: nil constraint system")
 	}
 	var buf bytes.Buffer
 	if _, err := csys.WriteTo(&buf); err != nil {

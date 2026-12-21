@@ -12,7 +12,7 @@ import (
 )
 
 func TestPhase3_ExactInt64MetadataZeroSumAndParseEndpoint(t *testing.T) {
-	ts, _, _, _, valWallet, userWallet := setupRosettaTestServer(t)
+	ts, _, _, valWallet, userWallet := setupRosettaTestServer(t)
 	mux := http.NewServeMux()
 	h := rosetta.NewHandler(nil, nil, nil, nil, nil)
 	h.RegisterRoutes(mux)

@@ -15,7 +15,7 @@ import (
 	"github.com/oenexa/oenexa/internal/state"
 )
 
-func setupRosettaTestServer(t *testing.T) (*httptest.Server, *consensus.Engine, *state.DB, *mempool.Mempool, *crypto.Wallet, *crypto.Wallet) {
+func setupRosettaTestServer(t *testing.T) (*httptest.Server, *consensus.Engine, *mempool.Mempool, *crypto.Wallet, *crypto.Wallet) {
 	valWallet, err := crypto.NewWallet()
 	if err != nil {
 		t.Fatalf("val wallet: %v", err)
@@ -71,7 +71,7 @@ func setupRosettaTestServer(t *testing.T) (*httptest.Server, *consensus.Engine, 
 	ts := httptest.NewServer(mux)
 	t.Cleanup(func() { ts.Close() })
 
-	return ts, engine, st, pool, valWallet, userWallet
+	return ts, engine, pool, valWallet, userWallet
 }
 
 func postJSON(t *testing.T, url string, body interface{}) (*http.Response, []byte) {
@@ -90,7 +90,7 @@ func postJSON(t *testing.T, url string, body interface{}) (*http.Response, []byt
 }
 
 func TestRosetta_NetworkEndpoints(t *testing.T) {
-	ts, _, _, _, _, _ := setupRosettaTestServer(t)
+	ts, _, _, _, _ := setupRosettaTestServer(t)
 
 	// 1. /network/list
 	resp, data := postJSON(t, ts.URL+"/network/list", map[string]interface{}{})
@@ -143,7 +143,7 @@ func TestRosetta_NetworkEndpoints(t *testing.T) {
 }
 
 func TestRosetta_AccountAndBlock(t *testing.T) {
-	ts, engine, _, _, valWallet, userWallet := setupRosettaTestServer(t)
+	ts, engine, _, valWallet, userWallet := setupRosettaTestServer(t)
 
 	// 1. /account/balance
 	resp, data := postJSON(t, ts.URL+"/account/balance", rosetta.AccountBalanceRequest{

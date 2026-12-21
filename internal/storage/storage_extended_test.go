@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"os"
 	"testing"
 
@@ -48,12 +49,12 @@ func TestStorageExtended(t *testing.T) {
 	// Test ErrNotFound for GetBlock and GetBlockByHeight
 	notFoundHash := crypto.Hash256([]byte("missing"))
 	_, err = bs.GetBlock(notFoundHash)
-	if err != ErrNotFound {
+	if !errors.Is(err, ErrNotFound) {
 		t.Fatal("expected ErrNotFound for missing block")
 	}
 
 	_, err = bs.GetBlockByHeight(999)
-	if err != ErrNotFound {
+	if !errors.Is(err, ErrNotFound) {
 		t.Fatal("expected ErrNotFound for missing block by height")
 	}
 

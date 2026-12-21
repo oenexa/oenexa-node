@@ -94,7 +94,7 @@ func ApplyBlockParallel(
 		for _, idx := range indices {
 			tx := blk.Txs[idx]
 			if tx.GasLimit > remainingGas {
-				return fmt.Errorf("block gas limit exceeded")
+				return errors.New("block gas limit exceeded")
 			}
 			txRes, err := ApplyTransaction(snap, tx, remainingGas, execVM, baseFee)
 			if err != nil {

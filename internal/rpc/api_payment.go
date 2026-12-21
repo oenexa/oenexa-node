@@ -91,6 +91,13 @@ func printableMemoUTF8(data []byte) string {
 	return string(data)
 }
 
+func formatMemo(data []byte) (memoHex, memoUTF8 string) {
+	if len(data) == 0 {
+		return "", ""
+	}
+	return "0x" + hex.EncodeToString(data), printableMemoUTF8(data)
+}
+
 func txConfirmations(tipHeight, blockHeight uint64) uint64 {
 	if tipHeight > blockHeight {
 		return tipHeight - blockHeight
@@ -112,9 +119,15 @@ func (a *API) verifyPayment(req *Request) *Response {
 	if err != nil {
 		return errResponse(req.ID, CodeInvalidParams, "invalid tx_hash: "+err.Error())
 	}
+	if txHash == crypto.ZeroHash {
+		return errResponse(req.ID, CodeInvalidParams, "tx_hash must not be zero")
+	}
 	expectedTo, err := crypto.HexToAddress(strings.TrimSpace(args.ExpectedTo))
 	if err != nil {
 		return errResponse(req.ID, CodeInvalidParams, "invalid expected_to: "+err.Error())
+	}
+	if expectedTo == [crypto.AddressSize]byte{} {
+		return errResponse(req.ID, CodeInvalidParams, "expected_to must not be the zero address")
 	}
 	minAmount := uint64(args.MinAmountNano)
 	if minAmount == 0 {
@@ -124,15 +137,20 @@ func (a *API) verifyPayment(req *Request) *Response {
 	var wantMemo []byte
 	var checkMemo bool
 	if strings.TrimSpace(args.ExpectedMemoHex) != "" {
-		clean := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(args.ExpectedMemoHex), "0x"), "0X")
-		decoded, decErr := hex.DecodeString(clean)
+		decoded, decErr := hex.DecodeString(trimHexPrefix(args.ExpectedMemoHex))
 		if decErr != nil {
 			return errResponse(req.ID, CodeInvalidParams, "invalid expected_memo_hex: "+decErr.Error())
+		}
+		if len(decoded) > core.MaxTxDataSize {
+			return errResponse(req.ID, CodeInvalidParams, "expected_memo_hex exceeds maximum memo size")
 		}
 		wantMemo = decoded
 		checkMemo = true
 	}
 	if args.ExpectedMemoUTF8 != "" {
+		if len(args.ExpectedMemoUTF8) > core.MaxTxDataSize {
+			return errResponse(req.ID, CodeInvalidParams, "expected_memo_utf8 exceeds maximum memo size")
+		}
 		utf8Bytes := []byte(args.ExpectedMemoUTF8)
 		if checkMemo && !bytes.Equal(wantMemo, utf8Bytes) {
 			return errResponse(req.ID, CodeInvalidParams, "expected_memo_hex and expected_memo_utf8 conflict")
@@ -189,13 +207,7 @@ func (a *API) verifyPayment(req *Request) *Response {
 		blkHash = "0x" + crypto.ToHex(rcpt.BlockHash)
 	}
 
-	tipHeight := uint64(0)
-	if a.engine != nil {
-		tipHeight = a.engine.Height()
-	}
-	if storedTip, _, tErr := a.blockStore.GetTip(); tErr == nil && storedTip+1 > tipHeight {
-		tipHeight = storedTip + 1
-	}
+	tipHeight := a.effectiveTipHeight()
 	confs := txConfirmations(tipHeight, blkH)
 
 	res := &PaymentVerificationResult{
@@ -212,14 +224,11 @@ func (a *API) verifyPayment(req *Request) *Response {
 		Confirmations: confs,
 		Timestamp:     ts,
 	}
-	if len(tx.Data) > 0 {
-		res.MemoHex = "0x" + hex.EncodeToString(tx.Data)
-		res.MemoUTF8 = printableMemoUTF8(tx.Data)
-	}
+	res.MemoHex, res.MemoUTF8 = formatMemo(tx.Data)
 
 	if !rcpt.Success {
 		res.Status = "REVERTED"
-		res.Reason = fmt.Sprintf("transaction execution failed: %s", rcpt.Error)
+		res.Reason = "transaction execution failed: " + rcpt.Error
 		return okResponse(req.ID, res)
 	}
 	if tx.Type != core.TxTransfer {

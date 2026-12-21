@@ -65,11 +65,7 @@ func (a *API) call(req *Request) *Response {
 		tx.Amount = v
 	}
 	if args.Data != "" {
-		dataStr := args.Data
-		if len(dataStr) >= 2 && (dataStr[:2] == "0x" || dataStr[:2] == "0X") {
-			dataStr = dataStr[2:]
-		}
-		data, err := hex.DecodeString(dataStr)
+		data, err := hex.DecodeString(trimHexPrefix(args.Data))
 		if err != nil {
 			return errResponse(req.ID, CodeInvalidParams, "invalid call data hex: "+err.Error())
 		}
@@ -95,11 +91,7 @@ func (a *API) getTransactionReceipt(req *Request) *Response {
 	if err := json.Unmarshal(req.Params, &params); err != nil || len(params) == 0 {
 		return errResponse(req.ID, CodeInvalidParams, "params: [tx_hash hex-string]")
 	}
-	hashStr := params[0]
-	if len(hashStr) >= 2 && (hashStr[:2] == "0x" || hashStr[:2] == "0X") {
-		hashStr = hashStr[2:]
-	}
-	hash, err := crypto.HexToHash(hashStr)
+	hash, err := crypto.HexToHash(trimHexPrefix(params[0]))
 	if err != nil {
 		return errResponse(req.ID, CodeInvalidParams, "invalid hash: "+err.Error())
 	}
@@ -145,11 +137,7 @@ func (a *API) getTransactionByHash(req *Request) *Response {
 	if err := json.Unmarshal(req.Params, &params); err != nil || len(params) == 0 {
 		return errResponse(req.ID, CodeInvalidParams, "params: [tx_hash hex-string]")
 	}
-	hashStr := params[0]
-	if len(hashStr) >= 2 && (hashStr[:2] == "0x" || hashStr[:2] == "0X") {
-		hashStr = hashStr[2:]
-	}
-	hash, err := crypto.HexToHash(hashStr)
+	hash, err := crypto.HexToHash(trimHexPrefix(params[0]))
 	if err != nil {
 		return errResponse(req.ID, CodeInvalidParams, "invalid hash: "+err.Error())
 	}
@@ -160,43 +148,25 @@ func (a *API) getTransactionByHash(req *Request) *Response {
 			if blk, bErr := a.blockStore.GetBlockByHeight(blkH); bErr == nil && blk != nil {
 				ts = blk.Header.Timestamp
 			}
-			return okResponse(req.ID, &TxInfo{
-				Hash:      "0x" + crypto.ToHex(tx.Hash),
-				Type:      uint8(tx.Type),
-				Version:   tx.Version,
-				Nonce:     tx.Nonce,
-				From:      "0x" + crypto.AddressToHex(tx.From),
-				To:        "0x" + crypto.AddressToHex(tx.To),
-				Amount:    tx.Amount,
-				GasLimit:  tx.GasLimit,
-				GasPrice:  tx.GasPrice,
-				Timestamp: ts,
-				DataHex:   "0x" + hex.EncodeToString(tx.Data),
-			})
+			return okResponse(req.ID, txToInfo(tx, ts))
 		}
+		return okResponse(req.ID, nil)
 	}
 
-	height := a.engine.Height()
-	for h := uint64(0); h < height; h++ {
+	// Fallback when no persistent BlockStore is attached: bound scan to recent in-memory blocks.
+	height := a.engineHeight()
+	var start uint64
+	if height > consensus.MaxInMemoryChainBlocks {
+		start = height - consensus.MaxInMemoryChainBlocks
+	}
+	for h := start; h < height; h++ {
 		blk := a.engine.BlockByHeight(h)
 		if blk == nil {
 			continue
 		}
 		for _, tx := range blk.Txs {
 			if tx.Hash == hash {
-				return okResponse(req.ID, &TxInfo{
-					Hash:      "0x" + crypto.ToHex(tx.Hash),
-					Type:      uint8(tx.Type),
-					Version:   tx.Version,
-					Nonce:     tx.Nonce,
-					From:      "0x" + crypto.AddressToHex(tx.From),
-					To:        "0x" + crypto.AddressToHex(tx.To),
-					Amount:    tx.Amount,
-					GasLimit:  tx.GasLimit,
-					GasPrice:  tx.GasPrice,
-					Timestamp: blk.Header.Timestamp,
-					DataHex:   "0x" + hex.EncodeToString(tx.Data),
-				})
+				return okResponse(req.ID, txToInfo(tx, blk.Header.Timestamp))
 			}
 		}
 	}
@@ -205,7 +175,7 @@ func (a *API) getTransactionByHash(req *Request) *Response {
 }
 
 func (a *API) getCirculatingSupply(req *Request) *Response {
-	h := a.engine.Height()
+	h := a.engineHeight()
 	grossNano := core.CirculatingSupply(h)
 	burnedNano := a.cumulativeBurnedFees(h)
 	supplyNano := core.NetCirculatingSupply(h, burnedNano)
@@ -222,7 +192,7 @@ func (a *API) getCirculatingSupply(req *Request) *Response {
 }
 
 func (a *API) getTotalSupply(req *Request) *Response {
-	h := a.engine.Height()
+	h := a.engineHeight()
 	burnedNano := a.cumulativeBurnedFees(h)
 	netNano := core.NetCirculatingSupply(h, burnedNano)
 	shieldedNano := uint64(0)
@@ -244,7 +214,7 @@ func (a *API) getTotalSupply(req *Request) *Response {
 }
 
 func (a *API) getTokenomics(req *Request) *Response {
-	h := a.engine.Height()
+	h := a.engineHeight()
 	reward := core.BlockReward(h)
 	burnedNano := a.cumulativeBurnedFees(h)
 	circ := core.NetCirculatingSupply(h, burnedNano)
@@ -272,10 +242,12 @@ func (a *API) getTokenomics(req *Request) *Response {
 }
 
 func (a *API) getStakingInfo(req *Request) *Response {
-	h := a.engine.Height()
-	validators := a.engine.ValidatorCount()
-	if validators == 0 {
-		validators = 1
+	h := a.engineHeight()
+	validators := 1
+	if a.engine != nil {
+		if vc := a.engine.ValidatorCount(); vc > 0 {
+			validators = vc
+		}
 	}
 	return okResponse(req.ID, map[string]interface{}{
 		"height":                  h,

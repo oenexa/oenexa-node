@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -144,16 +145,16 @@ func (e *Engine) collectEvidenceLocked() []core.EquivocationEvidence {
 
 func (e *Engine) verifyEvidenceLocked(ev core.EquivocationEvidence, currentHeight uint64) error {
 	if ev.HashA == ev.HashB {
-		return fmt.Errorf("equivocation hashes are identical")
+		return errors.New("equivocation hashes are identical")
 	}
 	if ev.Height == 0 || ev.Height > currentHeight {
 		return fmt.Errorf("invalid evidence height %d", ev.Height)
 	}
 	if !e.validatorSet.Contains(ev.Voter) {
-		return fmt.Errorf("evidence voter not in validator set")
+		return errors.New("evidence voter not in validator set")
 	}
 	if e.appliedEvidence[EvidenceKey(ev)] {
-		return fmt.Errorf("duplicate equivocation evidence already applied")
+		return errors.New("duplicate equivocation evidence already applied")
 	}
 	vA := &Vote{
 		Type:      ev.VoteType,

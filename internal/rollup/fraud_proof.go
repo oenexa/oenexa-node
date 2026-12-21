@@ -208,8 +208,9 @@ func verifyBatchFraud(target *Batch, proof *FraudProof) (bool, error) {
 	}
 
 	for _, tx := range target.Transactions {
-		if err := executeL2Transfer(getAcct, setAcct, tx, target.FeeCollector); err != nil {
-			return true, nil
+		if execErr := executeL2Transfer(getAcct, setAcct, tx, target.FeeCollector); execErr != nil {
+			// Invalid L2 tx execution against a verified pre-state proves the batch is fraudulent.
+			return true, nil //nolint:nilerr // execution failure is positive fraud evidence, not a verifier error
 		}
 	}
 

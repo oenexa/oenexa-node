@@ -130,12 +130,7 @@ func writeSSEBlock(w http.ResponseWriter, flusher http.Flusher, info *BlockInfo)
 
 // handleEventsSSE streams committed blocks over Server-Sent Events (GET /api/events).
 func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
-	if origin := s.allowOriginHeader(r.Header.Get("Origin")); origin != "" {
-		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Vary", "Origin")
-	}
-	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+	s.applyCORSHeaders(w, r, "GET, OPTIONS", "Content-Type, Authorization")
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusOK)
 		return

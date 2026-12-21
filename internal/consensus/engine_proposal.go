@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"math/bits"
@@ -39,7 +40,7 @@ func (e *Engine) ProcessProposal(blk *core.Block) error {
 			blk.VerifyValidatorSig(other.PublicKey) == nil {
 			return ErrWrongRoundProposer
 		}
-		return fmt.Errorf("invalid proposer")
+		return errors.New("invalid proposer")
 	}
 
 	// Mandatory cryptographic signature verification for EVERY proposer (local or remote).
@@ -56,7 +57,7 @@ func (e *Engine) ProcessProposal(blk *core.Block) error {
 		return fmt.Errorf("missing parent block at height %d", height-1)
 	}
 	if blk.Header.PrevHash != prev.Hash {
-		return fmt.Errorf("invalid parent block hash")
+		return errors.New("invalid parent block hash")
 	}
 	if blk.Header.Timestamp <= prev.Header.Timestamp {
 		return fmt.Errorf("block timestamp %d not after parent timestamp %d", blk.Header.Timestamp, prev.Header.Timestamp)
@@ -91,7 +92,7 @@ func (e *Engine) ProcessProposal(blk *core.Block) error {
 	}
 	expectedMerkle := core.ComputeMerkleRoot(txHashes)
 	if expectedMerkle != blk.Header.MerkleRoot {
-		return fmt.Errorf("invalid transactions merkle root")
+		return errors.New("invalid transactions merkle root")
 	}
 
 	// Speculative dry-run state transition using PreviewRoot (never writes LevelDB!).
@@ -112,7 +113,7 @@ func (e *Engine) ProcessProposal(blk *core.Block) error {
 		var c3 uint64
 		totalTip, c3 = bits.Add64(totalTip, result.ValidatorTip, 0)
 		if c1 != 0 || c2 != 0 || c3 != 0 || totalGas > core.BlockGasLimit {
-			return fmt.Errorf("block gas limit or fee accumulator overflow")
+			return errors.New("block gas limit or fee accumulator overflow")
 		}
 	}
 
@@ -130,13 +131,13 @@ func (e *Engine) ProcessProposal(blk *core.Block) error {
 	reward := core.BlockReward(height)
 	income, carry := bits.Add64(totalTip, reward, 0)
 	if carry != 0 {
-		return fmt.Errorf("validator income overflow")
+		return errors.New("validator income overflow")
 	}
 	if income > 0 {
 		valAcc := snap.GetAccount(proposer.Address)
 		newBal, c2 := bits.Add64(valAcc.Balance, income, 0)
 		if c2 != 0 {
-			return fmt.Errorf("validator balance overflow")
+			return errors.New("validator balance overflow")
 		}
 		valAcc.Balance = newBal
 		snap.SetAccount(proposer.Address, valAcc)
@@ -187,7 +188,7 @@ func (e *Engine) hasPolkaSinceLocked(hash [crypto.HashSize]byte) bool {
 
 func (e *Engine) replayProposalStateWithResultsLocked(blk *core.Block) (*state.DB, []*state.TxResult, error) {
 	if blk == nil || blk.Header.Height == 0 || blk.Header.Height > e.heightLocked() {
-		return nil, nil, fmt.Errorf("invalid proposal block for replay")
+		return nil, nil, errors.New("invalid proposal block for replay")
 	}
 	prev := e.blockByHeightLocked(blk.Header.Height - 1)
 	if prev == nil {
@@ -206,26 +207,26 @@ func (e *Engine) replayProposalStateWithResultsLocked(blk *core.Block) (*state.D
 		totalGas += result.GasUsed
 		totalTip += result.ValidatorTip
 		if totalGas > core.BlockGasLimit {
-			return nil, nil, fmt.Errorf("block gas limit exceeded")
+			return nil, nil, errors.New("block gas limit exceeded")
 		}
 	}
 	reward := core.BlockReward(blk.Header.Height)
 	income, carry := bits.Add64(totalTip, reward, 0)
 	if carry != 0 {
-		return nil, nil, fmt.Errorf("validator income overflow")
+		return nil, nil, errors.New("validator income overflow")
 	}
 	if income > 0 {
 		valAcc := snap.GetAccount(blk.Header.ValidatorAddr)
 		newBal, c2 := bits.Add64(valAcc.Balance, income, 0)
 		if c2 != 0 {
-			return nil, nil, fmt.Errorf("validator balance overflow")
+			return nil, nil, errors.New("validator balance overflow")
 		}
 		valAcc.Balance = newBal
 		snap.SetAccount(blk.Header.ValidatorAddr, valAcc)
 	}
 	applyEvidenceSlashing(snap, blk.Evidence)
 	if snap.PreviewRoot() != blk.Header.StateRoot {
-		return nil, nil, fmt.Errorf("replayed state root mismatch")
+		return nil, nil, errors.New("replayed state root mismatch")
 	}
 	return snap, results, nil
 }
@@ -283,13 +284,13 @@ func (e *Engine) buildBlockWithResults(height uint64) (*core.Block, *state.DB, [
 	reward := core.BlockReward(height)
 	income, carry := bits.Add64(totalTip, reward, 0)
 	if carry != 0 {
-		return nil, nil, nil, fmt.Errorf("validator income overflow")
+		return nil, nil, nil, errors.New("validator income overflow")
 	}
 	if income > 0 {
 		validator := snap.GetAccount(e.validatorAddr)
 		newBal, c2 := bits.Add64(validator.Balance, income, 0)
 		if c2 != 0 {
-			return nil, nil, nil, fmt.Errorf("validator balance overflow")
+			return nil, nil, nil, errors.New("validator balance overflow")
 		}
 		validator.Balance = newBal
 		snap.SetAccount(e.validatorAddr, validator)

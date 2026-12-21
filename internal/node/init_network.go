@@ -83,7 +83,7 @@ func (n *Node) initUpgrade(validators []*consensus.Validator) error {
 		clean := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(pkHex), "0x"), "0X")
 		pk, err := hex.DecodeString(clean)
 		if err != nil || len(pk) != crypto.PublicKeySize {
-			return fmt.Errorf("invalid upgrade.trusted_release_pubkeys entry")
+			return errors.New("invalid upgrade.trusted_release_pubkeys entry")
 		}
 		trustedRelKeys = append(trustedRelKeys, pk)
 	}

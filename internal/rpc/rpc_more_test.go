@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -165,7 +165,7 @@ func TestRPCServer_Batch_Misc(t *testing.T) {
 type errReader struct{}
 
 func (errReader) Read(p []byte) (n int, err error) {
-	return 0, fmt.Errorf("simulated read error")
+	return 0, errors.New("simulated read error")
 }
 func (errReader) Close() error { return nil }
 

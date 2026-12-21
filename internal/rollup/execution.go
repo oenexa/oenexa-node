@@ -66,19 +66,20 @@ func executeL2Transfer(
 	var updatedCollector *state.Account
 	zeroAddr := [crypto.AddressSize]byte{}
 	if gasFee > 0 && feeCollector != zeroAddr {
-		if feeCollector == tx.From {
+		switch {
+		case feeCollector == tx.From:
 			nb, c3 := bits.Add64(sender.Balance, gasFee, 0)
 			if c3 != 0 {
 				return errors.New("fee collector balance overflow")
 			}
 			sender.Balance = nb
-		} else if updatedRecv != nil && feeCollector == tx.To {
+		case updatedRecv != nil && feeCollector == tx.To:
 			nb, c3 := bits.Add64(updatedRecv.Balance, gasFee, 0)
 			if c3 != 0 {
 				return errors.New("fee collector balance overflow")
 			}
 			updatedRecv.Balance = nb
-		} else {
+		default:
 			coll := getAcct(feeCollector)
 			nb, c3 := bits.Add64(coll.Balance, gasFee, 0)
 			if c3 != 0 {
