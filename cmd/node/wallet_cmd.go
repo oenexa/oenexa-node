@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -34,7 +35,7 @@ var walletNewCmd = &cobra.Command{
 
 		password := resolvePassword()
 		if password == "" {
-			return fmt.Errorf("password required (--password or ONXC_PASSWORD env var)")
+			return errors.New("password required (--password or ONXC_PASSWORD env var)")
 		}
 
 		ksPath := resolvePath(cfg.Node.DataDir, cfg.Node.KeystoreFile)
@@ -101,7 +102,7 @@ var walletShieldCmd = &cobra.Command{
 	Short: "Deposit transparent ONXC into the shielded pool",
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		if flagShieldAmount == 0 {
-			return fmt.Errorf("--amount must be > 0 (in nano-ONXC)")
+			return errors.New("--amount must be > 0 (in nano-ONXC)")
 		}
 		w, err := unlockKeystore()
 		if err != nil {
@@ -120,7 +121,7 @@ var walletShieldCmd = &cobra.Command{
 		if flagShieldZAddr != "" {
 			decoded, err := hex.DecodeString(strings.TrimPrefix(flagShieldZAddr, "0x"))
 			if err != nil || len(decoded) == 0 {
-				return fmt.Errorf("invalid --zaddr ML-KEM-768 public key hex")
+				return errors.New("invalid --zaddr ML-KEM-768 public key hex")
 			}
 			recipientPK = decoded
 		}
@@ -134,7 +135,7 @@ var walletShieldCmd = &cobra.Command{
 			return fmt.Errorf("encrypt shielded note with ML-KEM-768: %w", err)
 		}
 
-		nonce := resolveTxNonce(cmd, "nonce", flagShieldNonce, w.Address)
+		nonce := resolveTxNonce(cmd, flagShieldNonce, w.Address)
 		baseFee := resolveTxBaseFee()
 
 		tx := core.NewShield(w.Address, w.PublicKey, nonce, flagShieldAmount, baseFee, note.Commitment(), encNote)
@@ -159,10 +160,10 @@ var walletUnshieldCmd = &cobra.Command{
 	Short: "Withdraw shielded ONXC into a transparent address",
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		if flagShieldAmount == 0 {
-			return fmt.Errorf("--amount must be > 0 (in nano-ONXC)")
+			return errors.New("--amount must be > 0 (in nano-ONXC)")
 		}
 		if flagUnshieldTo == "" {
-			return fmt.Errorf("--to address required")
+			return errors.New("--to address required")
 		}
 		toAddr, err := crypto.HexToAddress(flagUnshieldTo)
 		if err != nil {
@@ -183,7 +184,7 @@ var walletUnshieldCmd = &cobra.Command{
 		if flagUnshieldNull != "" {
 			decoded, err := hex.DecodeString(strings.TrimPrefix(flagUnshieldNull, "0x"))
 			if err != nil || len(decoded) != crypto.HashSize {
-				return fmt.Errorf("--nullifier must be a 32-byte hex string")
+				return errors.New("--nullifier must be a 32-byte hex string")
 			}
 			copy(nf[:], decoded)
 		} else {
@@ -195,7 +196,7 @@ var walletUnshieldCmd = &cobra.Command{
 			nf = shielded.ComputeNullifier(w.PrivateKey, rho, cm)
 		}
 
-		nonce := resolveTxNonce(cmd, "nonce", flagShieldNonce, w.Address)
+		nonce := resolveTxNonce(cmd, flagShieldNonce, w.Address)
 		baseFee := resolveTxBaseFee()
 
 		tx := core.NewUnshield(toAddr, w.PublicKey, nonce, flagShieldAmount, baseFee, nf, nil)
@@ -227,7 +228,7 @@ var walletExportVKCmd = &cobra.Command{
 		}
 		password := resolvePassword()
 		if password == "" {
-			return fmt.Errorf("password required (--password or ONXC_PASSWORD env var)")
+			return errors.New("password required (--password or ONXC_PASSWORD env var)")
 		}
 		ksPath := resolvePath(cfg.Node.DataDir, cfg.Node.KeystoreFile)
 		w, err := keystore.Decrypt(ksPath, password)

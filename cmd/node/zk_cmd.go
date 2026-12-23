@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha3"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,7 +28,7 @@ var zkCmd = &cobra.Command{
 
 func runZKVerifyKeys(dir, pinSHA3 string) (shieldDigest, rollupDigest string, hasRollup bool, err error) {
 	if strings.TrimSpace(dir) == "" {
-		return "", "", false, fmt.Errorf("--dir is required")
+		return "", "", false, errors.New("--dir is required")
 	}
 	vks, err := zk.LoadShieldedVerifyingKeys(dir, pinSHA3)
 	if err != nil {
@@ -56,7 +57,7 @@ func runZKVerifyKeys(dir, pinSHA3 string) (shieldDigest, rollupDigest string, ha
 
 func runZKSetupDev(outDir string, includeRollup bool) (shieldDigest, rollupDigest string, err error) {
 	if strings.TrimSpace(outDir) == "" {
-		return "", "", fmt.Errorf("--out is required")
+		return "", "", errors.New("--out is required")
 	}
 	keys, err := zk.SetupDevShieldedKeys()
 	if err != nil {

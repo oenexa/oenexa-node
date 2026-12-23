@@ -144,7 +144,7 @@ var _ = Describe("Transaction Lifecycle", func() {
 			Expect(tx.Version).To(Equal(uint8(1)))
 			Expect(tx.Type).To(Equal(core.TxTransfer))
 			Expect(tx.Nonce).To(Equal(uint64(7)))
-			Expect(tx.Amount).To(Equal(uint64(250 * core.OneONXC)))
+			Expect(tx.Amount).To(Equal(250 * core.OneONXC))
 			Expect(tx.GasLimit).To(Equal(core.GasTransfer))
 			Expect(tx.GasPrice).To(Equal(core.MinGasPrice))
 			Expect(tx.From).To(Equal(senderWallet.Address))

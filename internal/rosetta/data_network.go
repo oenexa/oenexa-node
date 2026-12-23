@@ -32,12 +32,12 @@ func (h *Handler) handleNetworkStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	height := h.engine.Height()
+	height := h.engineHeight()
 	var currentBlk *core.Block
 	if height > 0 {
-		currentBlk = h.engine.BlockByHeight(height - 1)
+		currentBlk = h.lookupBlockByHeight(height - 1)
 	}
-	genesisBlk := h.engine.BlockByHeight(0)
+	genesisBlk := h.lookupBlockByHeight(0)
 
 	var curIndex int64
 	var curHash string

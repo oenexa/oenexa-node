@@ -91,7 +91,7 @@ func (h *Handler) handleConstructionMetadata(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
-	baseFee := uint64(core.InitialBaseFee)
+	baseFee := core.InitialBaseFee
 	if h.engine != nil {
 		if tipH := h.engine.Height(); tipH > 0 {
 			if tip := h.engine.BlockByHeight(tipH - 1); tip != nil && tip.Header.BaseFee > 0 {

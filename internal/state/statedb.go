@@ -173,8 +173,10 @@ func (s *DB) GetAccount(addr [crypto.AddressSize]byte) *Account {
 	// 3. Hydrate from flat AccountDB backend.
 	backend := s.trie.BackendRef()
 	if backend != nil {
-		accPrefix := []byte("acct:")
-		flatKey := append(accPrefix, valHash[:]...)
+		const prefix = "acct:"
+		flatKey := make([]byte, len(prefix)+len(valHash))
+		copy(flatKey, prefix)
+		copy(flatKey[len(prefix):], valHash[:])
 		data, err := backend.Get(flatKey)
 		if err == nil && len(data) > 0 {
 			return DeserializeAccount(data)

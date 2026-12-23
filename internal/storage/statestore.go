@@ -4,6 +4,7 @@ package storage
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -239,7 +240,7 @@ func (s *StateStore) SaveState(st *state.DB) error {
 		prevCommitCount = binary.BigEndian.Uint32(rawCnt)
 	}
 	if len(commitments) > math.MaxUint32 {
-		return fmt.Errorf("state store: commitment tree size overflow")
+		return errors.New("state store: commitment tree size overflow")
 	}
 	newCommitCount := uint32(len(commitments)) // #nosec G115 -- checked <= MaxUint32
 	if newCommitCount < prevCommitCount {
@@ -336,7 +337,7 @@ func (s *StateStore) LoadState() (*state.DB, error) {
 	var commitItems []commitItem
 	if err := s.db.IterPrefix(keyPrefixShieldedCommit, func(key, val []byte) error {
 		if len(key) != len(keyPrefixShieldedCommit)+4 || len(val) != 32 {
-			return fmt.Errorf("corrupt shielded commitment record")
+			return errors.New("corrupt shielded commitment record")
 		}
 		var cm [32]byte
 		copy(cm[:], val)

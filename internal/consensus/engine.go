@@ -219,14 +219,15 @@ func (e *Engine) appendChainLocked(blk *core.Block) {
 		return
 	}
 	expected := e.heightLocked()
-	if blk.Header.Height == expected {
+	switch {
+	case blk.Header.Height == expected:
 		e.chain = append(e.chain, blk)
-	} else if blk.Header.Height > expected {
+	case blk.Header.Height > expected:
 		for e.heightLocked() <= blk.Header.Height {
 			e.chain = append(e.chain, nil)
 		}
 		e.chain[blk.Header.Height-e.chainBase] = blk
-	} else if blk.Header.Height >= e.chainBase {
+	case blk.Header.Height >= e.chainBase:
 		e.chain[blk.Header.Height-e.chainBase] = blk
 	}
 

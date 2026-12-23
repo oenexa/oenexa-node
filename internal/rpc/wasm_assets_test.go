@@ -79,4 +79,15 @@ func TestRPC_ServesWhitelistedWasmWalletAssets(t *testing.T) {
 	if rPost.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405 for POST /wasm/onx-wallet.wasm, got %d", rPost.StatusCode)
 	}
+
+	// 5. Missing asset directory fails closed with 404
+	srv.SetWasmDir(filepath.Join(wasmDir, "missing-subdir"))
+	rMissing, err := http.Get(ts.URL + "/wasm/onx-wallet.wasm")
+	if err != nil {
+		t.Fatalf("GET missing wasm dir: %v", err)
+	}
+	_ = rMissing.Body.Close()
+	if rMissing.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing wasm dir, got %d", rMissing.StatusCode)
+	}
 }

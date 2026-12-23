@@ -10,7 +10,7 @@ import (
 // getQuantumSecurityReport handles onxc_getQuantumSecurityReport and onxc_getConsensusStatus.
 // It exposes verified post-quantum cryptographic parameters, consensus status, and anti-MEV telemetry.
 func (a *API) getQuantumSecurityReport(req *Request) *Response {
-	height := a.engine.Height()
+	height := a.engineHeight()
 	var valAddr string
 	activeVals := 1
 	if a.engine != nil {
@@ -40,7 +40,7 @@ func (a *API) getQuantumSecurityReport(req *Request) *Response {
 		ValidatorConsensusState: "HEALTHY_BFT_POS",
 		ActiveValidators:        activeVals,
 		ValidatorAddress:        valAddr,
-		MempoolSize:             a.pool.Len(),
+		MempoolSize:             a.poolLen(),
 		MempoolCapacity:         mempool.DefaultMaxSize,
 		AntiMevProtection:       true,
 		DynamicFeeEviction:      true,

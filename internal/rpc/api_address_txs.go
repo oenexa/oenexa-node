@@ -1,7 +1,6 @@
 package rpc
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"strconv"
 
@@ -59,16 +58,9 @@ func (a *API) getAddressTransactions(req *Request) *Response {
 		}
 	}
 
-	tipHeight := uint64(0)
-	if a.engine != nil {
-		tipHeight = a.engine.Height()
-	}
-
+	tipHeight := a.effectiveTipHeight()
 	items := make([]*AddressTxItem, 0, limit)
 	if a.blockStore != nil {
-		if storedTip, _, tErr := a.blockStore.GetTip(); tErr == nil && storedTip+1 > tipHeight {
-			tipHeight = storedTip + 1
-		}
 		indexed, idxErr := a.blockStore.GetTransactionsByAddress(addr, limit)
 		if idxErr != nil {
 			return errResponse(req.ID, CodeInternalError, "query address transactions: "+idxErr.Error())
@@ -144,9 +136,6 @@ func buildAddressTxItem(
 	if blkHash != crypto.ZeroHash {
 		item.BlockHash = "0x" + crypto.ToHex(blkHash)
 	}
-	if len(tx.Data) > 0 {
-		item.MemoHex = "0x" + hex.EncodeToString(tx.Data)
-		item.MemoUTF8 = printableMemoUTF8(tx.Data)
-	}
+	item.MemoHex, item.MemoUTF8 = formatMemo(tx.Data)
 	return item
 }

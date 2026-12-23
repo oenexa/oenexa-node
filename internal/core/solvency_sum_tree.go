@@ -195,7 +195,7 @@ func (tree *SolvencySumTree) GenerateProof(accountID string) (*SolvencySumProof,
 			Sum:  new(big.Int).Set(siblingNode.Sum),
 		})
 		proof.IsLeft = append(proof.IsLeft, isLeft)
-		currIdx = currIdx / 2
+		currIdx /= 2
 	}
 
 	return proof, nil

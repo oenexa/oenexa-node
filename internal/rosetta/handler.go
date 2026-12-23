@@ -3,6 +3,7 @@ package rosetta
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/oenexa/oenexa/internal/consensus"
 	"github.com/oenexa/oenexa/internal/core"
+	"github.com/oenexa/oenexa/internal/crypto"
 	"github.com/oenexa/oenexa/internal/mempool"
 	"github.com/oenexa/oenexa/internal/state"
 	"github.com/oenexa/oenexa/internal/storage"
@@ -170,10 +172,18 @@ func (h *Handler) writeError(w http.ResponseWriter, rosettaErr *Error) {
 	h.writeJSON(w, status, rosettaErr)
 }
 
+const maxRosettaRequestBody = 4 << 20 // 4 MiB
+
 func readBody(r *http.Request, target interface{}) error {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if r == nil || r.Body == nil {
+		return errors.New("empty request body")
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxRosettaRequestBody+1))
 	if err != nil {
 		return err
+	}
+	if len(body) > maxRosettaRequestBody {
+		return errors.New("request body exceeds maximum allowed size")
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
@@ -181,7 +191,51 @@ func readBody(r *http.Request, target interface{}) error {
 }
 
 func (h *Handler) checkNetwork(net NetworkIdentifier) bool {
+	if h == nil {
+		return false
+	}
 	return strings.EqualFold(net.Blockchain, h.blockchain) && strings.EqualFold(net.Network, h.network)
+}
+
+func (h *Handler) engineHeight() uint64 {
+	if h == nil || h.engine == nil {
+		return 0
+	}
+	return h.engine.Height()
+}
+
+func (h *Handler) lookupBlockByHeight(height uint64) *core.Block {
+	if h == nil {
+		return nil
+	}
+	if h.engine != nil {
+		if blk := h.engine.BlockByHeight(height); blk != nil {
+			return blk
+		}
+	}
+	if h.blockStore != nil {
+		if stored, err := h.blockStore.GetBlockByHeight(height); err == nil {
+			return stored
+		}
+	}
+	return nil
+}
+
+func (h *Handler) lookupBlockByHash(hash [crypto.HashSize]byte) *core.Block {
+	if h == nil {
+		return nil
+	}
+	if h.engine != nil {
+		if blk := h.engine.BlockByHash(hash); blk != nil {
+			return blk
+		}
+	}
+	if h.blockStore != nil {
+		if stored, err := h.blockStore.GetBlock(hash); err == nil {
+			return stored
+		}
+	}
+	return nil
 }
 
 // safeHeightToInt64 converts a uint64 block height to int64 without wrap-around.

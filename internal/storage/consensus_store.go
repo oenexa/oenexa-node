@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/syndtr/goleveldb/leveldb"
@@ -28,7 +29,7 @@ func (s *StateStore) LoadConsensusSnapshot() ([]byte, error) {
 	}
 	raw, err := s.db.Get(keyConsensusSnapshot)
 	if err != nil {
-		if err == leveldb.ErrNotFound {
+		if errors.Is(err, leveldb.ErrNotFound) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("state store load consensus snapshot: %w", err)

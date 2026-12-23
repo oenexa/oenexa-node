@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,7 +18,7 @@ import (
 // BackupNodeData creates checksummed point-in-time snapshots of both block and state databases inside dstDir.
 func BackupNodeData(cfg *config.Config, dstDir string) error {
 	if cfg == nil {
-		return fmt.Errorf("nil config")
+		return errors.New("nil config")
 	}
 	if err := os.MkdirAll(dstDir, 0o700); err != nil {
 		return fmt.Errorf("create backup directory: %w", err)
@@ -51,7 +52,7 @@ func BackupNodeData(cfg *config.Config, dstDir string) error {
 // RestoreNodeData verifies SHA-3-256 backup checksums and restores both block and state databases.
 func RestoreNodeData(srcDir string, cfg *config.Config) error {
 	if cfg == nil {
-		return fmt.Errorf("nil config")
+		return errors.New("nil config")
 	}
 	blocksDir := resolveDataPath(cfg.Node.DataDir, cfg.Storage.BlocksDir)
 	stateDir := resolveDataPath(cfg.Node.DataDir, cfg.Storage.StateDir)
@@ -68,7 +69,7 @@ func RestoreNodeData(srcDir string, cfg *config.Config) error {
 // VerifyNodeData runs offline integrity verification over block hashes, parent links, and tip state root.
 func VerifyNodeData(cfg *config.Config) error {
 	if cfg == nil {
-		return fmt.Errorf("nil config")
+		return errors.New("nil config")
 	}
 	blocksDir := resolveDataPath(cfg.Node.DataDir, cfg.Storage.BlocksDir)
 	stateDir := resolveDataPath(cfg.Node.DataDir, cfg.Storage.StateDir)
@@ -122,7 +123,7 @@ func VerifyNodeData(cfg *config.Config) error {
 // validates deterministic state execution against committed block headers.
 func ReindexNodeData(cfg *config.Config) (uint64, error) {
 	if cfg == nil {
-		return 0, fmt.Errorf("nil config")
+		return 0, errors.New("nil config")
 	}
 	blocksDir := resolveDataPath(cfg.Node.DataDir, cfg.Storage.BlocksDir)
 	bdb, err := storage.Open(blocksDir)
@@ -166,7 +167,7 @@ func ReindexNodeData(cfg *config.Config) (uint64, error) {
 // PruneNodeData removes historical blocks older than retainBlocks behind tip while keeping genesis (0).
 func PruneNodeData(cfg *config.Config, retainBlocks uint64) (int, error) {
 	if cfg == nil {
-		return 0, fmt.Errorf("nil config")
+		return 0, errors.New("nil config")
 	}
 	if retainBlocks == 0 {
 		retainBlocks = cfg.Storage.RetainBlocks

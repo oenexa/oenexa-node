@@ -107,8 +107,8 @@ func TestPhase4_DelegationSyncEpochRebalanceAndSnapshotRestore(t *testing.T) {
 	})
 	dm := NewDelegationManager(vs, 50)
 
-	stakeAmt := uint64(3_500 * core.OneONXC) // +3 votes at DefaultStakePerVote (1000 ONXC)
-	unstakeAmt := uint64(1_000 * core.OneONXC)
+	stakeAmt := 3_500 * core.OneONXC // +3 votes at DefaultStakePerVote (1000 ONXC)
+	unstakeAmt := 1_000 * core.OneONXC
 
 	blk1 := &core.Block{
 		Header: core.BlockHeader{Height: 1},

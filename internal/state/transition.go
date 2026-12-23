@@ -98,7 +98,8 @@ func ApplyTransaction(
 
 	switch tx.Type {
 	case core.TxTransfer:
-		gasUsed, execErr = applyTransfer(st, tx)
+		gasUsed = core.GasTransfer
+		execErr = applyTransfer(st, tx)
 
 	case core.TxDeploy:
 		gasUsed, returnData, execErr = applyDeploy(st, tx, execVM, intrinsic)
@@ -107,19 +108,24 @@ func ApplyTransaction(
 		gasUsed, returnData, execErr = applyCall(st, tx, execVM, tx.GasLimit-intrinsic, intrinsic)
 
 	case core.TxStake:
-		gasUsed, execErr = applyStake(st, tx)
+		gasUsed = core.GasStake
+		execErr = applyStake(st, tx)
 
 	case core.TxUnstake:
-		gasUsed, execErr = applyUnstake(st, tx)
+		gasUsed = core.GasUnstake
+		execErr = applyUnstake(st, tx)
 
 	case core.TxShield:
-		gasUsed, execErr = applyShield(st, tx)
+		gasUsed = core.GasShield
+		execErr = applyShield(st, tx)
 
 	case core.TxUnshield:
-		gasUsed, execErr = applyUnshield(st, tx)
+		gasUsed = core.GasUnshield
+		execErr = applyUnshield(st, tx)
 
 	case core.TxShieldedTransfer:
-		gasUsed, execErr = applyShieldedTransfer(st, tx)
+		gasUsed = core.GasShieldedTransfer
+		execErr = applyShieldedTransfer(st, tx)
 
 	default:
 		gasUsed = intrinsic
@@ -174,19 +180,19 @@ func ApplyTransaction(
 // Transfer
 // ─────────────────────────────────────────────────────────────────────────────
 
-func applyTransfer(st *DB, tx *core.Transaction) (uint64, error) {
+func applyTransfer(st *DB, tx *core.Transaction) error {
 	sender := st.GetAccount(tx.From)
 	if sender.Balance < tx.Amount {
-		return core.GasTransfer, errors.New("insufficient balance for transfer")
+		return errors.New("insufficient balance for transfer")
 	}
 	if tx.From == tx.To {
-		return core.GasTransfer, nil
+		return nil
 	}
 
 	recipient := st.GetAccount(tx.To)
 	newBal, carry := bits.Add64(recipient.Balance, tx.Amount, 0)
 	if carry != 0 {
-		return core.GasTransfer, errors.New("integer overflow in transfer recipient balance")
+		return errors.New("integer overflow in transfer recipient balance")
 	}
 
 	sender.Balance -= tx.Amount
@@ -195,7 +201,7 @@ func applyTransfer(st *DB, tx *core.Transaction) (uint64, error) {
 	recipient.Balance = newBal
 	st.SetAccount(tx.To, recipient)
 
-	return core.GasTransfer, nil
+	return nil
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

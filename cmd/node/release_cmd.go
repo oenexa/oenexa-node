@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -34,7 +35,7 @@ var releaseCmd = &cobra.Command{
 
 func runReleaseChecksum(filePath, outPath string, write bool) (digestHex, writtenPath string, err error) {
 	if strings.TrimSpace(filePath) == "" {
-		return "", "", fmt.Errorf("--file is required")
+		return "", "", errors.New("--file is required")
 	}
 	if !write {
 		digestHex, err = upgrade.ComputeFileHash(filePath)
@@ -45,10 +46,10 @@ func runReleaseChecksum(filePath, outPath string, write bool) (digestHex, writte
 
 func runReleaseSign(filePath, sigOutPath string, writeSHA3 bool, signer *crypto.Wallet) (digestHex, sigPath, shaPath, pubHex string, err error) {
 	if strings.TrimSpace(filePath) == "" {
-		return "", "", "", "", fmt.Errorf("--file is required")
+		return "", "", "", "", errors.New("--file is required")
 	}
 	if signer == nil {
-		return "", "", "", "", fmt.Errorf("unlocked maintainer wallet is required")
+		return "", "", "", "", errors.New("unlocked maintainer wallet is required")
 	}
 	if writeSHA3 {
 		_, shaPath, err = upgrade.WriteChecksumFile(filePath, "")
@@ -65,7 +66,7 @@ func runReleaseSign(filePath, sigOutPath string, writeSHA3 bool, signer *crypto.
 
 func runReleaseVerify(filePath, shaPath, sigPath string, pubKeyArgs, configKeys []string) (string, error) {
 	if strings.TrimSpace(filePath) == "" {
-		return "", fmt.Errorf("--file is required")
+		return "", errors.New("--file is required")
 	}
 	rawKeys := pubKeyArgs
 	if len(rawKeys) == 0 {

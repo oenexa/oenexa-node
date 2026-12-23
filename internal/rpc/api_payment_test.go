@@ -230,3 +230,92 @@ func TestRPC_VerifyPaymentAndAddressTransactions(t *testing.T) {
 		t.Fatalf("expected confirmed payment tx second with memo, got %+v", items[1])
 	}
 }
+
+func assertRPCErrorCode(t *testing.T, ts *httptest.Server, method string, params interface{}, wantCode int) {
+	t.Helper()
+	body, _ := json.Marshal(map[string]interface{}{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  method,
+		"params":  params,
+	})
+	resp, err := http.Post(ts.URL, "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("http post %s: %v", method, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var out struct {
+		Error *struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode %s error: %v", method, err)
+	}
+	if out.Error == nil || out.Error.Code != wantCode {
+		t.Fatalf("%s expected error code %d, got %+v", method, wantCode, out.Error)
+	}
+}
+
+func TestRPC_VerifyPaymentStrictValidationAndMissingTx(t *testing.T) {
+	ts, _, merchant, _, _ := buildPaymentTestNode(t)
+	validHash := "0x" + hex.EncodeToString(bytes.Repeat([]byte{0xab}, 32))
+	zeroHash := "0x" + hex.EncodeToString(make([]byte, 32))
+	validTo := "0x" + crypto.AddressToHex(merchant.Address)
+	zeroTo := "0x" + hex.EncodeToString(make([]byte, crypto.AddressSize))
+
+	// Zero tx_hash must fail closed with InvalidParams.
+	assertRPCErrorCode(t, ts, "onxc_verifyPayment", []interface{}{map[string]interface{}{
+		"tx_hash":     zeroHash,
+		"expected_to": validTo,
+	}}, -32602)
+
+	// Zero expected_to must fail closed with InvalidParams.
+	assertRPCErrorCode(t, ts, "onxc_verifyPayment", []interface{}{map[string]interface{}{
+		"tx_hash":     validHash,
+		"expected_to": zeroTo,
+	}}, -32602)
+
+	// Oversized expected_memo_utf8 exceeding MaxTxDataSize must be rejected.
+	assertRPCErrorCode(t, ts, "onxc_verifyPayment", []interface{}{map[string]interface{}{
+		"tx_hash":            validHash,
+		"expected_to":        validTo,
+		"expected_memo_utf8": string(bytes.Repeat([]byte("a"), core.MaxTxDataSize+1)),
+	}}, -32602)
+
+	// Unindexed hash lookup with attached blockStore returns empty/null result without error.
+	raw := rpcCallRaw(t, ts, "onxc_getTransactionByHash", []interface{}{validHash})
+	if trimmed := string(bytes.TrimSpace(raw)); trimmed != "" && trimmed != "null" {
+		t.Fatalf("expected empty/null result for unknown tx hash, got %q", trimmed)
+	}
+}
+
+func TestRPC_NilSubsystemGuardsFailCleanly(t *testing.T) {
+	api := rpc.NewAPI(nil, nil, nil, nil, nil, "test")
+	for _, method := range []string{
+		"onxc_chainInfo",
+		"onxc_blockHeight",
+		"onxc_getQuantumSecurityReport",
+		"onxc_getCirculatingSupply",
+		"onxc_getTotalSupply",
+		"onxc_getTokenomics",
+		"onxc_getStakingInfo",
+		"onxc_gasPrice",
+	} {
+		resp := api.Dispatch(&rpc.Request{JSONRPC: "2.0", ID: json.RawMessage("1"), Method: method})
+		if resp == nil || resp.Error != nil {
+			t.Fatalf("%s with nil subsystems returned unexpected error: %+v", method, resp)
+		}
+	}
+	for _, method := range []string{"onxc_getBalance", "onxc_getTransactionCount", "onxc_sendRawTransaction"} {
+		resp := api.Dispatch(&rpc.Request{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage("1"),
+			Method:  method,
+			Params:  json.RawMessage(`["0x00"]`),
+		})
+		if resp == nil || resp.Error == nil {
+			t.Fatalf("%s with nil state/pool should return JSON-RPC error", method)
+		}
+	}
+}

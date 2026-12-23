@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -47,7 +48,7 @@ func newZKAuditCmd() *cobra.Command {
 				}
 			}
 			if !report.AllPassed {
-				return fmt.Errorf("one or more automated R1CS soundness probes failed")
+				return errors.New("one or more automated R1CS soundness probes failed")
 			}
 			return nil
 		},
@@ -64,7 +65,7 @@ func newZKMPCAttestAuditCmd() *cobra.Command {
 		Short: "Attach an ML-DSA-65 external cryptographic audit signature to a ceremony manifest",
 		RunE: func(_ *cobra.Command, _ []string) error {
 			if strings.TrimSpace(manPath) == "" {
-				return fmt.Errorf("--manifest is required")
+				return errors.New("--manifest is required")
 			}
 			m, err := zk.LoadCeremonyManifest(manPath)
 			if err != nil {
@@ -83,7 +84,7 @@ func newZKMPCAttestAuditCmd() *cobra.Command {
 				privHex = strings.TrimSpace(string(b))
 			}
 			if privHex == "" {
-				return fmt.Errorf("either --privkey-file or ONX_AUDIT_PRIVKEY_HEX is required")
+				return errors.New("either --privkey-file or ONX_AUDIT_PRIVKEY_HEX is required")
 			}
 			privRaw, err := decodeStrictHex(privHex, crypto.PrivateKeySize, "auditor privkey")
 			if err != nil {
@@ -122,7 +123,7 @@ func newZKMPCVerifyCeremonyCmd() *cobra.Command {
 		Short: "Verify R1CS digests, MPC summaries, VerifyingKeys, and optional audit attestations",
 		RunE: func(_ *cobra.Command, _ []string) error {
 			if strings.TrimSpace(dir) == "" {
-				return fmt.Errorf("--dir is required")
+				return errors.New("--dir is required")
 			}
 			targetMan := filepath.Join(dir, zk.DefaultCeremonyManifestFile)
 			if strings.TrimSpace(manPath) != "" {

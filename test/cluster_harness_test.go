@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,11 +37,13 @@ type clusterNode struct {
 	p2pNode    *p2p.Node
 	syncer     *chainsync.Syncer
 
-	wg           sync.WaitGroup
-	baseCancel   context.CancelFunc
-	engineMu     sync.Mutex
-	engineCancel context.CancelFunc
-	engineDone   chan struct{}
+	wg              sync.WaitGroup
+	baseCancel      context.CancelFunc
+	engineMu        sync.Mutex
+	engineCancel    context.CancelFunc
+	engineDone      chan struct{}
+	acceptConsensus atomic.Bool
+	voteGate        sync.RWMutex
 }
 
 func startClusterNode(
@@ -202,6 +205,11 @@ func startClusterNode(
 		return pool.Add(tx)
 	}
 	p2pNode.OnBlockReceived = func(pid peer.ID, blk *core.Block) error {
+		cn.voteGate.RLock()
+		defer cn.voteGate.RUnlock()
+		if !cn.acceptConsensus.Load() {
+			return nil
+		}
 		if blk != nil {
 			syncer.ObservePeerHeight(pid.String(), blk.Header.Height+1)
 			curH := eng.Height()
@@ -220,6 +228,11 @@ func startClusterNode(
 		return err
 	}
 	p2pNode.OnVoteValidated = func(pid peer.ID, data []byte) error {
+		cn.voteGate.RLock()
+		defer cn.voteGate.RUnlock()
+		if !cn.acceptConsensus.Load() {
+			return nil
+		}
 		var v consensus.Vote
 		if err := json.Unmarshal(data, &v); err != nil {
 			return err
@@ -288,6 +301,7 @@ func (cn *clusterNode) startConsensus() {
 	if cn.engineCancel != nil {
 		return
 	}
+	cn.acceptConsensus.Store(true)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	cn.engineCancel = cancel
@@ -299,6 +313,7 @@ func (cn *clusterNode) startConsensus() {
 }
 
 func (cn *clusterNode) stopConsensus() {
+	cn.acceptConsensus.Store(false)
 	cn.engineMu.Lock()
 	cancel := cn.engineCancel
 	done := cn.engineDone
@@ -311,6 +326,10 @@ func (cn *clusterNode) stopConsensus() {
 	if done != nil {
 		<-done
 	}
+	// Drain any in-flight P2P vote/block callbacks before returning.
+	cn.voteGate.Lock()
+	cn.acceptConsensus.Store(false)
+	cn.voteGate.Unlock()
 }
 
 func (cn *clusterNode) stop() {

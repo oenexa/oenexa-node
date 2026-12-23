@@ -48,7 +48,7 @@ func (d *DB) PutSync(key, value []byte) error { return d.db.Put(key, value, sync
 // Get returns the value for key, or (nil, nil) when the key does not exist.
 func (d *DB) Get(key []byte) ([]byte, error) {
 	val, err := d.db.Get(key, nil)
-	if err == leveldb.ErrNotFound {
+	if errors.Is(err, leveldb.ErrNotFound) {
 		return nil, nil
 	}
 	return val, err
@@ -216,6 +216,10 @@ func RestoreBackup(backupPath, dstDBDir string) error {
 	if err != nil {
 		return fmt.Errorf("storage: open staging restore db: %w", err)
 	}
+	cleanupStage := func() {
+		_ = rdb.Close()
+		_ = os.RemoveAll(stageDir)
+	}
 
 	off := len(backupMagic)
 	batch := rdb.NewBatch()
@@ -229,8 +233,7 @@ func RestoreBackup(backupPath, dstDBDir string) error {
 			break
 		}
 		if kLen > 64*1024*1024 || off+int(kLen)+4 > len(payload) {
-			_ = rdb.Close()
-			_ = os.RemoveAll(stageDir)
+			cleanupStage()
 			return errors.New("storage: corrupt backup key record")
 		}
 		k := payload[off : off+int(kLen)]
@@ -239,8 +242,7 @@ func RestoreBackup(backupPath, dstDBDir string) error {
 		vLen := binary.BigEndian.Uint32(payload[off : off+4])
 		off += 4
 		if vLen > 128*1024*1024 || off+int(vLen) > len(payload) {
-			_ = rdb.Close()
-			_ = os.RemoveAll(stageDir)
+			cleanupStage()
 			return errors.New("storage: corrupt backup value record")
 		}
 		v := payload[off : off+int(vLen)]
@@ -250,8 +252,7 @@ func RestoreBackup(backupPath, dstDBDir string) error {
 		inBatch++
 		if inBatch >= batchLimit {
 			if err := rdb.WriteSync(batch); err != nil {
-				_ = rdb.Close()
-				_ = os.RemoveAll(stageDir)
+				cleanupStage()
 				return fmt.Errorf("storage: write restored batch: %w", err)
 			}
 			batch.Reset()
@@ -260,14 +261,12 @@ func RestoreBackup(backupPath, dstDBDir string) error {
 	}
 	if inBatch > 0 {
 		if err := rdb.WriteSync(batch); err != nil {
-			_ = rdb.Close()
-			_ = os.RemoveAll(stageDir)
+			cleanupStage()
 			return fmt.Errorf("storage: write final restored batch: %w", err)
 		}
 	}
 	if off != len(payload) {
-		_ = rdb.Close()
-		_ = os.RemoveAll(stageDir)
+		cleanupStage()
 		return errors.New("storage: trailing unparsed bytes in backup")
 	}
 	if err := rdb.Close(); err != nil {

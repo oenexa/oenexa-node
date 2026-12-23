@@ -1,6 +1,7 @@
 package storage_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -153,7 +154,7 @@ func TestBlockStore_GetMissing(t *testing.T) {
 	db := tempDB(t)
 	bs := storage.NewBlockStore(db)
 	_, err := bs.GetBlockByHeight(999)
-	if err != storage.ErrNotFound {
+	if !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("want ErrNotFound, got %v", err)
 	}
 }

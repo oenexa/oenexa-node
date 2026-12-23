@@ -1,6 +1,7 @@
 package zk
 
 import (
+	"errors"
 	"fmt"
 	"math/big"
 
@@ -15,7 +16,7 @@ func OwnerHashFromSpendingKey(sk *big.Int) (*big.Int, error) {
 		return nil, err
 	}
 	if sk.Sign() == 0 {
-		return nil, fmt.Errorf("zk: zero spending key")
+		return nil, errors.New("zk: zero spending key")
 	}
 	return HashFields(TagOwner, sk)
 }
@@ -24,7 +25,7 @@ func OwnerHashFromSpendingKey(sk *big.Int) (*big.Int, error) {
 // commitment verified inside ShieldCircuit, UnshieldCircuit, and ShieldedTransferCircuit.
 func ComputeShieldedNoteCommitment(value uint64, ownerHash, rho, rcm *big.Int) ([32]byte, error) {
 	if value == 0 {
-		return [32]byte{}, fmt.Errorf("zk: note value must be positive")
+		return [32]byte{}, errors.New("zk: note value must be positive")
 	}
 	if err := requireNonZeroScalars(ownerHash, rho, rcm); err != nil {
 		return [32]byte{}, err
@@ -47,7 +48,7 @@ func ComputeShieldedNullifier(sk, rho *big.Int, cm [32]byte) ([32]byte, error) {
 		return [32]byte{}, fmt.Errorf("zk: note commitment: %w", err)
 	}
 	if cmFr.Sign() == 0 {
-		return [32]byte{}, fmt.Errorf("zk: zero commitment")
+		return [32]byte{}, errors.New("zk: zero commitment")
 	}
 	nf, err := HashFields(TagNullifier, sk, rho, cmFr)
 	if err != nil {
@@ -62,7 +63,7 @@ func requireNonZeroScalars(vals ...*big.Int) error {
 			return err
 		}
 		if v.Sign() == 0 {
-			return fmt.Errorf("zk: scalar must be non-zero")
+			return errors.New("zk: scalar must be non-zero")
 		}
 	}
 	return nil

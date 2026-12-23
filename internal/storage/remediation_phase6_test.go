@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -166,10 +167,10 @@ func TestPhase6_BlockPruningPreservesGenesisAndChainIntegrity(t *testing.T) {
 	if _, err := bs.GetBlockByHeight(0); err != nil {
 		t.Fatalf("genesis height 0 must survive pruning: %v", err)
 	}
-	if _, err := bs.GetBlockByHeight(5); err != ErrNotFound {
+	if _, err := bs.GetBlockByHeight(5); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for pruned height 5, got %v", err)
 	}
-	if _, err := bs.GetReceipt(prunedTxHash); err != ErrNotFound {
+	if _, err := bs.GetReceipt(prunedTxHash); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for pruned receipt, got %v", err)
 	}
 	if _, err := bs.GetBlockByHeight(9); err != nil {
@@ -180,6 +181,13 @@ func TestPhase6_BlockPruningPreservesGenesisAndChainIntegrity(t *testing.T) {
 	}
 	if err := bs.VerifyChainIntegrity(); err != nil {
 		t.Fatalf("VerifyChainIntegrity on pruned store failed: %v", err)
+	}
+	addrTxs, err := bs.GetTransactionsByAddress(valW.Address, 20)
+	if err != nil {
+		t.Fatalf("GetTransactionsByAddress on pruned store: %v", err)
+	}
+	if len(addrTxs) != 4 {
+		t.Fatalf("expected 4 retained address txs after pruning, got %d", len(addrTxs))
 	}
 }
 

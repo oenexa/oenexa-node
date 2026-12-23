@@ -129,19 +129,19 @@ func TestTransition_Shield_Operations(t *testing.T) {
 	// 1. Direct applyShield error checks
 	// Amount == 0
 	txZeroAmt := &core.Transaction{Type: core.TxShield, From: senderAddr, Amount: 0, Data: cm[:]}
-	if _, err := applyShield(st, txZeroAmt); err == nil {
+	if err := applyShield(st, txZeroAmt); err == nil {
 		t.Fatal("expected error on 0 shield amount")
 	}
 
 	// Invalid note commitment length
 	txBadCm := &core.Transaction{Type: core.TxShield, From: senderAddr, Amount: 100, Data: []byte("too-short")}
-	if _, err := applyShield(st, txBadCm); err == nil {
+	if err := applyShield(st, txBadCm); err == nil {
 		t.Fatal("expected error on invalid commitment length")
 	}
 
 	// Insufficient balance
 	txTooMuch := &core.Transaction{Type: core.TxShield, From: senderAddr, Amount: 500_000, Data: cm[:]}
-	if _, err := applyShield(st, txTooMuch); err == nil {
+	if err := applyShield(st, txTooMuch); err == nil {
 		t.Fatal("expected error on insufficient balance for shield")
 	}
 
@@ -149,18 +149,14 @@ func TestTransition_Shield_Operations(t *testing.T) {
 	origMax := shielded.MaxTreeLeaves
 	shielded.MaxTreeLeaves = 0
 	txValid := &core.Transaction{Type: core.TxShield, From: senderAddr, Amount: 1000, Data: cm[:]}
-	if _, err := applyShield(st, txValid); err == nil {
+	if err := applyShield(st, txValid); err == nil {
 		t.Fatal("expected error when commitment tree is full")
 	}
 	shielded.MaxTreeLeaves = origMax
 
 	// 2. Direct applyShield success
-	gasUsed, err := applyShield(st, txValid)
-	if err != nil {
+	if err := applyShield(st, txValid); err != nil {
 		t.Fatalf("applyShield failed: %v", err)
-	}
-	if gasUsed != core.GasShield {
-		t.Fatalf("expected gas %d, got %d", core.GasShield, gasUsed)
 	}
 	if st.GetBalance(senderAddr) != 199_000 {
 		t.Fatalf("sender balance mismatch: %d", st.GetBalance(senderAddr))
@@ -199,30 +195,26 @@ func TestTransition_Unshield_Operations(t *testing.T) {
 	// 1. Direct applyUnshield error checks
 	// Amount == 0
 	txZeroAmt := &core.Transaction{Type: core.TxUnshield, To: recipientAddr, Amount: 0, Data: nf[:]}
-	if _, err := applyUnshield(st, txZeroAmt); err == nil {
+	if err := applyUnshield(st, txZeroAmt); err == nil {
 		t.Fatal("expected error on 0 unshield amount")
 	}
 
 	// Bad nullifier length
 	txBadNf := &core.Transaction{Type: core.TxUnshield, To: recipientAddr, Amount: 100, Data: []byte("short")}
-	if _, err := applyUnshield(st, txBadNf); err == nil {
+	if err := applyUnshield(st, txBadNf); err == nil {
 		t.Fatal("expected error on bad nullifier length")
 	}
 
 	// Insufficient shielded pool
 	txTooMuch := &core.Transaction{Type: core.TxUnshield, To: recipientAddr, Amount: 99_999, Data: nf[:]}
-	if _, err := applyUnshield(st, txTooMuch); err == nil {
+	if err := applyUnshield(st, txTooMuch); err == nil {
 		t.Fatal("expected error on insufficient shielded pool balance")
 	}
 
 	// 2. Direct applyUnshield success
 	txValid := &core.Transaction{Type: core.TxUnshield, To: recipientAddr, Amount: 1500, Data: nf[:]}
-	gasUsed, err := applyUnshield(st, txValid)
-	if err != nil {
+	if err := applyUnshield(st, txValid); err != nil {
 		t.Fatalf("applyUnshield failed: %v", err)
-	}
-	if gasUsed != core.GasUnshield {
-		t.Fatalf("expected gas %d, got %d", core.GasUnshield, gasUsed)
 	}
 	if st.GetBalance(recipientAddr) != 1500 {
 		t.Fatalf("recipient balance mismatch: %d", st.GetBalance(recipientAddr))
@@ -235,7 +227,7 @@ func TestTransition_Unshield_Operations(t *testing.T) {
 	}
 
 	// Double-unshield fails (AddNullifier error branch)
-	if _, err := applyUnshield(st, txValid); err == nil {
+	if err := applyUnshield(st, txValid); err == nil {
 		t.Fatal("expected error on double-unshield with same nullifier")
 	}
 
@@ -275,7 +267,7 @@ func TestTransition_ShieldedTransfer_Operations(t *testing.T) {
 	// 1. Direct applyShieldedTransfer errors
 	// Too short
 	txShort := &core.Transaction{Type: core.TxShieldedTransfer, Data: []byte("too-short")}
-	if _, err := applyShieldedTransfer(st, txShort); err == nil {
+	if err := applyShieldedTransfer(st, txShort); err == nil {
 		t.Fatal("expected error on short payload")
 	}
 
@@ -283,25 +275,21 @@ func TestTransition_ShieldedTransfer_Operations(t *testing.T) {
 	origMax := shielded.MaxTreeLeaves
 	shielded.MaxTreeLeaves = 0
 	txValid := &core.Transaction{Type: core.TxShieldedTransfer, Data: payload}
-	if _, err := applyShieldedTransfer(st, txValid); err == nil {
+	if err := applyShieldedTransfer(st, txValid); err == nil {
 		t.Fatal("expected error when commitment tree is full")
 	}
 	shielded.MaxTreeLeaves = origMax
 
 	// 2. Direct success
-	gasUsed, err := applyShieldedTransfer(st, txValid)
-	if err != nil {
+	if err := applyShieldedTransfer(st, txValid); err != nil {
 		t.Fatalf("applyShieldedTransfer failed: %v", err)
-	}
-	if gasUsed != core.GasShieldedTransfer {
-		t.Fatalf("expected gas %d, got %d", core.GasShieldedTransfer, gasUsed)
 	}
 	if !st.HasNullifier(nf) {
 		t.Fatal("nullifier should be marked spent")
 	}
 
 	// Double-spend nullifier error
-	if _, err := applyShieldedTransfer(st, txValid); err == nil {
+	if err := applyShieldedTransfer(st, txValid); err == nil {
 		t.Fatal("expected error on duplicate nullifier")
 	}
 

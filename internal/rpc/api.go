@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/gob"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -42,8 +44,51 @@ func (a *API) SetPeerIDsFn(fn func() []string) {
 	a.peerIDsFn = fn
 }
 
+func (a *API) engineHeight() uint64 {
+	if a == nil || a.engine == nil {
+		return 0
+	}
+	return a.engine.Height()
+}
+
+func (a *API) poolLen() int {
+	if a == nil || a.pool == nil {
+		return 0
+	}
+	return a.pool.Len()
+}
+
+func (a *API) effectiveTipHeight() uint64 {
+	tipHeight := a.engineHeight()
+	if a != nil && a.blockStore != nil {
+		if hasTip, err := a.blockStore.HasTip(); err == nil && hasTip {
+			if storedTip, _, tErr := a.blockStore.GetTip(); tErr == nil && storedTip+1 > tipHeight {
+				tipHeight = storedTip + 1
+			}
+		}
+	}
+	return tipHeight
+}
+
+func (a *API) lookupBlockByHeight(height uint64) *core.Block {
+	if a == nil {
+		return nil
+	}
+	if a.engine != nil {
+		if blk := a.engine.BlockByHeight(height); blk != nil {
+			return blk
+		}
+	}
+	if a.blockStore != nil {
+		if stored, err := a.blockStore.GetBlockByHeight(height); err == nil {
+			return stored
+		}
+	}
+	return nil
+}
+
 func (a *API) cumulativeBurnedFees(height uint64) uint64 {
-	if a.engine == nil || height == 0 {
+	if a == nil || a.engine == nil || height == 0 {
 		return 0
 	}
 	a.burnedMu.Lock()
@@ -53,12 +98,7 @@ func (a *API) cumulativeBurnedFees(height uint64) uint64 {
 		a.burnedCacheNano = 0
 	}
 	for i := a.burnedCacheHeight; i < height; i++ {
-		blk := a.engine.BlockByHeight(i)
-		if blk == nil && a.blockStore != nil {
-			if stored, err := a.blockStore.GetBlockByHeight(i); err == nil {
-				blk = stored
-			}
-		}
+		blk := a.lookupBlockByHeight(i)
 		if blk == nil {
 			break
 		}
@@ -162,7 +202,7 @@ func (a *API) Dispatch(req *Request) *Response {
 	case "onxc_blockByHash":
 		return a.blockByHash(req)
 	case "onxc_blockHeight", "eth_blockNumber":
-		return okResponse(req.ID, a.engine.Height())
+		return okResponse(req.ID, a.engineHeight())
 
 	// ── Accounts ───────────────────────────────────────────────────────────
 	case "onxc_getBalance", "eth_getBalance":
@@ -198,11 +238,11 @@ func (a *API) Dispatch(req *Request) *Response {
 
 	// ── Web3 Compatibility ─────────────────────────────────────────────────
 	case "eth_chainId":
-		return okResponse(req.ID, fmt.Sprintf("0x%x", a.effectiveChainID()))
+		return okResponse(req.ID, "0x"+strconv.FormatUint(a.effectiveChainID(), 16))
 	case "net_version":
-		return okResponse(req.ID, fmt.Sprintf("%d", a.effectiveChainID()))
+		return okResponse(req.ID, strconv.FormatUint(a.effectiveChainID(), 10))
 	case "web3_clientVersion":
-		return okResponse(req.ID, fmt.Sprintf("Oenexa/v%s", strings.TrimPrefix(a.version, "v")))
+		return okResponse(req.ID, "Oenexa/v"+strings.TrimPrefix(a.version, "v"))
 
 	default:
 		return errResponse(req.ID, CodeMethodNotFound, fmt.Sprintf("method %q not found", req.Method))
@@ -210,31 +250,39 @@ func (a *API) Dispatch(req *Request) *Response {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Handler implementations
-// ─────────────────────────────────────────────────────────────────────────────
-
-// ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
+
+func trimHexPrefix(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && (s[:2] == "0x" || s[:2] == "0X") {
+		return s[2:]
+	}
+	return s
+}
+
+func txToInfo(tx *core.Transaction, timestamp int64) *TxInfo {
+	return &TxInfo{
+		Hash:      "0x" + crypto.ToHex(tx.Hash),
+		Type:      uint8(tx.Type),
+		Version:   tx.Version,
+		Nonce:     tx.Nonce,
+		From:      "0x" + crypto.AddressToHex(tx.From),
+		To:        "0x" + crypto.AddressToHex(tx.To),
+		Amount:    tx.Amount,
+		GasLimit:  tx.GasLimit,
+		GasPrice:  tx.GasPrice,
+		Timestamp: timestamp,
+		DataHex:   "0x" + hex.EncodeToString(tx.Data),
+	}
+}
 
 func blockToInfo(blk *core.Block) *BlockInfo {
 	prevHash := crypto.ToHex(blk.Header.PrevHash)
 	validatorAddr := crypto.AddressToHex(blk.Header.ValidatorAddr)
 	txs := make([]*TxInfo, 0, len(blk.Txs))
 	for _, tx := range blk.Txs {
-		txs = append(txs, &TxInfo{
-			Hash:      "0x" + crypto.ToHex(tx.Hash),
-			Type:      uint8(tx.Type),
-			Version:   tx.Version,
-			Nonce:     tx.Nonce,
-			From:      "0x" + crypto.AddressToHex(tx.From),
-			To:        "0x" + crypto.AddressToHex(tx.To),
-			Amount:    tx.Amount,
-			GasLimit:  tx.GasLimit,
-			GasPrice:  tx.GasPrice,
-			Timestamp: blk.Header.Timestamp,
-			DataHex:   "0x" + hex.EncodeToString(tx.Data),
-		})
+		txs = append(txs, txToInfo(tx, blk.Header.Timestamp))
 	}
 	return &BlockInfo{
 		Height:        blk.Header.Height,
@@ -267,7 +315,7 @@ func gobDecodeTx(raw []byte) (*core.Transaction, error) {
 // GobEncodeTx encodes a transaction to raw bytes suitable for sendRawTransaction.
 func GobEncodeTx(tx *core.Transaction) ([]byte, error) {
 	if tx == nil {
-		return nil, fmt.Errorf("nil transaction")
+		return nil, errors.New("nil transaction")
 	}
 	return tx.MarshalGob()
 }

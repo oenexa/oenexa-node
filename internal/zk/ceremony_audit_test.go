@@ -127,7 +127,7 @@ func TestMPCCeremony_TwoPartyShieldedVerifyAndAuditGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	addAuxCircuit := func(name string, pk groth16.ProvingKey, vk groth16.VerifyingKey, csys interface{ GetNbConstraints() int }) Phase2Summary {
+	addAuxCircuit := func(name string, pk groth16.ProvingKey, vk groth16.VerifyingKey) Phase2Summary {
 		rawPK, _ := MarshalProvingKey(pk)
 		rawVK, _ := MarshalVerifyingKey(vk)
 		_ = writeKeyFile(keyDir, name+".pk", rawPK)
@@ -155,8 +155,8 @@ func TestMPCCeremony_TwoPartyShieldedVerifyAndAuditGate(t *testing.T) {
 	}
 	p2Sums := []Phase2Summary{
 		*shieldSum,
-		addAuxCircuit(CircuitUnshield, devKeys.PK.Unshield, devKeys.VK.Unshield, devKeys.CS.Unshield),
-		addAuxCircuit(CircuitShieldedTransfer, devKeys.PK.Transfer, devKeys.VK.Transfer, devKeys.CS.Transfer),
+		addAuxCircuit(CircuitUnshield, devKeys.PK.Unshield, devKeys.VK.Unshield),
+		addAuxCircuit(CircuitShieldedTransfer, devKeys.PK.Transfer, devKeys.VK.Transfer),
 	}
 
 	// Prove a real Shield transaction using MPC-generated keys and verify with production verifier.

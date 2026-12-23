@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/big"
 	"strings"
@@ -76,7 +77,7 @@ func fetchShieldedWitnessRPC(endpoint string, hasIdx bool, leafIdx uint32, cm [3
 	}
 	rawPath, ok := res["merkle_path"].([]interface{})
 	if !ok || len(rawPath) != shielded.TreeDepth {
-		return 0, root, path, fmt.Errorf("invalid merkle_path length from RPC")
+		return 0, root, path, errors.New("invalid merkle_path length from RPC")
 	}
 	for i, item := range rawPath {
 		s, ok := item.(string)
@@ -130,7 +131,7 @@ func executeZKShield(cmd *cobra.Command, w *crypto.Wallet) error {
 		return err
 	}
 	chainID := resolveActiveChainID()
-	nonce := resolveTxNonce(cmd, "nonce", flagShieldNonce, w.Address)
+	nonce := resolveTxNonce(cmd, flagShieldNonce, w.Address)
 	baseFee := resolveTxBaseFee()
 
 	cm, proof, err := zk.ProveShield(keys, flagShieldAmount, w.Address, chainID, ownerHash, rho, rcm)
@@ -170,7 +171,7 @@ func executeZKShield(cmd *cobra.Command, w *crypto.Wallet) error {
 
 func executeZKUnshield(cmd *cobra.Command, w *crypto.Wallet, toAddr [crypto.AddressSize]byte) error {
 	if strings.TrimSpace(flagShieldRho) == "" || strings.TrimSpace(flagShieldRcm) == "" {
-		return fmt.Errorf("--rho and --rcm are required when using --zk-dir on unshield")
+		return errors.New("--rho and --rcm are required when using --zk-dir on unshield")
 	}
 	keys, err := zk.LoadShieldedKeys(flagWalletZKDir, flagWalletZKSHA3)
 	if err != nil {
@@ -190,7 +191,7 @@ func executeZKUnshield(cmd *cobra.Command, w *crypto.Wallet, toAddr [crypto.Addr
 		return err
 	}
 	chainID := resolveActiveChainID()
-	nonce := resolveTxNonce(cmd, "nonce", flagShieldNonce, w.Address)
+	nonce := resolveTxNonce(cmd, flagShieldNonce, w.Address)
 	baseFee := resolveTxBaseFee()
 
 	_, nf, proof, err := zk.ProveUnshield(keys, sk, rho, rcm, flagShieldAmount, root, toAddr, chainID)
@@ -236,13 +237,13 @@ func executeZKUnshield(cmd *cobra.Command, w *crypto.Wallet, toAddr [crypto.Addr
 
 func executeZKShieldedTransfer(cmd *cobra.Command, w *crypto.Wallet) error {
 	if flagWalletZKDir == "" {
-		return fmt.Errorf("--zk-dir is required for shielded-transfer")
+		return errors.New("--zk-dir is required for shielded-transfer")
 	}
 	if flagShieldAmount == 0 {
-		return fmt.Errorf("--amount must be > 0 (in nano-ONXC)")
+		return errors.New("--amount must be > 0 (in nano-ONXC)")
 	}
 	if strings.TrimSpace(flagShieldRho) == "" || strings.TrimSpace(flagShieldRcm) == "" {
-		return fmt.Errorf("--rho and --rcm are required for the input note")
+		return errors.New("--rho and --rcm are required for the input note")
 	}
 	keys, err := zk.LoadShieldedKeys(flagWalletZKDir, flagWalletZKSHA3)
 	if err != nil {
@@ -278,7 +279,7 @@ func executeZKShieldedTransfer(cmd *cobra.Command, w *crypto.Wallet) error {
 		return err
 	}
 	chainID := resolveActiveChainID()
-	nonce := resolveTxNonce(cmd, "nonce", flagShieldNonce, w.Address)
+	nonce := resolveTxNonce(cmd, flagShieldNonce, w.Address)
 	baseFee := resolveTxBaseFee()
 
 	_, nf, outCm, proof, err := zk.ProveShieldedTransfer(

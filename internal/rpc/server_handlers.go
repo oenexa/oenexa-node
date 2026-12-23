@@ -14,12 +14,7 @@ import (
 
 // handleRPC handles all inbound JSON-RPC requests (both single and batch).
 func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
-	if origin := s.allowOriginHeader(r.Header.Get("Origin")); origin != "" {
-		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Vary", "Origin")
-	}
-	w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
+	s.applyCORSHeaders(w, r, "POST, OPTIONS", "Content-Type, Authorization, X-Requested-With")
 
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
@@ -136,12 +131,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if origin := s.allowOriginHeader(r.Header.Get("Origin")); origin != "" {
-		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Vary", "Origin")
-	}
-	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+	s.applyCORSHeaders(w, r, "GET, HEAD, OPTIONS", "Content-Type")
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusOK)
 		return

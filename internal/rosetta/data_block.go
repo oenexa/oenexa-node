@@ -25,11 +25,11 @@ func (h *Handler) handleAccountBalance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	height := h.engine.Height()
+	height := h.engineHeight()
 	var curHash string
 	var curHeight int64
 	if height > 0 {
-		if blk := h.engine.BlockByHeight(height - 1); blk != nil {
+		if blk := h.lookupBlockByHeight(height - 1); blk != nil {
 			curHash = crypto.ToHex(blk.Hash)
 			curHeight = safeHeightToInt64(blk.Header.Height)
 		}
@@ -88,21 +88,11 @@ func (h *Handler) handleBlock(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		hIdx := uint64(*req.BlockIdentifier.Index) // #nosec G115 -- non-negative check above
-		targetBlock = h.engine.BlockByHeight(hIdx)
-		if targetBlock == nil && h.blockStore != nil {
-			if stored, err := h.blockStore.GetBlockByHeight(hIdx); err == nil {
-				targetBlock = stored
-			}
-		}
+		targetBlock = h.lookupBlockByHeight(hIdx)
 	} else if req.BlockIdentifier.Hash != nil {
 		hash, err := crypto.HexToHash(*req.BlockIdentifier.Hash)
 		if err == nil {
-			targetBlock = h.engine.BlockByHash(hash)
-			if targetBlock == nil && h.blockStore != nil {
-				if stored, err := h.blockStore.GetBlock(hash); err == nil {
-					targetBlock = stored
-				}
-			}
+			targetBlock = h.lookupBlockByHash(hash)
 		}
 	}
 
@@ -123,8 +113,10 @@ func (h *Handler) handleBlock(w http.ResponseWriter, r *http.Request) {
 
 	var rosettaTxs []*Transaction
 	for _, tx := range targetBlock.Txs {
-		rTx := convertCoreTxToRosetta(tx)
-		rosettaTxs = append(rosettaTxs, rTx)
+		if tx == nil {
+			continue
+		}
+		rosettaTxs = append(rosettaTxs, convertCoreTxToRosetta(tx))
 	}
 
 	resp := &BlockResponse{
@@ -157,12 +149,7 @@ func (h *Handler) handleBlockTransaction(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	bIdx := uint64(req.BlockIdentifier.Index) // #nosec G115 -- non-negative check above
-	targetBlock := h.engine.BlockByHeight(bIdx)
-	if targetBlock == nil && h.blockStore != nil {
-		if stored, err := h.blockStore.GetBlockByHeight(bIdx); err == nil {
-			targetBlock = stored
-		}
-	}
+	targetBlock := h.lookupBlockByHeight(bIdx)
 	if targetBlock == nil {
 		h.writeError(w, ErrBlockNotFound)
 		return
@@ -170,7 +157,7 @@ func (h *Handler) handleBlockTransaction(w http.ResponseWriter, r *http.Request)
 
 	targetHash := strings.TrimPrefix(strings.ToLower(req.TransactionIdentifier.Hash), "0x")
 	for _, tx := range targetBlock.Txs {
-		if crypto.ToHex(tx.Hash) == targetHash {
+		if tx != nil && crypto.ToHex(tx.Hash) == targetHash {
 			resp := &BlockTransactionResponse{
 				Transaction: convertCoreTxToRosetta(tx),
 			}

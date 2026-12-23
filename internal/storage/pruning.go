@@ -108,6 +108,7 @@ func (s *BlockStore) PruneOldBlocks(retainBlocks uint64) (int, error) {
 							batch.Delete(receiptKey(tx.Hash))
 						}
 					}
+					deleteBlockAddressIndexes(batch, blk)
 				}
 				batch.Delete(blockKey(blkHash))
 			}

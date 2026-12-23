@@ -11,7 +11,7 @@ import (
 )
 
 func TestRosetta_ConstructionPipeline(t *testing.T) {
-	ts, _, _, pool, _, userWallet := setupRosettaTestServer(t)
+	ts, _, pool, _, userWallet := setupRosettaTestServer(t)
 
 	// 1. /construction/derive
 	resp, data := postJSON(t, ts.URL+"/construction/derive", rosetta.ConstructionDeriveRequest{

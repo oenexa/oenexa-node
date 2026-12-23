@@ -102,10 +102,7 @@ func (n *Node) initStateAndChain() ([]*core.Block, [][crypto.AddressSize]byte, e
 			persistedGenesis = diskGen
 		}
 	}
-	chain, err := n.loadChain(persistedGenesis, storedTip)
-	if err != nil {
-		return nil, nil, fmt.Errorf("load chain: %w", err)
-	}
+	chain := n.loadChain(persistedGenesis, storedTip)
 	return chain, initialValidators, nil
 }
 
@@ -117,7 +114,7 @@ func (n *Node) resolveInitialValidators() ([][crypto.AddressSize]byte, error) {
 	for _, vHex := range n.cfg.Chain.Validators {
 		addr, err := crypto.HexToAddress(vHex)
 		if err != nil {
-			return nil, fmt.Errorf("invalid validator address in config: %v", err)
+			return nil, fmt.Errorf("invalid validator address in config: %w", err)
 		}
 		validators = append(validators, addr)
 	}
@@ -168,18 +165,18 @@ func (n *Node) resumeState(storedTip uint64, storedTipHash [crypto.HashSize]byte
 }
 
 // loadChain reads blocks from storage and returns them as a slice indexed by height.
-// If the database is empty, a single-element slice containing genesis is returned.
-func (n *Node) loadChain(genesis *core.Block, tip uint64) ([]*core.Block, error) {
+// If the database is empty or partially populated, the contiguous prefix starting at genesis is returned.
+func (n *Node) loadChain(genesis *core.Block, tip uint64) []*core.Block {
 	chain := make([]*core.Block, tip+1)
 	chain[0] = genesis
 	for h := uint64(1); h <= tip; h++ {
 		blk, err := n.blockStore.GetBlockByHeight(h)
 		if err != nil {
-			return chain[:h], nil // partial load is fine — syncer will fill gaps
+			return chain[:h]
 		}
 		chain[h] = blk
 	}
-	return chain, nil
+	return chain
 }
 
 // resolveDataPath resolves a possibly relative path against the data directory.

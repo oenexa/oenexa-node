@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -135,7 +136,7 @@ func TestRealScenario_FullBlockchainLifecycle(t *testing.T) {
 
 	// Test net_version
 	netVerRes := callRPC(t, ts.URL, "net_version", nil)
-	if netVerRes != fmt.Sprintf("%d", core.ChainID) {
+	if netVerRes != strconv.Itoa(core.ChainID) {
 		t.Errorf("net_version: want %d, got %v", core.ChainID, netVerRes)
 	}
 
