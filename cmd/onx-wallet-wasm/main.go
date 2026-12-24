@@ -75,6 +75,10 @@ func main() {
 		return SignTransactionFromKeystore(argString(args, 0))
 	}))
 
+	api.Set("signWalletBindingChallenge", wrapAsync(func(args []js.Value) (any, error) {
+		return SignWalletBindingChallenge(argString(args, 0))
+	}))
+
 	js.Global().Set("onxWalletWasm", api)
 
 	// Keep the WASM module alive cleanly for browser Promise invocations.

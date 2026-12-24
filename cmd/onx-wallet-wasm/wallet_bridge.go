@@ -271,3 +271,63 @@ func SignTransactionFromKeystore(reqJSON string) (*SignTxOutput, error) {
 		ChainID:    tx.ChainID,
 	}, nil
 }
+
+// WalletBindingDomainPrefix enforces domain separation so binding challenges can never collide with transactions.
+const WalletBindingDomainPrefix = "OENEXA:WALLET_BINDING:v1:"
+
+// SignWalletBindingChallengeRequest contains parameters to prove ML-DSA-65 private-key possession.
+type SignWalletBindingChallengeRequest struct {
+	KeystoreJSON     string `json:"keystoreJson"`
+	Password         string `json:"password"`
+	ChallengeMessage string `json:"challengeMessage"`
+}
+
+// SignWalletBindingChallengeOutput contains the ML-DSA-65 proof-of-possession signature and canonical address.
+type SignWalletBindingChallengeOutput struct {
+	Address        string `json:"address"`
+	PublicKeyHex   string `json:"publicKeyHex"`
+	SignatureHex   string `json:"signatureHex"`
+	Algorithm      string `json:"algorithm"`
+	BindingVersion string `json:"bindingVersion"`
+}
+
+// SignWalletBindingChallenge decrypts the keystore and signs a domain-separated wallet binding challenge using ML-DSA-65.
+func SignWalletBindingChallenge(reqJSON string) (*SignWalletBindingChallengeOutput, error) {
+	var req SignWalletBindingChallengeRequest
+	if err := json.Unmarshal([]byte(reqJSON), &req); err != nil {
+		return nil, fmt.Errorf("invalid binding challenge request JSON: %w", err)
+	}
+	if strings.TrimSpace(req.KeystoreJSON) == "" {
+		return nil, errors.New("keystoreJson is required")
+	}
+	if req.Password == "" {
+		return nil, errors.New("keystore password is required")
+	}
+	msg := strings.TrimSpace(req.ChallengeMessage)
+	if !strings.HasPrefix(msg, WalletBindingDomainPrefix) || len(msg) <= len(WalletBindingDomainPrefix) {
+		return nil, fmt.Errorf("challengeMessage must start with domain prefix %q", WalletBindingDomainPrefix)
+	}
+
+	w, err := keystore.DecryptFromBytes([]byte(req.KeystoreJSON), req.Password)
+	if err != nil {
+		return nil, err
+	}
+	defer w.Zeroize()
+
+	sig, err := crypto.Sign(w.PrivateKey, []byte(msg))
+	if err != nil {
+		return nil, fmt.Errorf("sign wallet binding challenge: %w", err)
+	}
+	ok, err := crypto.Verify(w.PublicKey, []byte(msg), sig)
+	if err != nil || !ok {
+		return nil, errors.New("self-verification of ML-DSA-65 wallet binding signature failed")
+	}
+
+	return &SignWalletBindingChallengeOutput{
+		Address:        prefixedHex(w.Address),
+		PublicKeyHex:   "0x" + hex.EncodeToString(w.PublicKey),
+		SignatureHex:   "0x" + hex.EncodeToString(sig),
+		Algorithm:      "ML-DSA-65",
+		BindingVersion: "v1",
+	}, nil
+}
