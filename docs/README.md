@@ -25,6 +25,7 @@ Engineering, protocol, operator, security, and audit documentation for **ONX Cha
 - [`ARCHITECTURE.md`](ARCHITECTURE.md)
 - [`CHANGELOG.md`](CHANGELOG.md)
 - [`CONTRIBUTING.md`](CONTRIBUTING.md)
+- [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md) — Prioritized steps for lifecycle, benchmarking and developer tooling
 - [`ROADMAP.md`](ROADMAP.md)
 - [`RUNBOOK.md`](RUNBOOK.md)
 - [`SECURITY.md`](SECURITY.md)

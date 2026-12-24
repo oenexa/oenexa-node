@@ -223,6 +223,8 @@ func (a *API) Dispatch(req *Request) *Response {
 		return a.getTransactionByHash(req)
 	case "onxc_verifyPayment":
 		return a.verifyPayment(req)
+	case "onxc_verifyWalletBindingSignature":
+		return a.verifyWalletBindingSignature(req)
 
 	// ── Staking Delegation ────────────────────────────────────────────────
 	case "onxc_getDelegations":
