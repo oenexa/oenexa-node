@@ -12,12 +12,12 @@ import (
 
 // ProcessVote validates and tallies a BFT vote within its explicit round.
 func (e *Engine) ProcessVote(v *Vote) error {
-	if err := v.Verify(); err != nil {
-		return err
-	}
-
 	e.mu.Lock()
 	defer e.mu.Unlock()
+
+	if err := v.VerifyForChain(e.effectiveChainIDLocked()); err != nil {
+		return err
+	}
 
 	height := e.heightLocked()
 	if v.Height != height {
@@ -138,6 +138,7 @@ func (e *Engine) castVoteLocked(voteType uint8, height uint64, hash [crypto.Hash
 		}
 	}
 	v := &Vote{
+		ChainID:   e.effectiveChainIDLocked(),
 		Type:      voteType,
 		Height:    height,
 		Round:     e.round,
@@ -199,16 +200,21 @@ func (e *Engine) checkPrevoteQuorumLocked(height uint64, round uint32, hash [cry
 	if !e.hasVoteQuorumLocked(votes) {
 		return
 	}
-	if e.proposal != nil && e.proposal.Hash == hash && int64(round) > e.validRound {
+	blk := e.proposal
+	if blk == nil || blk.Hash != hash {
+		blk = e.heightProposals[hash]
+	}
+	if blk != nil && hash != crypto.ZeroHash && int64(round) > e.validRound {
 		e.validRound = int64(round)
-		e.validBlock = e.proposal
+		e.validBlock = blk
 	}
 	if round != e.round || e.step >= StepPrecommit {
 		return
 	}
-	if hash != crypto.ZeroHash && e.proposal != nil && e.proposal.Hash == hash {
+	if hash != crypto.ZeroHash && blk != nil {
+		e.proposal = blk
 		e.lockedRound = int64(round)
-		e.lockedBlock = e.proposal
+		e.lockedBlock = blk
 		e.step = StepPrecommit
 		e.castVoteLocked(VotePrecommit, height, hash)
 		return
@@ -227,10 +233,19 @@ func (e *Engine) checkPrecommitQuorumLocked(height uint64, round uint32, hash [c
 	if roundMap == nil {
 		return
 	}
-	if !e.hasVoteQuorumLocked(roundMap[hash]) {
+	quorumVotes := roundMap[hash]
+	if !e.hasVoteQuorumLocked(quorumVotes) {
 		return
 	}
-	if e.proposal == nil || e.proposal.Hash != hash {
+	blk := e.proposal
+	stateToCommit := e.proposalState
+	resultsToCommit := e.proposalResults
+	if blk == nil || blk.Hash != hash {
+		blk = e.heightProposals[hash]
+		stateToCommit = nil
+		resultsToCommit = nil
+	}
+	if blk == nil {
 		return
 	}
 
@@ -238,10 +253,8 @@ func (e *Engine) checkPrecommitQuorumLocked(height uint64, round uint32, hash [c
 	e.step = StepCommit
 	log.Printf("[consensus] Quorum reached for block %d. Committing.", height)
 
-	stateToCommit := e.proposalState
-	resultsToCommit := e.proposalResults
 	if stateToCommit == nil {
-		replayed, replayedRes, err := e.replayProposalStateWithResultsLocked(e.proposal)
+		replayed, replayedRes, err := e.replayProposalStateWithResultsLocked(blk)
 		if err != nil {
 			log.Printf("[consensus] precommit quorum replay failed: %v", err)
 			e.step = prevStep
@@ -251,8 +264,11 @@ func (e *Engine) checkPrecommitQuorumLocked(height uint64, round uint32, hash [c
 		resultsToCommit = replayedRes
 	}
 
+	blkCopy := *blk
+	blkCopy.CommitVotes = BuildCommitVotes(quorumVotes)
+
 	if stateToCommit != nil {
-		if err := e.commitWithResultsLocked(e.proposal, stateToCommit, resultsToCommit); err != nil {
+		if err := e.commitWithResultsLocked(&blkCopy, stateToCommit, resultsToCommit); err != nil {
 			log.Printf("[consensus] commit failed: %v", err)
 			e.step = prevStep
 			return

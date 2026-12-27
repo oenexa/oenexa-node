@@ -19,13 +19,11 @@ max_peers           = 25
 enable_dht          = false       # set true with /p2p/<PeerID> bootstrap addrs for Kademlia DHT routing
 dht_mode            = "auto"      # auto | server | client | auto_server
 dht_protocol_prefix = "/oenexa"
-# [p2p] bootstrap_peers must use libp2p multiaddrs with peer IDs at genesis launch,
-# e.g. "/dns4/oenexa-seed1.oenexa.io/tcp/8765/p2p/<PeerID>".
-bootstrap_peers = [
-  "oenexa-seed1.oenexa.io:8765",
-  "oenexa-seed2.oenexa.io:8765",
-  "oenexa-seed3.oenexa.io:8765",
-]
+# [p2p] bootstrap_peers MUST use full libp2p multiaddrs with verified /p2p/<PeerID>
+# identities published at mainnet genesis (bare host:port placeholders are rejected by
+# `oenexa-node config validate`). Populate with verified seed multiaddrs, for example:
+#   "/dns4/seed1.oenexa.com/tcp/8765/p2p/<PeerID>"
+bootstrap_peers = []
 
 [rpc]
 enabled      = true
@@ -47,3 +45,8 @@ release_url    = "https://api.github.com/repos/oenexa/oenexa-node/releases/lates
 check_interval       = "1h"
 auto_apply           = false  # never auto-restart in production without review
 min_activation_delay = 86400  # ~48h at 2s/block
+
+[zk]
+# Fail-closed until independent third-party circuit audit and public MPC ceremony complete.
+enabled                = false
+require_audit_manifest = true

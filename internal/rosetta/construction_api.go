@@ -15,15 +15,41 @@ import (
 	"github.com/oenexa/oenexa/internal/crypto"
 )
 
+func extractSenderPubKey(publicKeys []*PublicKey, metadata map[string]interface{}, fromAddr [crypto.AddressSize]byte) ([]byte, error) {
+	for _, pk := range publicKeys {
+		if pk == nil || pk.HexBytes == "" {
+			continue
+		}
+		decoded, err := hex.DecodeString(strings.TrimPrefix(strings.TrimPrefix(pk.HexBytes, "0x"), "0X"))
+		if err != nil || len(decoded) != crypto.PublicKeySize {
+			return nil, errors.New("invalid public_keys entry")
+		}
+		if crypto.DeriveAddress(decoded) == fromAddr {
+			return decoded, nil
+		}
+	}
+	if pkStr, ok := metadata["public_key"].(string); ok && pkStr != "" {
+		decoded, err := hex.DecodeString(strings.TrimPrefix(strings.TrimPrefix(pkStr, "0x"), "0X"))
+		if err != nil || len(decoded) != crypto.PublicKeySize || crypto.DeriveAddress(decoded) != fromAddr {
+			return nil, errors.New("invalid metadata public_key")
+		}
+		return decoded, nil
+	}
+	return nil, nil
+}
+
 // POST /construction/derive
 func (h *Handler) handleConstructionDerive(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
 	var req ConstructionDeriveRequest
 	if err := readBody(r, &req); err != nil || !h.checkNetwork(req.NetworkIdentifier) {
 		h.writeError(w, ErrInvalidNetwork)
 		return
 	}
 
-	pubBytes, err := hex.DecodeString(strings.TrimPrefix(req.PublicKey.HexBytes, "0x"))
+	pubBytes, err := hex.DecodeString(strings.TrimPrefix(strings.TrimPrefix(req.PublicKey.HexBytes, "0x"), "0X"))
 	if err != nil || len(pubBytes) != crypto.PublicKeySize {
 		h.writeError(w, ErrInvalidPayload)
 		return
@@ -40,6 +66,9 @@ func (h *Handler) handleConstructionDerive(w http.ResponseWriter, r *http.Reques
 
 // POST /construction/preprocess
 func (h *Handler) handleConstructionPreprocess(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
 	var req ConstructionPreprocessRequest
 	if err := readBody(r, &req); err != nil || !h.checkNetwork(req.NetworkIdentifier) {
 		h.writeError(w, ErrInvalidNetwork)
@@ -71,6 +100,9 @@ func (h *Handler) handleConstructionPreprocess(w http.ResponseWriter, r *http.Re
 
 // POST /construction/metadata
 func (h *Handler) handleConstructionMetadata(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
 	var req ConstructionMetadataRequest
 	if err := readBody(r, &req); err != nil || !h.checkNetwork(req.NetworkIdentifier) {
 		h.writeError(w, ErrInvalidNetwork)
@@ -111,10 +143,12 @@ func (h *Handler) handleConstructionMetadata(w http.ResponseWriter, r *http.Requ
 		"nonce":     nonce,
 		"gas_price": gasPrice,
 		"gas_limit": core.GasTransfer,
-		"chain_id":  core.ChainID,
+		"chain_id":  h.effectiveChainID(),
 	}
 	if pubKey, ok := req.Options["public_key"]; ok {
 		metadata["public_key"] = pubKey
+	} else if len(req.PublicKeys) > 0 && req.PublicKeys[0] != nil && req.PublicKeys[0].HexBytes != "" {
+		metadata["public_key"] = req.PublicKeys[0].HexBytes
 	}
 
 	resp := &ConstructionMetadataResponse{
@@ -134,6 +168,9 @@ func (h *Handler) handleConstructionMetadata(w http.ResponseWriter, r *http.Requ
 
 // POST /construction/payloads
 func (h *Handler) handleConstructionPayloads(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
 	var req ConstructionPayloadsRequest
 	if err := readBody(r, &req); err != nil || !h.checkNetwork(req.NetworkIdentifier) {
 		h.writeError(w, ErrInvalidNetwork)
@@ -164,26 +201,32 @@ func (h *Handler) handleConstructionPayloads(w http.ResponseWriter, r *http.Requ
 	if !hasGP {
 		gasPrice = core.MinGasPrice
 	}
-
-	var pubBytes []byte
-	if pkStr, ok := req.Metadata["public_key"].(string); ok {
-		decoded, err := hex.DecodeString(strings.TrimPrefix(pkStr, "0x"))
-		if err != nil {
-			h.writeError(w, ErrInvalidPayload)
-			return
-		}
-		pubBytes = decoded
+	chainID, hasCID, err := parseMetadataUint64(req.Metadata, "chain_id")
+	if err != nil {
+		h.writeError(w, ErrInvalidPayload)
+		return
 	}
-	if len(pubBytes) > 0 {
-		if len(pubBytes) != crypto.PublicKeySize || crypto.DeriveAddress(pubBytes) != fromAddr {
-			h.writeError(w, ErrInvalidPayload)
-			return
-		}
-	} else {
+	if !hasCID || chainID == 0 {
+		chainID = h.effectiveChainID()
+	}
+
+	pubBytes, pkErr := extractSenderPubKey(req.PublicKeys, req.Metadata, fromAddr)
+	if pkErr != nil {
+		h.writeError(w, ErrInvalidPayload)
+		return
+	}
+	if len(pubBytes) == 0 {
 		pubBytes = make([]byte, crypto.PublicKeySize)
 	}
 
 	tx := core.NewTransfer(fromAddr, toAddr, pubBytes, nonce, amount, gasPrice)
+	tx.ChainID = chainID
+	if gl, hasGL, err := parseMetadataUint64(req.Metadata, "gas_limit"); err != nil {
+		h.writeError(w, ErrInvalidPayload)
+		return
+	} else if hasGL && gl >= core.GasTransfer {
+		tx.GasLimit = gl
+	}
 	if ts, hasTS, err := parseMetadataInt64(req.Metadata, "timestamp"); err != nil {
 		h.writeError(w, ErrInvalidPayload)
 		return
@@ -197,7 +240,6 @@ func (h *Handler) handleConstructionPayloads(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	unsignedTxHex := hex.EncodeToString(buf.Bytes())
-
 	payloadHex := hex.EncodeToString(tx.SigningPayload())
 
 	resp := &ConstructionPayloadsResponse{
@@ -215,124 +257,60 @@ func (h *Handler) handleConstructionPayloads(w http.ResponseWriter, r *http.Requ
 
 // POST /construction/combine
 func (h *Handler) handleConstructionCombine(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
 	var req ConstructionCombineRequest
 	if err := readBody(r, &req); err != nil || !h.checkNetwork(req.NetworkIdentifier) {
 		h.writeError(w, ErrInvalidNetwork)
 		return
 	}
 
-	raw, err := hex.DecodeString(req.UnsignedTransaction)
+	raw, err := hex.DecodeString(strings.TrimPrefix(strings.TrimPrefix(req.UnsignedTransaction, "0x"), "0X"))
+	if err != nil {
+		h.writeError(w, ErrInvalidPayload)
+		return
+	}
+	tx, err := core.DecodeRawTransaction(raw)
 	if err != nil {
 		h.writeError(w, ErrInvalidPayload)
 		return
 	}
 
-	var tx core.Transaction
-	if err := gob.NewDecoder(bytes.NewReader(raw)).Decode(&tx); err != nil {
+	if len(req.Signatures) != 1 || req.Signatures[0] == nil {
 		h.writeError(w, ErrInvalidPayload)
 		return
 	}
-
-	if len(req.Signatures) == 0 || req.Signatures[0] == nil {
-		h.writeError(w, ErrInvalidPayload)
-		return
-	}
-	sigBytes, err := hex.DecodeString(strings.TrimPrefix(req.Signatures[0].HexBytes, "0x"))
+	sigBytes, err := hex.DecodeString(strings.TrimPrefix(strings.TrimPrefix(req.Signatures[0].HexBytes, "0x"), "0X"))
 	if err != nil {
 		h.writeError(w, ErrInvalidPayload)
 		return
 	}
-	pubBytes, err := hex.DecodeString(strings.TrimPrefix(req.Signatures[0].PublicKey.HexBytes, "0x"))
-	if err != nil {
+	pubBytes, err := hex.DecodeString(strings.TrimPrefix(strings.TrimPrefix(req.Signatures[0].PublicKey.HexBytes, "0x"), "0X"))
+	if err != nil || len(pubBytes) != crypto.PublicKeySize {
 		h.writeError(w, ErrInvalidPayload)
 		return
 	}
-	if len(pubBytes) == crypto.PublicKeySize {
-		tx.PublicKey = pubBytes
-		tx.From = crypto.DeriveAddress(pubBytes)
+	if crypto.DeriveAddress(pubBytes) != tx.From {
+		h.writeError(w, ErrInvalidPayload)
+		return
 	}
+	tx.PublicKey = pubBytes
 	tx.Signature = sigBytes
-	if err := tx.BasicValidate(); err != nil {
+	if err := tx.ValidateForChain(h.effectiveChainID()); err != nil {
 		h.writeError(w, ErrInvalidPayload)
 		return
 	}
 	tx.Hash = tx.ComputeHash()
 
 	var out bytes.Buffer
-	if err := gob.NewEncoder(&out).Encode(&tx); err != nil {
+	if err := gob.NewEncoder(&out).Encode(tx); err != nil {
 		h.writeError(w, ErrInternal)
 		return
 	}
 
 	resp := &ConstructionCombineResponse{
 		SignedTransaction: hex.EncodeToString(out.Bytes()),
-	}
-	h.writeJSON(w, http.StatusOK, resp)
-}
-
-// POST /construction/hash
-func (h *Handler) handleConstructionHash(w http.ResponseWriter, r *http.Request) {
-	var req ConstructionHashRequest
-	if err := readBody(r, &req); err != nil || !h.checkNetwork(req.NetworkIdentifier) {
-		h.writeError(w, ErrInvalidNetwork)
-		return
-	}
-
-	raw, err := hex.DecodeString(req.SignedTransaction)
-	if err != nil {
-		h.writeError(w, ErrInvalidPayload)
-		return
-	}
-
-	var tx core.Transaction
-	if err := gob.NewDecoder(bytes.NewReader(raw)).Decode(&tx); err != nil {
-		h.writeError(w, ErrInvalidPayload)
-		return
-	}
-
-	resp := &ConstructionHashResponse{
-		TransactionIdentifier: TransactionIdentifier{
-			Hash: crypto.ToHex(tx.Hash),
-		},
-	}
-	h.writeJSON(w, http.StatusOK, resp)
-}
-
-// POST /construction/submit
-func (h *Handler) handleConstructionSubmit(w http.ResponseWriter, r *http.Request) {
-	var req ConstructionSubmitRequest
-	if err := readBody(r, &req); err != nil || !h.checkNetwork(req.NetworkIdentifier) {
-		h.writeError(w, ErrInvalidNetwork)
-		return
-	}
-
-	raw, err := hex.DecodeString(req.SignedTransaction)
-	if err != nil {
-		h.writeError(w, ErrInvalidPayload)
-		return
-	}
-
-	var tx core.Transaction
-	if err := gob.NewDecoder(bytes.NewReader(raw)).Decode(&tx); err != nil {
-		h.writeError(w, ErrInvalidPayload)
-		return
-	}
-
-	if h.pool != nil {
-		if err := h.pool.Add(&tx); err != nil {
-			h.writeError(w, ErrBroadcastFailed)
-			return
-		}
-	}
-
-	if h.broadcastFn != nil {
-		h.broadcastFn(&tx)
-	}
-
-	resp := &ConstructionSubmitResponse{
-		TransactionIdentifier: TransactionIdentifier{
-			Hash: crypto.ToHex(tx.Hash),
-		},
 	}
 	h.writeJSON(w, http.StatusOK, resp)
 }

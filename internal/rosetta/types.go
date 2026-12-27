@@ -213,7 +213,8 @@ type ConstructionPreprocessResponse struct {
 
 type ConstructionMetadataRequest struct {
 	NetworkIdentifier NetworkIdentifier      `json:"network_identifier"`
-	Options            map[string]interface{} `json:"options"`
+	Options           map[string]interface{} `json:"options"`
+	PublicKeys        []*PublicKey           `json:"public_keys,omitempty"`
 }
 
 type ConstructionMetadataResponse struct {
@@ -231,6 +232,7 @@ type ConstructionPayloadsRequest struct {
 	NetworkIdentifier NetworkIdentifier      `json:"network_identifier"`
 	Operations        []*Operation           `json:"operations"`
 	Metadata          map[string]interface{} `json:"metadata,omitempty"`
+	PublicKeys        []*PublicKey           `json:"public_keys,omitempty"`
 }
 
 type ConstructionPayloadsResponse struct {

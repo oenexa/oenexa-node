@@ -17,9 +17,10 @@
   - Passwords and RPC Bearer tokens should be provided via environment variables (`ONXC_PASSWORD`, `ONXC_RPC_TOKEN`) or encrypted orchestrator Secrets (never committed to Git).
   - Keystores are encrypted with `Argon2id` (`Memory = 64 MiB`, `Time = 3`) + `AES-256-GCM`, written atomically via `fsync` + rename (`0600`), and checked on decrypt against bounded KDF limits and public-key derivation.
 - **Consensus & Node Hardening:**
-  - Persistent validator signing high-water marks (`validator_hwm.json`) block double-signing across restarts.
-  - Cross-chain transaction replay is prevented via `ValidateForChain(chainID)` across P2P, RPC, mempool, consensus, and sync.
-  - WASM contract execution uses deterministic bytecode fuel instrumentation (`InstrumentGas`).
+  - Persistent validator signing high-water marks (`validator_hwm.json`) fail closed on corruption and block double-signing across restarts; `db backup` preserves HWM and `db restore` enforces `EnsureHWMFloor(tip + 1)` to prevent double-signing on host recovery.
+  - Cross-chain replay is prevented on transactions via `ValidateForChain(chainID)` and on BFT votes via domain-separated `"OENEXA_VOTE_V1" || ChainID`.
+  - Multi-validator block sync and snapshot fast-sync enforce `> 2/3` active validator `CommitVotes` precommit quorum certificates (`VerifyCommitCertificate`).
+  - WASM contract execution uses deterministic bytecode fuel instrumentation (`InstrumentGas`) and bounds compiled module caching (`MaxCompiledModules = 512`).
   - Shielded pool execution (`TxShield`, `TxUnshield`, `TxShieldedTransfer`) fails closed unless an explicit audited verifier is registered via `StateDB.SetShieldedVerifier`.
   - Release upgrades require SHA-3-256 verification and support detached ML-DSA-65 release signatures (`trusted_release_pubkeys`) with governance timelock (`MinActivationDelay`).
   - Edge/RPC hardening: [`configs/mainnet.toml`](../configs/mainnet.toml) defaults RPC & metrics listeners to `127.0.0.1` and empty `cors_origins = []`; [`Caddyfile`](../Caddyfile) enforces HSTS, `X-Frame-Options`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, and `X-Permitted-Cross-Domain-Policies`.

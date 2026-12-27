@@ -1,6 +1,7 @@
 package rosetta
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -11,6 +12,9 @@ import (
 
 // POST /network/list
 func (h *Handler) handleNetworkList(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
 	resp := &NetworkListResponse{
 		NetworkIdentifiers: []*NetworkIdentifier{
 			{
@@ -24,10 +28,21 @@ func (h *Handler) handleNetworkList(w http.ResponseWriter, r *http.Request) {
 
 // POST /network/status
 func (h *Handler) handleNetworkStatus(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
 	var req struct {
 		NetworkIdentifier NetworkIdentifier `json:"network_identifier"`
 	}
-	if err := readBody(r, &req); err != nil || !h.checkNetwork(req.NetworkIdentifier) {
+	if err := readBody(r, &req); err != nil {
+		if errors.Is(err, errRosettaBodyTooLarge) {
+			h.writeTransportError(w, ErrInvalidPayload)
+			return
+		}
+		h.writeError(w, ErrInvalidNetwork)
+		return
+	}
+	if !h.checkNetwork(req.NetworkIdentifier) {
 		h.writeError(w, ErrInvalidNetwork)
 		return
 	}
@@ -56,7 +71,19 @@ func (h *Handler) handleNetworkStatus(w http.ResponseWriter, r *http.Request) {
 		genHash = crypto.ToHex(genesisBlk.Hash)
 	}
 
-	var peerList []*Peer
+	var oldestIdent *BlockIdentifier
+	if h.blockStore != nil {
+		if prunedBelow, pErr := h.blockStore.PrunedBelow(); pErr == nil && prunedBelow > 0 {
+			if oldBlk := h.lookupBlockByHeight(prunedBelow); oldBlk != nil {
+				oldestIdent = &BlockIdentifier{
+					Index: safeHeightToInt64(oldBlk.Header.Height),
+					Hash:  crypto.ToHex(oldBlk.Hash),
+				}
+			}
+		}
+	}
+
+	peerList := make([]*Peer, 0)
 	if h.peerIDsFn != nil {
 		for _, id := range h.peerIDsFn() {
 			peerList = append(peerList, &Peer{PeerID: id})
@@ -68,6 +95,8 @@ func (h *Handler) handleNetworkStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	synced := currentBlk != nil
+	stage := "synced"
 	resp := &NetworkStatusResponse{
 		CurrentBlockIdentifier: BlockIdentifier{
 			Index: curIndex,
@@ -78,6 +107,12 @@ func (h *Handler) handleNetworkStatus(w http.ResponseWriter, r *http.Request) {
 			Index: genIndex,
 			Hash:  genHash,
 		},
+		OldestBlockIdentifier: oldestIdent,
+		SyncStatus: &SyncStatus{
+			CurrentIndex: &curIndex,
+			Stage:        &stage,
+			Synced:       &synced,
+		},
 		Peers: peerList,
 	}
 	h.writeJSON(w, http.StatusOK, resp)
@@ -85,10 +120,29 @@ func (h *Handler) handleNetworkStatus(w http.ResponseWriter, r *http.Request) {
 
 // POST /network/options
 func (h *Handler) handleNetworkOptions(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	var req struct {
+		NetworkIdentifier NetworkIdentifier `json:"network_identifier"`
+	}
+	if err := readBody(r, &req); err != nil {
+		if errors.Is(err, errRosettaBodyTooLarge) {
+			h.writeTransportError(w, ErrInvalidPayload)
+			return
+		}
+		h.writeError(w, ErrInvalidNetwork)
+		return
+	}
+	if !h.checkNetwork(req.NetworkIdentifier) {
+		h.writeError(w, ErrInvalidNetwork)
+		return
+	}
+
 	resp := &NetworkOptionsResponse{
 		Version: Version{
 			RosettaVersion: RosettaAPIVersion,
-			NodeVersion:    NodeVersion,
+			NodeVersion:    h.effectiveNodeVersion(),
 		},
 		Allow: AllowConfiguration{
 			OperationStatuses: []*OperationStatus{
@@ -98,10 +152,13 @@ func (h *Handler) handleNetworkOptions(w http.ResponseWriter, r *http.Request) {
 			OperationTypes: []string{
 				"TRANSFER",
 				"FEE",
+				"BLOCK_REWARD",
 				"STAKE",
 				"UNSTAKE",
 				"SHIELD",
 				"UNSHIELD",
+				"CONTRACT_DEPLOY",
+				"CONTRACT_CALL",
 			},
 			Errors: []*Error{
 				ErrInvalidNetwork,
@@ -121,6 +178,9 @@ func (h *Handler) handleNetworkOptions(w http.ResponseWriter, r *http.Request) {
 
 // POST /mempool
 func (h *Handler) handleMempool(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
 	var req struct {
 		NetworkIdentifier NetworkIdentifier `json:"network_identifier"`
 	}
@@ -129,9 +189,13 @@ func (h *Handler) handleMempool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var txIDs []*TransactionIdentifier
+	txIDs := make([]*TransactionIdentifier, 0)
 	if h.pool != nil {
-		for _, tx := range h.pool.Pending(1000) {
+		limit := h.pool.Len()
+		if limit < 1000 {
+			limit = 1000
+		}
+		for _, tx := range h.pool.Pending(limit) {
 			txIDs = append(txIDs, &TransactionIdentifier{Hash: crypto.ToHex(tx.Hash)})
 		}
 	}
@@ -141,6 +205,9 @@ func (h *Handler) handleMempool(w http.ResponseWriter, r *http.Request) {
 
 // POST /mempool/transaction
 func (h *Handler) handleMempoolTransaction(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
 	var req MempoolTransactionRequest
 	if err := readBody(r, &req); err != nil || !h.checkNetwork(req.NetworkIdentifier) {
 		h.writeError(w, ErrInvalidNetwork)
@@ -149,10 +216,14 @@ func (h *Handler) handleMempoolTransaction(w http.ResponseWriter, r *http.Reques
 
 	targetHash := strings.TrimPrefix(strings.ToLower(req.TransactionIdentifier.Hash), "0x")
 	if h.pool != nil {
-		for _, tx := range h.pool.Pending(1000) {
+		limit := h.pool.Len()
+		if limit < 1000 {
+			limit = 1000
+		}
+		for _, tx := range h.pool.Pending(limit) {
 			if crypto.ToHex(tx.Hash) == targetHash {
 				h.writeJSON(w, http.StatusOK, &MempoolTransactionResponse{
-					Transaction: convertCoreTxToRosetta(tx),
+					Transaction: h.convertCoreTxToRosetta(tx),
 				})
 				return
 			}

@@ -19,14 +19,17 @@ const (
 	MaxWASMBytes = 512 * 1024
 	// DefaultCallTimeout caps WASM contract execution as a secondary watchdog alongside deterministic gas.
 	DefaultCallTimeout = 5 * time.Second
+	// MaxCompiledModules caps the in-memory compiled WASM module cache to prevent OOM.
+	MaxCompiledModules = 512
 )
 
 // VM manages WASM contract compilation, deterministic gas instrumentation, and execution via wazero.
 type VM struct {
-	mu      sync.RWMutex
-	rt      wazero.Runtime
-	modules map[string]wazero.CompiledModule // codeHash hex -> compiled module
-	seq     atomic.Uint64                    // unique suffix for module instance names
+	mu          sync.RWMutex
+	rt          wazero.Runtime
+	modules     map[string]wazero.CompiledModule // codeHash hex -> compiled module
+	moduleOrder []string                         // FIFO eviction ring for MaxCompiledModules
+	seq         atomic.Uint64                    // unique suffix for module instance names
 }
 
 // NewVM creates a new VM and registers the OENEXA host module.
@@ -80,6 +83,9 @@ func (v *VM) registerHostModule(ctx context.Context) error {
 		NewFunctionBuilder().
 		WithGoModuleFunction(hostBlockHeight(), []api.ValueType{}, []api.ValueType{api.ValueTypeI64}).
 		Export("onxc_block_height").
+		NewFunctionBuilder().
+		WithGoModuleFunction(hostBlockTimestamp(), []api.ValueType{}, []api.ValueType{api.ValueTypeI64}).
+		Export("onxc_block_timestamp").
 		NewFunctionBuilder().
 		WithGoModuleFunction(hostValue(), []api.ValueType{}, []api.ValueType{api.ValueTypeI64}).
 		Export("onxc_value").
@@ -139,7 +145,16 @@ func (v *VM) Deploy(ctx context.Context, _ [crypto.AddressSize]byte, code []byte
 		_ = compiled.Close(ctx)
 		return nil
 	}
+	if len(v.modules) >= MaxCompiledModules && len(v.moduleOrder) > 0 {
+		evict := v.moduleOrder[0]
+		v.moduleOrder = v.moduleOrder[1:]
+		if old, ok := v.modules[evict]; ok {
+			_ = old.Close(ctx)
+			delete(v.modules, evict)
+		}
+	}
 	v.modules[key] = compiled
+	v.moduleOrder = append(v.moduleOrder, key)
 	return nil
 }
 

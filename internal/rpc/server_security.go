@@ -78,8 +78,17 @@ func checkBearerToken(r *http.Request, expected string) bool {
 func (s *Server) authorized(r *http.Request) bool {
 	s.mu.Lock()
 	expected := s.authToken
+	adminTok := s.adminToken
 	s.mu.Unlock()
-	return checkBearerToken(r, expected)
+	if expected == "" {
+		return true
+	}
+	if checkBearerToken(r, expected) {
+		return true
+	}
+	// Allow admin Bearer credentials to pass general route auth so configuring
+	// distinct auth_token and admin_token does not mutually lock out admin calls.
+	return adminTok != "" && checkBearerToken(r, adminTok)
 }
 
 func (s *Server) authorizedAdminMethod(r *http.Request, method string) bool {

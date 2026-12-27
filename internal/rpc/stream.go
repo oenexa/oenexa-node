@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	maxStreamSubscribers    = 128
-	streamSubscriberBuffer  = 32
+	maxStreamSubscribers      = 128
+	maxStreamSubscribersPerIP = 16
+	streamSubscriberBuffer    = 32
 	streamHeartbeatInterval = 15 * time.Second
 	wsReadLimit             = 64 << 10
 	wsPongWait              = 60 * time.Second
@@ -41,19 +42,32 @@ type wsSubNotification struct {
 	Params  wsSubParams `json:"params"`
 }
 
-func (s *Server) subscribeBlocks() (uint64, chan *BlockInfo, error) {
+func (s *Server) subscribeBlocks(remoteIP string) (uint64, chan *BlockInfo, error) {
 	s.streamMu.Lock()
 	defer s.streamMu.Unlock()
 	if len(s.streamSubs) >= maxStreamSubscribers {
 		return 0, nil, errors.New("stream subscriber limit reached")
 	}
+	if remoteIP != "" && s.streamIPCounts[remoteIP] >= maxStreamSubscribersPerIP {
+		return 0, nil, errors.New("per-IP stream subscriber limit reached")
+	}
 	if s.streamSubs == nil {
 		s.streamSubs = make(map[uint64]chan *BlockInfo)
+	}
+	if s.streamSubIPs == nil {
+		s.streamSubIPs = make(map[uint64]string)
+	}
+	if s.streamIPCounts == nil {
+		s.streamIPCounts = make(map[string]int)
 	}
 	s.streamSeq++
 	id := s.streamSeq
 	ch := make(chan *BlockInfo, streamSubscriberBuffer)
 	s.streamSubs[id] = ch
+	if remoteIP != "" {
+		s.streamSubIPs[id] = remoteIP
+		s.streamIPCounts[remoteIP]++
+	}
 	return id, ch, nil
 }
 
@@ -61,6 +75,14 @@ func (s *Server) unsubscribeBlocks(id uint64) {
 	s.streamMu.Lock()
 	defer s.streamMu.Unlock()
 	delete(s.streamSubs, id)
+	if ip, ok := s.streamSubIPs[id]; ok {
+		delete(s.streamSubIPs, id)
+		if s.streamIPCounts[ip] <= 1 {
+			delete(s.streamIPCounts, ip)
+		} else {
+			s.streamIPCounts[ip]--
+		}
+	}
 }
 
 // PublishBlock broadcasts a newly committed or synced block to active WebSocket and SSE subscribers.
@@ -146,7 +168,7 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, ch, err := s.subscribeBlocks()
+	id, ch, err := s.subscribeBlocks(clientIP(r.RemoteAddr))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
@@ -256,7 +278,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, ch, err := s.subscribeBlocks()
+	id, ch, err := s.subscribeBlocks(clientIP(r.RemoteAddr))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return

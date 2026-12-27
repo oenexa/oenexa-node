@@ -191,24 +191,66 @@ func (d *DB) Backup(dstPath string) error {
 	return os.Rename(tmpPath, dstPath)
 }
 
-// RestoreBackup verifies the SHA-3-256 checksum of backupPath and restores the full
-// snapshot into a clean LevelDB directory at dstDBDir via an atomic staging swap.
-func RestoreBackup(backupPath, dstDBDir string) error {
-	raw, err := os.ReadFile(backupPath) // #nosec G304 -- caller-supplied backup archive path
+// VerifyBackupFile streams backupPath in O(1) RAM and validates the ONXDBBK1 magic and
+// trailing SHA-3-256 digest without loading the entire archive into memory.
+func VerifyBackupFile(backupPath string) error {
+	f, err := os.Open(backupPath) // #nosec G304 -- caller-supplied backup archive path
 	if err != nil {
-		return fmt.Errorf("storage: read backup %s: %w", backupPath, err)
+		return fmt.Errorf("storage: open backup %s: %w", backupPath, err)
 	}
-	minLen := len(backupMagic) + 4 + 32
-	if len(raw) < minLen || !bytes.Equal(raw[:len(backupMagic)], backupMagic) {
+	defer func() { _ = f.Close() }()
+
+	fi, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("storage: stat backup %s: %w", backupPath, err)
+	}
+	minLen := int64(len(backupMagic) + 4 + 32)
+	if fi.Size() < minLen {
 		return errors.New("storage: invalid backup header magic")
 	}
 
-	payload := raw[:len(raw)-32]
-	expectedSum := raw[len(raw)-32:]
-	actualSum := sha3.Sum256(payload)
-	if !bytes.Equal(actualSum[:], expectedSum) {
+	payloadLen := fi.Size() - 32
+	var magic [8]byte
+	if _, err := io.ReadFull(f, magic[:]); err != nil || !bytes.Equal(magic[:], backupMagic) {
+		return errors.New("storage: invalid backup header magic")
+	}
+
+	h := sha3.New256()
+	_, _ = h.Write(magic[:])
+	if _, err := io.CopyN(h, f, payloadLen-int64(len(magic))); err != nil {
+		return fmt.Errorf("storage: hash backup payload: %w", err)
+	}
+	var expectedSum [32]byte
+	if _, err := io.ReadFull(f, expectedSum[:]); err != nil {
+		return errors.New("storage: truncated backup checksum")
+	}
+	if !bytes.Equal(h.Sum(nil), expectedSum[:]) {
 		return errors.New("storage: backup checksum mismatch (corrupt or tampered file)")
 	}
+	return nil
+}
+
+// RestoreBackup verifies the SHA-3-256 checksum of backupPath in a streaming pass and restores
+// the full snapshot into a clean LevelDB directory at dstDBDir via an atomic staging swap.
+func RestoreBackup(backupPath, dstDBDir string) error {
+	if err := VerifyBackupFile(backupPath); err != nil {
+		return err
+	}
+
+	f, err := os.Open(backupPath) // #nosec G304 -- verified above
+	if err != nil {
+		return fmt.Errorf("storage: reopen backup %s: %w", backupPath, err)
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	payloadLen := fi.Size() - 32
+	if _, err := f.Seek(int64(len(backupMagic)), io.SeekStart); err != nil {
+		return err
+	}
+	lr := io.LimitReader(f, payloadLen-int64(len(backupMagic)))
 
 	stageDir := dstDBDir + ".restore_tmp"
 	_ = os.RemoveAll(stageDir)
@@ -221,33 +263,45 @@ func RestoreBackup(backupPath, dstDBDir string) error {
 		_ = os.RemoveAll(stageDir)
 	}
 
-	off := len(backupMagic)
 	batch := rdb.NewBatch()
 	const batchLimit = 4096
 	inBatch := 0
+	var lenBuf [4]byte
+	eofMarker := false
 
-	for off+4 <= len(payload) {
-		kLen := binary.BigEndian.Uint32(payload[off : off+4])
-		off += 4
+	for {
+		if _, err := io.ReadFull(lr, lenBuf[:]); err != nil {
+			cleanupStage()
+			return errors.New("storage: truncated backup key length")
+		}
+		kLen := binary.BigEndian.Uint32(lenBuf[:])
 		if kLen == math.MaxUint32 {
+			eofMarker = true
 			break
 		}
-		if kLen > 64*1024*1024 || off+int(kLen)+4 > len(payload) {
+		if kLen > 64*1024*1024 {
 			cleanupStage()
 			return errors.New("storage: corrupt backup key record")
 		}
-		k := payload[off : off+int(kLen)]
-		off += int(kLen)
-
-		vLen := binary.BigEndian.Uint32(payload[off : off+4])
-		off += 4
-		if vLen > 128*1024*1024 || off+int(vLen) > len(payload) {
+		k := make([]byte, kLen)
+		if _, err := io.ReadFull(lr, k); err != nil {
+			cleanupStage()
+			return errors.New("storage: corrupt backup key record")
+		}
+		if _, err := io.ReadFull(lr, lenBuf[:]); err != nil {
+			cleanupStage()
+			return errors.New("storage: corrupt backup value length")
+		}
+		vLen := binary.BigEndian.Uint32(lenBuf[:])
+		if vLen > 128*1024*1024 {
 			cleanupStage()
 			return errors.New("storage: corrupt backup value record")
 		}
-		v := payload[off : off+int(vLen)]
-		off += int(vLen)
-
+		v := make([]byte, vLen)
+		if _, err := io.ReadFull(lr, v); err != nil {
+			cleanupStage()
+			return errors.New("storage: corrupt backup value record")
+		}
 		batch.Put(k, v)
 		inBatch++
 		if inBatch >= batchLimit {
@@ -259,15 +313,20 @@ func RestoreBackup(backupPath, dstDBDir string) error {
 			inBatch = 0
 		}
 	}
+	if !eofMarker {
+		cleanupStage()
+		return errors.New("storage: missing backup end-of-stream sentinel")
+	}
+	var extra [1]byte
+	if n, _ := lr.Read(extra[:]); n > 0 {
+		cleanupStage()
+		return errors.New("storage: trailing unparsed bytes in backup")
+	}
 	if inBatch > 0 {
 		if err := rdb.WriteSync(batch); err != nil {
 			cleanupStage()
 			return fmt.Errorf("storage: write final restored batch: %w", err)
 		}
-	}
-	if off != len(payload) {
-		cleanupStage()
-		return errors.New("storage: trailing unparsed bytes in backup")
 	}
 	if err := rdb.Close(); err != nil {
 		_ = os.RemoveAll(stageDir)

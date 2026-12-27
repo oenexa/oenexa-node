@@ -11,6 +11,13 @@
 
 ## Quick Diagnostic Commands
 
+### 0. Pre-Flight Configuration Validation
+
+```bash
+./bin/oenexa-node config validate --config configs/mainnet.toml
+```
+Validates `chain.network_id`, libp2p `/p2p/<PeerID>` multiaddr syntax on `bootstrap_peers` / `static_relays`, TLS cert/key pairing, pruning mode, and the mainnet fail-closed `[zk]` audit manifest gate before starting the node.
+
 ### 1. Health & Readiness Probes
 
 ```bash
@@ -47,15 +54,19 @@ curl -s -X POST http://127.0.0.1:8545 \
    ./bin/oenexa-node db reindex --datadir /var/lib/oenexa
    ```
 
-### Corrupt Store or Failed Upgrade Rollback
+### Corrupt Store, Validator Replacement, or Failed Upgrade Rollback (Anti-Slashing DR)
 
-1. Stop `oenexa-node` (`systemctl stop oenexa-node` or `docker compose stop oenexa-node`).
+> **CRITICAL (Validator Anti-Slashing):** Never restart a validator on a restored or replacement host without preserving `validator_hwm.json` at or above the highest previously signed block height.
+
+1. Stop `oenexa-node` (`systemctl stop oenexa-node` or `docker compose stop oenexa-node`) and confirm no duplicate validator process is running on the old host.
 2. Restore the previous verified binary or container tag.
-3. Restore the latest known-good database snapshot:
+3. Restore the latest checksummed database snapshot (verifies SHA-3-256 checksums of **both** `blocks.backup` and `state.backup` before mutating either DB directory, restores `validator_hwm.json.backup` if no local HWM exists, and advances the HWM floor strictly past the restored tip height `tip + 1` via `consensus.EnsureHWMFloor`):
    ```bash
    ./bin/oenexa-node db restore --datadir /var/lib/oenexa --from /var/backups/oenexa/latest
+   ./bin/oenexa-node db verify --datadir /var/lib/oenexa
    ```
-4. Start the node and confirm `GET /readyz` returns HTTP `200`.
+4. If the old validator had signed heights higher than the backup tip, copy the latest `validator_hwm.json` from the old host (or manually confirm the network height has passed) before starting the validator.
+5. Start the node and confirm `GET /readyz` returns HTTP `200` and `onxc_chain_height` advances cleanly.
 
 For full procedures, see [`docs/OPERATOR_GUIDE.md`](OPERATOR_GUIDE.md) and [`docs/TROUBLESHOOTING_AND_OPERATIONS_MANUAL.md`](TROUBLESHOOTING_AND_OPERATIONS_MANUAL.md).
 

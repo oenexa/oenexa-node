@@ -9,8 +9,24 @@ import (
 
 	"github.com/libp2p/go-libp2p"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/p2p/net/connmgr"
 	ma "github.com/multiformats/go-multiaddr"
 )
+
+func newP2PConnManager(maxPeers int) (*connmgr.BasicConnMgr, error) {
+	lowWater, highWater := 50, 200
+	if maxPeers > 0 {
+		highWater = maxPeers
+		lowWater = maxPeers / 2
+		if lowWater < 1 {
+			lowWater = 1
+		}
+		if highWater <= lowWater {
+			highWater = lowWater + 1
+		}
+	}
+	return connmgr.NewConnManager(lowWater, highWater, connmgr.WithGracePeriod(time.Minute))
+}
 
 // NodeOptions configures listener port, advertised WAN address, NAT/relay, and Kademlia DHT options.
 type NodeOptions struct {

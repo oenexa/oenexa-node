@@ -37,12 +37,13 @@ type Syncer struct {
 	execVM        *vm.VM
 	validatorPub  []byte // fallback key when ValidatorSet is unset in standalone unit tests
 
-	mu             sync.Mutex
-	peerHeights    map[string]uint64 // peerID string → last seen height from peer
-	peerCursor     int
-	chainID        uint64
-	fastSyncMinGap uint64
-	onBlockApplied func(*core.Block)
+	mu                sync.Mutex
+	peerHeights       map[string]uint64 // peerID string → last seen height from peer
+	peerCursor        int
+	chainID           uint64
+	fastSyncMinGap    uint64
+	requireCommitCert bool
+	onBlockApplied    func(*core.Block)
 }
 
 // New creates a Syncer. execVM may be nil if smart-contract replay is not needed.
@@ -110,6 +111,17 @@ func (s *Syncer) SetFastSyncMinGap(gap uint64) {
 	s.fastSyncMinGap = gap
 }
 
+// SetRequireCommitCert enforces >2/3 BFT precommit quorum certificates on synced
+// blocks and state snapshots whenever the active validator set has >1 validators.
+func (s *Syncer) SetRequireCommitCert(require bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requireCommitCert = require
+}
+
 // SetChainID configures the expected network ChainID enforced on synced blocks.
 func (s *Syncer) SetChainID(chainID uint64) {
 	if s == nil || chainID == 0 {
@@ -169,11 +181,35 @@ func (s *Syncer) Run(ctx context.Context) {
 	}
 }
 
-// trySync performs one bounded catch-up pass if connected peers advertise a higher tip.
+// trySync performs one bounded catch-up pass if connected peers advertise a higher tip,
+// and proactively probes a connected peer when local height equals best known height so
+// restarted or newly joined nodes catch up without waiting for passive gossip.
 func (s *Syncer) trySync() {
 	local := s.engine.Height()
 	best := s.BestPeerHeight()
 	if best <= local {
+		if s.node == nil {
+			return
+		}
+		connPeers := s.node.ConnectedPeers()
+		if len(connPeers) == 0 {
+			return
+		}
+		s.mu.Lock()
+		idx := s.peerCursor
+		s.peerCursor++
+		s.mu.Unlock()
+		target := connPeers[idx%len(connPeers)]
+		res, err := s.node.RequestSync(context.Background(), target, p2p.SyncReq{
+			FromHeight: local,
+			MaxCount:   uint32(BatchSize), // #nosec G115 -- BatchSize is 64
+		})
+		if err == nil && len(res.Blocks) > 0 {
+			s.ApplyBlocks(res.Blocks)
+			if after := s.engine.Height(); after > local {
+				s.ObservePeerHeight(target.String(), after)
+			}
+		}
 		return
 	}
 

@@ -277,10 +277,15 @@ func ApplyVerifiedStateSnapshot(
 		return nil, err
 	}
 
-	// Hydrate target StateDB via clean in-memory state backed by an empty/clean trie root.
+	// Purge pre-existing account, code, trie, and shielded keys atomically before
+	// hydrating the verified snapshot so stale state or nullifiers cannot survive fast sync.
+	if err := clearPersistedStateForSnapshot(ss); err != nil {
+		return nil, fmt.Errorf("snapshot apply clear prior state: %w", err)
+	}
+
 	targetSt, err := ss.LoadState()
 	if err != nil {
-		return nil, fmt.Errorf("snapshot apply load base state: %w", err)
+		return nil, fmt.Errorf("snapshot apply load clean state: %w", err)
 	}
 	for _, entry := range bundle.Accounts {
 		targetSt.SetAccount(entry.Address, entry.Account)
@@ -297,7 +302,7 @@ func ApplyVerifiedStateSnapshot(
 		return nil, err
 	}
 	if root := targetSt.PreviewRoot(); root != bundle.StateRoot {
-		return nil, fmt.Errorf("snapshot apply root mismatch against existing state (%x != %x)", root[:8], bundle.StateRoot[:8])
+		return nil, fmt.Errorf("snapshot apply root mismatch against clean state (%x != %x)", root[:8], bundle.StateRoot[:8])
 	}
 
 	if err := bs.PutBlock(bundle.Block); err != nil {
@@ -318,4 +323,26 @@ func ApplyVerifiedStateSnapshot(
 		return nil, fmt.Errorf("snapshot apply update tip: %w", err)
 	}
 	return targetSt, nil
+}
+
+func clearPersistedStateForSnapshot(ss *StateStore) error {
+	prefixes := [][]byte{
+		keyPrefixAccount,
+		keyPrefixAccountByHash,
+		keyPrefixCode,
+		[]byte("t:"),
+		[]byte("s:"),
+	}
+	batch := ss.db.NewBatch()
+	for _, p := range prefixes {
+		if err := ss.db.IterPrefix(p, func(key, _ []byte) error {
+			k := make([]byte, len(key))
+			copy(k, key)
+			batch.Delete(k)
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return ss.db.WriteSync(batch)
 }

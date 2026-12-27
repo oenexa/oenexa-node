@@ -25,6 +25,7 @@ func (s *Syncer) ApplyBlocks(blocks []*core.Block) {
 	pool := s.pool
 	stateStore := s.stateStore
 	onBlockApplied := s.onBlockApplied
+	requireCert := s.requireCommitCert
 	s.mu.Unlock()
 
 	for _, blk := range blocks {
@@ -57,6 +58,14 @@ func (s *Syncer) ApplyBlocks(blocks []*core.Block) {
 		if err := blk.VerifyValidatorSig(pubKey); err != nil {
 			log.Printf("[sync] invalid block sig at h=%d: %v", blk.Header.Height, err)
 			continue
+		}
+		// Enforce >2/3 BFT precommit quorum certificate whenever attached, and
+		// unconditionally on multi-validator networks when requireCommitCert is active.
+		if vs != nil && (len(blk.CommitVotes) > 0 || (requireCert && vs.Len() > 1)) {
+			if err := consensus.VerifyCommitCertificate(vs, blk, s.effectiveChainID()); err != nil {
+				log.Printf("[sync] invalid BFT commit cert at h=%d: %v", blk.Header.Height, err)
+				continue
+			}
 		}
 
 		// Parent linkage & timestamp monotonicity / drift check.
@@ -119,7 +128,7 @@ func (s *Syncer) ApplyBlocks(blocks []*core.Block) {
 			execFailed := false
 
 			for i, tx := range blk.Txs {
-				res, err := state.ApplyTransaction(snap, tx, core.BlockGasLimit-totalGas, s.execVM, execBaseFee)
+				res, err := state.ApplyTransactionWithBlockContext(snap, tx, core.BlockGasLimit-totalGas, s.execVM, execBaseFee, blk.Header.Height, blk.Header.Timestamp, false)
 				if err != nil {
 					log.Printf("[sync] ApplyTransaction h=%d idx=%d: %v", blk.Header.Height, i, err)
 					execFailed = true

@@ -1,12 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -18,22 +18,39 @@ func validateHTTPURL(raw string) (string, error) {
 	return u.String(), nil
 }
 
+func resolveProbeURL(raw string) (string, error) {
+	valid, err := validateHTTPURL(raw)
+	if err != nil {
+		return "", err
+	}
+	u, err := url.Parse(valid)
+	if err != nil {
+		return "", err
+	}
+	// Default root URLs probe the auth-exempt /readyz endpoint so enabling
+	// rpc.auth_token does not break container liveness/readiness probes.
+	if u.Path == "" || u.Path == "/" {
+		u.Path = "/readyz"
+	} else {
+		u.Path = strings.TrimRight(u.Path, "/")
+	}
+	return u.String(), nil
+}
+
 func runHealthcheck(rawURL string) error {
-	targetURL, err := validateHTTPURL(rawURL)
+	targetURL, err := resolveProbeURL(rawURL)
 	if err != nil {
 		return err
 	}
 
-	payload := []byte(`{"jsonrpc":"2.0","id":1,"method":"onxc_blockHeight","params":null}`)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	// #nosec G107,G704 -- targetURL validated for http/https scheme via validateHTTPURL
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewBuffer(payload))
+	// #nosec G107,G704 -- targetURL validated for http/https scheme via resolveProbeURL
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return fmt.Errorf("request creation failed: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
 
 	client := http.Client{Timeout: 3 * time.Second}
 	// #nosec G704 -- operator-configured RPC healthcheck URL validated above
@@ -50,9 +67,9 @@ func runHealthcheck(rawURL string) error {
 }
 
 func main() {
-	// A tiny healthcheck client to run inside scratch docker containers
-	// It pings the JSON-RPC endpoint to ensure the node is responsive.
-	rawURL := "http://127.0.0.1:8545"
+	// A tiny healthcheck client to run inside scratch docker containers.
+	// Probes the auth-exempt /readyz endpoint by default.
+	rawURL := "http://127.0.0.1:8545/readyz"
 	if env := os.Getenv("OENEXA_RPC_URL"); env != "" {
 		rawURL = env
 	} else if env := os.Getenv("RPC_URL"); env != "" {

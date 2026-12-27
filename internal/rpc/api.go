@@ -1,8 +1,6 @@
 package rpc
 
 import (
-	"bytes"
-	"encoding/gob"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -305,13 +303,35 @@ func blockToInfo(blk *core.Block) *BlockInfo {
 	}
 }
 
-// gobDecodeTx decodes a gob-encoded Transaction from raw bytes.
-func gobDecodeTx(raw []byte) (*core.Transaction, error) {
-	var tx core.Transaction
-	if err := gob.NewDecoder(bytes.NewReader(raw)).Decode(&tx); err != nil {
-		return nil, err
+var knownRPCMethods = map[string]struct{}{
+	"onxc_getShieldedBalance": {}, "onxc_getShieldedWitness": {}, "onxc_getTurnstileStatus": {},
+	"onxc_getCirculatingSupply": {}, "eth_circulatingSupply": {}, "onxc_getTotalSupply": {},
+	"eth_totalSupply": {}, "onxc_getTokenomics": {}, "onxc_getStakingInfo": {},
+	"onxc_chainInfo": {}, "onxc_getQuantumSecurityReport": {}, "onxc_getConsensusStatus": {},
+	"onxc_recentBlocks": {}, "onxc_getLatestBlocks": {}, "onxc_blockByHeight": {},
+	"eth_getBlockByNumber": {}, "onxc_blockByHash": {}, "onxc_blockHeight": {},
+	"eth_blockNumber": {}, "onxc_getBalance": {}, "eth_getBalance": {},
+	"onxc_getTransactionCount": {}, "eth_getTransactionCount": {}, "onxc_getAddressTransactions": {},
+	"onxc_sendRawTransaction": {}, "eth_sendRawTransaction": {}, "onxc_call": {},
+	"eth_call": {}, "onxc_getTransactionReceipt": {}, "eth_getTransactionReceipt": {},
+	"onxc_getTransactionByHash": {}, "eth_getTransactionByHash": {}, "onxc_verifyPayment": {},
+	"onxc_verifyWalletBindingSignature": {}, "onxc_getDelegations": {}, "onxc_getTotalDelegated": {},
+	"onxc_feeEstimate": {}, "onxc_gasPrice": {}, "eth_gasPrice": {},
+	"eth_chainId": {}, "net_version": {}, "web3_clientVersion": {},
+}
+
+// MetricMethodLabel returns a bounded Prometheus method label to prevent unbounded
+// metric cardinality DoS from arbitrary unknown JSON-RPC method names.
+func (a *API) MetricMethodLabel(method string) string {
+	if _, ok := knownRPCMethods[method]; ok {
+		return method
 	}
-	return &tx, nil
+	return "unknown"
+}
+
+// gobDecodeTx decodes either canonical ONXTX01 binary encoding or legacy gob encoding.
+func gobDecodeTx(raw []byte) (*core.Transaction, error) {
+	return core.DecodeRawTransaction(raw)
 }
 
 // GobEncodeTx encodes a transaction to raw bytes suitable for sendRawTransaction.

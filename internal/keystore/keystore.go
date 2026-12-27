@@ -70,6 +70,9 @@ type keystoreFile struct {
 // ─────────────────────────────────────────────────────────────────────────────
 
 func sealKeystoreFile(password string, w *crypto.Wallet) (*keystoreFile, error) {
+	if password == "" {
+		return nil, errors.New("keystore: password cannot be empty")
+	}
 	if w == nil || len(w.PrivateKey) != crypto.PrivateKeySize || len(w.PublicKey) != crypto.PublicKeySize {
 		return nil, errors.New("keystore: invalid wallet keys")
 	}
@@ -143,11 +146,13 @@ func Encrypt(path, password string, w *crypto.Wallet) error {
 		return err
 	}
 
-	// Write atomically via temp file.
+	// Write atomically via unique temp file to prevent concurrent rename races.
 	if err := osMkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
+	var suffix [8]byte
+	_, _ = io.ReadFull(rand.Reader, suffix[:])
+	tmp := fmt.Sprintf("%s.%x.tmp", path, suffix)
 	f, err := osOpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("keystore: create a temp file: %w", err)

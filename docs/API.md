@@ -14,7 +14,9 @@
   Verified in constant time (`subtle.ConstantTimeCompare`). Missing or invalid tokens return HTTP `401 Unauthorized` (or JSON-RPC error `-32001` inside batches).
 - **Rate Limiting:** Default per-IP token bucket of `100` RPS with burst `250` (`429 Too Many Requests` when exceeded; probes exempted).
 - **CORS & Security Headers:** Responses set `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Cache-Control: no-store`. Origins not matching `rpc.cors_origins` are not granted `Access-Control-Allow-Origin`.
-- **Request Caps:** Bodies larger than `1 MiB` (`maxBodySize`) are rejected.
+- **Request Caps:** Bodies larger than `4 MiB` (`maxRequestBody`) are rejected with HTTP `413` (`-32600`). Batch requests are capped at `100` calls per HTTP request.
+- **Stream Caps:** WebSocket (`/ws`) and SSE (`/api/events`) streams enforce a maximum of `16` concurrent subscribers per client IP.
+- **JSON-RPC 2.0 `null` Semantics:** Unknown transactions/receipts serialize explicit `"result": null` per JSON-RPC 2.0 specification.
 
 ---
 
@@ -51,18 +53,18 @@ Implemented in `internal/rpc/api.go` and `internal/rpc/quantum_telemetry.go`. Bo
 - **`onxc_blockByHash`**: `[hashHex]` -> block by `32`-byte SHA-3-256 hex hash (requires indexed `BlockStore` for historical lookups beyond RAM window).
 - **`onxc_getTransactionByHash` / `eth_getTransactionByHash`**: `[txHashHex]` -> persisted transaction details (`BlockHeight` / sender / amount / nonce / status).
 - **`onxc_getTransactionReceipt` / `eth_getTransactionReceipt`**: `[txHashHex]` -> indexed execution receipt (`gasUsed`, `effectiveGasPrice`, `status`, `error`). Fails closed when a block lacks receipt execution metadata instead of fabricating success.
-- **`onxc_sendRawTransaction` / `eth_sendRawTransaction`**: `[rawGobHex]` -> validates `ChainID`, signature, state nonce/balance/baseFee (`ValidateTxState`), inserts into mempool, and broadcasts via P2P. Returns `{"tx_hash": "..."}`.
+- **`onxc_sendRawTransaction` / `eth_sendRawTransaction`**: `[rawHex]` -> accepts either canonical cross-language `ONXTX01` binary encoding (emitted by `pkg/sdk` and `@oenexa/onx-sdk`) or legacy Go `gob` encoding; validates `ChainID`, signature, state nonce/balance/baseFee (`ValidateTxState`), inserts into mempool, and broadcasts via P2P. Returns `{"tx_hash": "..."}`.
 - **`onxc_verifyPayment`**: `[{ "tx_hash", "expected_to", "min_amount_nano", "expected_memo_utf8"?, "expected_memo_hex"?, "min_confirmations"? }]` -> atomic L1 payment finality verifier. Fails closed if receipt is missing, execution reverted, recipient/amount/memo mismatches, or confirmations are below threshold.
 - **`onxc_getAddressTransactions`**: `[addressHex, limit?]` -> newest confirmed inbound/outbound/self transactions for `addressHex` (default `25`, max `100`) served via persistent `atx:` index with block-height, confirmations, receipt status, and payment memo metadata.
 
 ### Accounts, Staking, Fees & Shielded Status
 
-- **`onxc_getBalance` / `eth_getBalance`**: `[addressHex]` -> `{ "address", "balance_nano_onxc", "balance_onxc" }`.
+- **`onxc_getBalance` / `eth_getBalance`**: `[addressHex]` -> `{ "address", "balance_nano_onxc", "balance_nano_str", "balance_onxc" }` (JavaScript/TypeScript clients MUST read `balance_nano_str` as `BigInt` to preserve precision beyond `2^53`).
 - **`onxc_getTransactionCount` / `eth_getTransactionCount`**: `[addressHex]` -> `{ "address", "nonce" }`.
-- **`onxc_call` / `eth_call`**: `[{ "to": "<contractHex>", "data": "<hex>", "from": "<callerHex>", "gasLimit": 500000 }]` -> read-only WASM VM execution on state snapshot (no persistent mutation).
+- **`onxc_call` / `eth_call`**: `[{ "to": "<contractHex>", "data": "<hex>", "from": "<callerHex>", "gasLimit": 500000 }]` -> read-only WASM VM execution on state snapshot (populates caller's live nonce, real committed block height/timestamp, and enforces `ReadOnly=true` so storage writes revert without mutating state).
 - **`onxc_feeEstimate`**: Returns `low`, `standard`, and `fast` fee suggestions derived from current tip `base_fee`.
 - **`onxc_gasPrice` / `eth_gasPrice`**: Returns current `base_fee` and suggested tip.
-- **`onxc_getCirculatingSupply` / `eth_circulatingSupply`**, **`onxc_getTotalSupply` / `eth_totalSupply`**, **`onxc_getTokenomics`**: Real-time gross minted (`gross_circulating_supply_nano`), cumulative EIP-1559 burned fees (`burned_fees_nano`), net circulating supply (`circulating_supply_nano` / `circulating_supply_onxc`), live committed+dirty state supply (`state_supply_nano`), and hard supply cap (`max_supply_onxc`) figures.
+- **`onxc_getCirculatingSupply` / `eth_circulatingSupply`**, **`onxc_getTotalSupply` / `eth_totalSupply`**, **`onxc_getTokenomics`**: Real-time committed-tip gross minted (`gross_circulating_supply_nano`), cumulative EIP-1559 burned fees (`burned_fees_nano`, `burned_fees_nano_str`), net circulating supply (`circulating_supply_nano`, `circulating_supply_nano_str`, `circulating_supply_onxc`), live committed+dirty state supply (`state_supply_nano`, `state_supply_nano_str`), and hard supply cap (`max_supply_nano_str`, `max_supply_onxc`). Exact integer cap across 32 halving eras is `99,999,999.969 ONXC` (`10M` premine + `89,999,999.969` rewards <= `100,000,000 ONXC`).
 - **`onxc_getShieldedBalance`**: Returns total shielded pool reserve (`shielded_balance_nano_onxc`), `tree_leaf_count`, and `tree_root`.
 - **`onxc_getShieldedWitness`**: `[leafIndexOrCommitmentHex]` -> returns `{ "leaf_index", "commitment", "tree_root", "tree_leaf_count", "merkle_path", "verified" }` (`32`-element SHA-3-256 Merkle inclusion proof for building `TxUnshield` / `TxShieldedTransfer` payloads).
 - **`onxc_getTurnstileStatus`**: Reports transparent sum, shielded pool, burned fees, and Turnstile conservation invariant status.
@@ -87,7 +89,7 @@ curl -s -X POST http://127.0.0.1:8545 \
 
 ## Coinbase Rosetta v1.4.14 Endpoints
 
-Registered by `internal/rosetta/handler.go`:
+Registered by `internal/rosetta/handler.go`. All Rosetta domain errors return HTTP `500` with structured Rosetta `Error` JSON per v1.4.14 specification; `public_keys` arrays on `/construction/metadata` and `/construction/payloads` follow standard Coinbase Rosetta schema:
 
 - **Data API:**
   - `POST /network/list`

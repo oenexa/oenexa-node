@@ -90,6 +90,9 @@ type RPCConfig struct {
 	TLSKeyFile string `toml:"tls_key_file"`
 	// CORSOrigins is a list of allowed CORS origins.
 	CORSOrigins []string `toml:"cors_origins"`
+	// CORSOriginsExplicit records whether cors_origins was explicitly configured in TOML
+	// so an intentionally empty cors_origins = [] is never replaced with localhost dev origins.
+	CORSOriginsExplicit bool `toml:"-"`
 	// ReadTimeout is the per-request read deadline.
 	ReadTimeout duration `toml:"read_timeout"`
 	// WriteTimeout is the per-request write deadline.
@@ -191,8 +194,12 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("open config %s: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
-	if _, err := toml.NewDecoder(f).Decode(cfg); err != nil {
+	meta, err := toml.NewDecoder(f).Decode(cfg)
+	if err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	if meta.IsDefined("rpc", "cors_origins") {
+		cfg.RPC.CORSOriginsExplicit = true
 	}
 	// An explicitly empty release_url disables polling instead of falling back
 	// to the public release endpoint.

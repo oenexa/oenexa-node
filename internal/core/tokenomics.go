@@ -1,6 +1,10 @@
 package core
 
-import "math"
+import (
+	"errors"
+	"fmt"
+	"math"
+)
 
 // ─────────────────────────────────────────────────────────────────────────────
 // OENEXA LAYER-1 TOKENOMICS SPECIFICATION
@@ -53,11 +57,77 @@ const (
 	HalvingInterval    uint64 = 1_000_000            // Halve every 1,000,000 blocks (~23 days at 2s/block)
 	GenesisPremine     uint64 = 10_000_000 * OneONXC // 10M ONXC to bootstrap validators and sovereign ecosystem
 
-	// Allocations of the 10M Genesis Premine:
+	// Allocations of the 10M Genesis Premine (strictly additive: 5M + 3M + 2M = 10M):
 	TreasuryAllocation uint64 = 5_000_000 * OneONXC // 5M ONXC Ecosystem & DAO Treasury (50%)
 	LiquidityReserve   uint64 = 3_000_000 * OneONXC // 3M ONXC Institutional Liquidity & Reserves (30%)
 	StakingBootstrap   uint64 = 2_000_000 * OneONXC // 2M ONXC Validator Staking Bootstrap (20%)
+
+	// HalvingEras is the total number of non-zero emission eras (eras 0..31).
+	HalvingEras uint64 = 32
+
+	// MaxEmissionNanoONXC is the exact integer sum of block rewards across eras 0..31
+	// under right-shift halving (InitialBlockReward >> era).
+	// Theoretical real-number series = 90,000,000 ONXC; exact integer schedule =
+	// 89,999,999.969 ONXC (0.031 ONXC unmintable integer-truncation/cutoff dust).
+	MaxEmissionNanoONXC uint64 = 89_999_999_969_000_000
+
+	// MaxGrossSupplyNanoONXC is GenesisPremine + MaxEmissionNanoONXC (<= MaxSupply).
+	MaxGrossSupplyNanoONXC uint64 = GenesisPremine + MaxEmissionNanoONXC
 )
+
+// SupplyScheduleEra summarizes deterministic integer issuance for a single halving era.
+type SupplyScheduleEra struct {
+	Era                  uint64
+	StartHeight          uint64
+	EndHeight            uint64
+	BlockRewardNano      uint64
+	EraEmissionNano      uint64
+	CumulativeIssuedNano uint64
+}
+
+// VerifyPremineSplit validates that the named genesis premine reserves sum exactly
+// to GenesisPremine with zero double allocation (LiquidityReserve is inside GenesisPremine).
+func VerifyPremineSplit() error {
+	if TreasuryAllocation+LiquidityReserve+StakingBootstrap != GenesisPremine {
+		return fmt.Errorf("premine split mismatch: %d+%d+%d != %d",
+			TreasuryAllocation, LiquidityReserve, StakingBootstrap, GenesisPremine)
+	}
+	if GenesisPremine+MaxEmissionNanoONXC > MaxSupply {
+		return errors.New("premine plus max emission exceeds MaxSupply")
+	}
+	return nil
+}
+
+// CheckSupplyCap enforces the hard 100,000,000 ONXC supply ceiling at runtime.
+func CheckSupplyCap(totalSupplyNano uint64) error {
+	if totalSupplyNano > MaxSupply {
+		return fmt.Errorf("supply %d nano-ONXC exceeds hard cap %d", totalSupplyNano, MaxSupply)
+	}
+	return nil
+}
+
+// GenerateSupplySchedule builds the complete reproducible era-by-era integer supply table
+// from era 0 through era 31 (plus terminal zero-reward era 32).
+func GenerateSupplySchedule() []SupplyScheduleEra {
+	schedule := make([]SupplyScheduleEra, 0, HalvingEras+1)
+	cumulative := GenesisPremine
+	for era := uint64(0); era <= HalvingEras; era++ {
+		start := era*HalvingInterval + 1
+		end := start + HalvingInterval - 1
+		reward := BlockReward(start)
+		eraEmission := reward * HalvingInterval
+		cumulative += eraEmission
+		schedule = append(schedule, SupplyScheduleEra{
+			Era:                  era,
+			StartHeight:          start,
+			EndHeight:            end,
+			BlockRewardNano:      reward,
+			EraEmissionNano:      eraEmission,
+			CumulativeIssuedNano: cumulative,
+		})
+	}
+	return schedule
+}
 
 // BlockReward returns the block subsidy (in atomic nano-ONXC units) at the specified height.
 //
@@ -73,14 +143,17 @@ const (
 //   Guards height 0 (genesis has zero subsidy).
 //
 // PROOF OF BOUNDEDNESS:
-//   For era >= 32, (InitialBlockReward >> era) == 0.
+//   Emission terminates strictly at era >= HalvingEras (32), returning 0 thereafter.
+//   With integer right-shift truncation across eras 0..31, exact cumulative block
+//   rewards equal MaxEmissionNanoONXC = 89,999,999,969,000,000 nano-ONXC (89,999,999.969 ONXC),
+//   so GenesisPremine + TotalEmissionAt(h) <= 99,999,999.969 ONXC < 100,000,000 ONXC = MaxSupply.
 //   No integer overflow can occur because era is strictly checked and >> is monotonically non-increasing.
 func BlockReward(height uint64) uint64 {
 	if height == 0 {
 		return 0
 	}
 	era := (height - 1) / HalvingInterval
-	if era >= 32 {
+	if era >= HalvingEras {
 		return 0
 	}
 	return InitialBlockReward >> era

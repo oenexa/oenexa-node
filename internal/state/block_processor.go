@@ -50,7 +50,7 @@ func ApplyBlock(
 	result := &BlockResult{}
 
 	for _, tx := range blk.Txs {
-		txRes, err := ApplyTransaction(snap, tx, remainingGas, execVM, baseFee)
+		txRes, err := ApplyTransactionWithBlockContext(snap, tx, remainingGas, execVM, baseFee, blk.Header.Height, blk.Header.Timestamp, false)
 		if err != nil {
 			return nil, fmt.Errorf("tx %s failed: %w", crypto.ToHex(tx.Hash), err)
 		}
@@ -83,6 +83,10 @@ func ApplyBlock(
 		}
 		validator.Balance = newBal
 		snap.SetAccount(validatorAddr, validator)
+	}
+
+	if err := core.CheckSupplyCap(core.CirculatingSupply(blk.Header.Height)); err != nil {
+		return nil, fmt.Errorf("supply cap violation: %w", err)
 	}
 
 	result.ShieldedBalance = snap.GetShieldedBalance()

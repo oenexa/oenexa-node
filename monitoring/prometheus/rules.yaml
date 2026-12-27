@@ -1,18 +1,65 @@
 ﻿groups:
   - name: oenexa-node-alerts
     rules:
-      - alert: ServiceDown
-        expr: up{service="oenexa-node"} == 0
+      - alert: NodeDown
+        expr: up{job="oenexa-node"} == 0
         for: 1m
         labels:
           severity: critical
         annotations:
           summary: "oenexa-node instance is down"
-          description: "Pod for oenexa-node has been down for more than 1 minute."
-      - alert: HighRPCErrorRate
-        expr: rate(onxc_rpc_errors_total[5m]) > 0.05
+          description: "Prometheus target oenexa-node has been unreachable for more than 1 minute."
+
+      - alert: BlockProductionStalled
+        expr: (time() - onxc_latest_block_timestamp_seconds) > 30
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ONX Chain block production stalled"
+          description: "No new block committed on oenexa-node for over 30 seconds (target block interval 2s)."
+
+      - alert: ConsensusRoundEscalation
+        expr: onxc_consensus_round >= 2
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "BFT consensus view-change round escalation"
+          description: "Consensus round is {{ $value }} (>= 2), indicating proposer timeouts or network partition."
+
+      - alert: LowPeerCount
+        expr: onxc_peer_count < 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low P2P peer count on oenexa-node"
+          description: "Connected peers dropped to {{ $value }} (< 2) for 5 minutes; risk of eclipse or network isolation."
+
+      - alert: HighRPCErrorRatio
+        expr: (sum(rate(onxc_rpc_errors_total[5m])) / clamp_min(sum(rate(onxc_rpc_requests_total[5m])), 1e-6)) > 0.05 and sum(rate(onxc_rpc_requests_total[5m])) > 0.1
         for: 2m
         labels:
           severity: warning
         annotations:
-          summary: "Elevated JSON-RPC error rate on oenexa-node"
+          summary: "Elevated JSON-RPC error ratio on oenexa-node"
+          description: "JSON-RPC error ratio exceeded 5% over the last 5 minutes."
+
+      - alert: MempoolSaturation
+        expr: onxc_mempool_size > 80000
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ONX Chain mempool approaching capacity"
+          description: "Pending mempool size is {{ $value }} transactions (80% of 100,000 cap)."
+
+      - alert: SlowBlockProduction
+        expr: histogram_quantile(0.95, sum(rate(onxc_block_production_duration_seconds_bucket[5m])) by (le)) > 5
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High p95 block production latency"
+          description: "p95 block interval exceeded 5s (target 2s)."

@@ -46,6 +46,7 @@
               "onxc_chainInfo",
               "onxc_feeEstimate",
               "onxc_gasPrice",
+              "onxc_getAddressTransactions",
               "onxc_getBalance",
               "onxc_getCirculatingSupply",
               "onxc_getConsensusStatus",
@@ -64,6 +65,8 @@
               "onxc_getTurnstileStatus",
               "onxc_recentBlocks",
               "onxc_sendRawTransaction",
+              "onxc_verifyPayment",
+              "onxc_verifyWalletBindingSignature",
               "web3_clientVersion"
             ]
           },
@@ -166,6 +169,13 @@
         "operationId": "websocketNewHeads",
         "security": [{}, { "bearerAuth": [] }],
         "responses": { "101": { "description": "Switching Protocols to WebSocket" } }
+      }
+    },
+    "/wasm/{asset}": {
+      "get": {
+        "summary": "Serve browser ML-DSA-65 wallet WASM binary assets",
+        "operationId": "wasmAssets",
+        "responses": { "200": { "description": "WASM or JS runtime asset" } }
       }
     },
     "/network/list": { "post": { "summary": "Rosetta Data API: /network/list", "responses": { "200": { "description": "OK" } } } },

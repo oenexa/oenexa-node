@@ -1,250 +1,17 @@
-# Caddyfile — OENEXA Unified Ecosystem Edge Router (Phase 4 Canonical Host Routing)
+# Caddyfile — OENEXA Layer-1 Node (oenexa-node) Standalone TLS RPC Reverse Proxy
+# Routes public RPC, WebSocket, SSE, Rosetta, and health endpoints exclusively
+# to the co-located `oenexa-node:8545` container without external sibling dependencies.
 
-# 1. Main OENEXA Website & Canonical ONX Chain Explorer Gateway
-oenexa.com {
-    header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-        X-Frame-Options "SAMEORIGIN"
-        X-Content-Type-Options "nosniff"
-        Referrer-Policy "strict-origin-when-cross-origin"
-        Permissions-Policy "camera=(), microphone=(), geolocation=()"
-        Cross-Origin-Opener-Policy "same-origin"
-        X-Permitted-Cross-Domain-Policies "none"
-    }
-
-    handle /actuator/* {
-        respond 403
-    }
-
-    handle /metrics* {
-        respond 403
-    }
-
-    # ONX Protocol JSON-RPC, WebSocket, SSE & Telemetry routes
-    handle_path /rpc* {
-        reverse_proxy oenexa-node:8545
-    }
-
-    handle /ws* {
-        reverse_proxy oenexa-node:8545
-    }
-
-    handle /api/* {
-        reverse_proxy oenexa-node:8545
-    }
-
-    handle /healthz {
-        reverse_proxy oenexa-node:8545
-    }
-
-    handle /livez {
-        reverse_proxy oenexa-node:8545
-    }
-
-    handle /readyz {
-        reverse_proxy oenexa-node:8545
-    }
-
-    handle {
-        reverse_proxy oenexa-explorer:80
-    }
+{
+    admin off
 }
 
-# Canonical 308 Redirects (preserving POST/GET methods)
-www.oenexa.com, explorer.oenexa.com {
-    header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-    }
-    redir https://oenexa.com{uri} 308
-}
-
-# 2. Unified Customer Application Portal
-app.oenexa.com {
-    header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-        X-Frame-Options "SAMEORIGIN"
-        X-Content-Type-Options "nosniff"
-        Referrer-Policy "strict-origin-when-cross-origin"
-        Permissions-Policy "camera=(), microphone=(), geolocation=()"
-        Cross-Origin-Opener-Policy "same-origin"
-        X-Permitted-Cross-Domain-Policies "none"
-    }
-
-    handle /actuator/* {
-        respond 403
-    }
-
-    handle /metrics* {
-        respond 403
-    }
-
-    handle /api/* {
-        reverse_proxy oenexa-ai-core:8080
-    }
-
-    handle {
-        reverse_proxy oenexa-ui:80
-    }
-}
-
-# 3. Central Identity & SSO Authority
-id.oenexa.com {
-    header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-        X-Frame-Options "DENY"
-        X-Content-Type-Options "nosniff"
-        Referrer-Policy "strict-origin-when-cross-origin"
-    }
-
-    handle /actuator/* {
-        respond 403
-    }
-
-    handle /metrics* {
-        respond 403
-    }
-
-    handle /.well-known/* {
-        reverse_proxy oenexa-ai-core:8080
-    }
-
-    handle /api/v1/auth/* {
-        reverse_proxy oenexa-ai-core:8080
-    }
-
-    handle {
-        reverse_proxy oenexa-ui:80
-    }
-}
-
-# 4. Public API Gateway
-api.oenexa.com {
-    header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-        X-Content-Type-Options "nosniff"
-        Referrer-Policy "strict-origin-when-cross-origin"
-    }
-
-    handle /actuator/* {
-        respond 403
-    }
-
-    handle /metrics* {
-        respond 403
-    }
-
-    handle {
-        reverse_proxy oenexa-ai-core:8080
-    }
-}
-
-# 5. AI Code & Autonomous Agent Studio
-ai.oenexa.com {
-    header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-        X-Frame-Options "SAMEORIGIN"
-        X-Content-Type-Options "nosniff"
-        Referrer-Policy "strict-origin-when-cross-origin"
-        Permissions-Policy "camera=(), microphone=(), geolocation=()"
-        Cross-Origin-Opener-Policy "same-origin"
-        X-Permitted-Cross-Domain-Policies "none"
-    }
-
-    handle /actuator/* {
-        respond 403
-    }
-
-    handle /metrics* {
-        respond 403
-    }
-
-    handle /api/* {
-        reverse_proxy oenexa-ai-core:8080
-    }
-
-    handle {
-        reverse_proxy oenexa-ai-web:80
-    }
-}
-
-# 6. OENEXA Academy Knowledge Hub
-academy.oenexa.com {
-    header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-        X-Frame-Options "SAMEORIGIN"
-        X-Content-Type-Options "nosniff"
-        Referrer-Policy "strict-origin-when-cross-origin"
-        Permissions-Policy "camera=(), microphone=(), geolocation=()"
-        Cross-Origin-Opener-Policy "same-origin"
-        X-Permitted-Cross-Domain-Policies "none"
-    }
-
-    handle /actuator/* {
-        respond 403
-    }
-
-    handle /metrics* {
-        respond 403
-    }
-
-    handle {
-        reverse_proxy oenexa-docs:80
-    }
-}
-
-# 7. Layer-1 Blockchain Node JSON-RPC Gateway
 rpc.oenexa.com, node.oenexa.com, chain.oenexa.com {
+    encode gzip zstd
+
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
         X-Frame-Options "DENY"
-        X-Content-Type-Options "nosniff"
-        Referrer-Policy "strict-origin-when-cross-origin"
-    }
-
-    handle /actuator/* {
-        respond 403
-    }
-
-    handle /metrics* {
-        respond 403
-    }
-
-    handle {
-        reverse_proxy oenexa-node:8545
-    }
-}
-
-# 8. Admin & Governance Operations Portal
-admin.oenexa.com {
-    header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-        X-Frame-Options "DENY"
-        X-Content-Type-Options "nosniff"
-        Referrer-Policy "strict-origin-when-cross-origin"
-    }
-
-    handle /actuator/* {
-        respond 403
-    }
-
-    handle /metrics* {
-        respond 403
-    }
-
-    handle /api/* {
-        reverse_proxy oenexa-ai-core:8080
-    }
-
-    handle {
-        reverse_proxy oenexa-ui:80
-    }
-}
-
-# 9. Technical & Developer Documentation Portal
-docs.oenexa.com {
-    header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-        X-Frame-Options "SAMEORIGIN"
         X-Content-Type-Options "nosniff"
         Referrer-Policy "strict-origin-when-cross-origin"
         Permissions-Policy "camera=(), microphone=(), geolocation=()"
@@ -252,37 +19,33 @@ docs.oenexa.com {
         X-Permitted-Cross-Domain-Policies "none"
     }
 
+    # Never expose internal Prometheus metrics or actuator probes publicly.
     handle /actuator/* {
         respond 403
     }
 
-    handle {
-        reverse_proxy oenexa-ui:80
+    handle /metrics* {
+        respond 403
     }
-}
 
-# 10. Canonical 301 Vanity Redirects (preserving SPA origin & SEO)
-exchange.oenexa.com {
-    redir https://app.oenexa.com/exchange{uri} permanent
-}
+    # Strip optional /rpc prefix while preserving POST body and HTTP method.
+    handle_path /rpc* {
+        reverse_proxy oenexa-node:8545 {
+            header_up Host {host}
+            header_up X-Real-IP {remote_host}
+            header_up X-Forwarded-For {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+        }
+    }
 
-trade.oenexa.com {
-    redir https://app.oenexa.com/trade{uri} permanent
-}
-
-wallet.oenexa.com {
-    redir https://app.oenexa.com/wallet{uri} permanent
-}
-
-coin.oenexa.com {
-    redir https://oenexa.com/coins{uri} permanent
-}
-
-identity.oenexa.com {
-    redir https://id.oenexa.com{uri} permanent
-}
-
-# 11. Plaintext bare IP Redirect
-http://62.210.92.60 {
-    redir https://oenexa.com{uri} permanent
+    # WebSocket (RFC 6455), SSE (/api/events), Rosetta (/network/*, /block/*, /account/*, /construction/*),
+    # REST status (/api/status), and readiness probes (/healthz, /livez, /readyz).
+    handle {
+        reverse_proxy oenexa-node:8545 {
+            header_up Host {host}
+            header_up X-Real-IP {remote_host}
+            header_up X-Forwarded-For {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+        }
+    }
 }

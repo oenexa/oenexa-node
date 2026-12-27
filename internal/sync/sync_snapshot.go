@@ -67,8 +67,10 @@ func (s *Syncer) ApplySnapshotBundle(bundle *storage.StateSnapshotBundle, localT
 	dm := s.delegationMgr
 	pool := s.pool
 	stateStore := s.stateStore
+	requireCert := s.requireCommitCert
 	s.mu.Unlock()
 
+	expectedChainID := s.effectiveChainID()
 	verifyBlockFn := func(blk *core.Block) error {
 		pubKey := s.validatorPub
 		if vs != nil {
@@ -81,7 +83,18 @@ func (s *Syncer) ApplySnapshotBundle(bundle *storage.StateSnapshotBundle, localT
 		if len(pubKey) != crypto.PublicKeySize {
 			return errors.New("missing validator pubkey for snapshot verification")
 		}
-		return blk.VerifyValidatorSig(pubKey)
+		if err := blk.VerifyValidatorSig(pubKey); err != nil {
+			return err
+		}
+		// Never trust a single validator's signature on a multi-validator snapshot
+		// when CommitVotes are present, when ConsensusSnapshot is supplied, or when
+		// requireCommitCert is enabled.
+		if vs != nil && (len(blk.CommitVotes) > 0 || ((requireCert || len(bundle.ConsensusSnapshot) > 0) && vs.Len() > 1)) {
+			if err := consensus.VerifyCommitCertificate(vs, blk, expectedChainID); err != nil {
+				return fmt.Errorf("snapshot BFT commit certificate failed: %w", err)
+			}
+		}
+		return nil
 	}
 
 	prevVerifier := s.st.ShieldedVerifier()

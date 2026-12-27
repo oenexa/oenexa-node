@@ -24,6 +24,7 @@ type TxResult struct {
 	Success      bool
 	Error        error
 	ReturnData   []byte
+	Logs         [][]byte
 }
 
 // ApplyTransaction executes a transaction against the state.
@@ -37,6 +38,21 @@ func ApplyTransaction(
 	remainingBlockGas uint64,
 	execVM *vm.VM,
 	baseFee uint64,
+) (*TxResult, error) {
+	return ApplyTransactionWithBlockContext(st, tx, remainingBlockGas, execVM, baseFee, 0, 0, false)
+}
+
+// ApplyTransactionWithBlockContext executes tx with explicit block height, block timestamp,
+// and read-only VM flag (used by onxc_call and block execution).
+func ApplyTransactionWithBlockContext(
+	st *DB,
+	tx *core.Transaction,
+	remainingBlockGas uint64,
+	execVM *vm.VM,
+	baseFee uint64,
+	blockHeight uint64,
+	blockTime int64,
+	readOnly bool,
 ) (*TxResult, error) {
 	if st == nil || tx == nil {
 		return nil, errors.New("state or transaction is nil")
@@ -94,6 +110,7 @@ func ApplyTransaction(
 	// ── Dispatch by tx type ──────────────────────────────────────────────────
 	var gasUsed uint64
 	var returnData []byte
+	var logs [][]byte
 	var execErr error
 
 	switch tx.Type {
@@ -102,10 +119,10 @@ func ApplyTransaction(
 		execErr = applyTransfer(st, tx)
 
 	case core.TxDeploy:
-		gasUsed, returnData, execErr = applyDeploy(st, tx, execVM, intrinsic)
+		gasUsed, returnData, logs, execErr = applyDeployWithContext(st, tx, execVM, intrinsic, blockHeight, blockTime)
 
 	case core.TxCall:
-		gasUsed, returnData, execErr = applyCall(st, tx, execVM, tx.GasLimit-intrinsic, intrinsic)
+		gasUsed, returnData, logs, execErr = applyCallWithContext(st, tx, execVM, tx.GasLimit-intrinsic, intrinsic, blockHeight, blockTime, readOnly)
 
 	case core.TxStake:
 		gasUsed = core.GasStake
@@ -173,6 +190,7 @@ func ApplyTransaction(
 		Success:      success,
 		Error:        execErr,
 		ReturnData:   returnData,
+		Logs:         logs,
 	}, nil
 }
 

@@ -12,15 +12,17 @@ import (
 	"github.com/oenexa/oenexa/internal/vm"
 )
 
-func applyDeploy(
+func applyDeployWithContext(
 	st *DB,
 	tx *core.Transaction,
 	execVM *vm.VM,
 	intrinsic uint64,
-) (uint64, []byte, error) {
+	blockHeight uint64,
+	blockTime int64,
+) (uint64, []byte, [][]byte, error) {
 
 	if len(tx.Data) == 0 {
-		return intrinsic, nil, errors.New("deploy tx has no bytecode")
+		return intrinsic, nil, nil, errors.New("deploy tx has no bytecode")
 	}
 
 	// Contract address = SHA-3-256(deployer ‖ nonce).
@@ -32,14 +34,14 @@ func applyDeploy(
 
 	contract := st.GetAccount(contractAddr)
 	if contract.CodeHash != crypto.ZeroHash {
-		return intrinsic, nil, errors.New("contract address already deployed")
+		return intrinsic, nil, nil, errors.New("contract address already deployed")
 	}
 	contract.CodeHash = codeHash
 
 	if tx.Amount > 0 {
 		sender := st.GetAccount(tx.From)
 		if sender.Balance < tx.Amount {
-			return intrinsic, nil, errors.New("insufficient balance for deploy endowment")
+			return intrinsic, nil, nil, errors.New("insufficient balance for deploy endowment")
 		}
 		sender.Balance -= tx.Amount
 		st.SetAccount(tx.From, sender)
@@ -48,7 +50,7 @@ func applyDeploy(
 		contract.CodeHash = codeHash
 		newBal, carry := bits.Add64(contract.Balance, tx.Amount, 0)
 		if carry != 0 {
-			return intrinsic, nil, errors.New("integer overflow in contract endowment")
+			return intrinsic, nil, nil, errors.New("integer overflow in contract endowment")
 		}
 		contract.Balance = newBal
 	}
@@ -56,28 +58,31 @@ func applyDeploy(
 	st.SetCode(codeHash, tx.Data)
 
 	gasUsed := intrinsic
+	var logs [][]byte
 	if execVM != nil {
 		ctx := context.Background()
 		if err := execVM.Deploy(ctx, contractAddr, tx.Data); err != nil {
-			return intrinsic, nil, fmt.Errorf("deploy failed: %w", err)
+			return intrinsic, nil, nil, fmt.Errorf("deploy failed: %w", err)
 		}
 		ec := &vm.ExecutionContext{
 			State:        st,
 			ContractAddr: contractAddr,
 			CallerAddr:   tx.From,
 			Value:        tx.Amount,
-			BlockHeight:  0,
+			BlockHeight:  blockHeight,
+			BlockTime:    blockTime,
 			GasLimit:     tx.GasLimit - intrinsic,
 		}
 		_, initErr := execVM.Call(context.WithValue(ctx, vm.ExecCtxKey{}, ec),
 			ec, codeHash, "_init")
 		gasUsed += ec.TotalGasUsed()
+		logs = ec.Logs
 		if initErr != nil && !errors.Is(initErr, vm.ErrFunctionNotFound) {
-			return gasUsed, nil, fmt.Errorf("deploy _init reverted: %w", initErr)
+			return gasUsed, nil, nil, fmt.Errorf("deploy _init reverted: %w", initErr)
 		}
 	}
 
-	return gasUsed, contractAddr[:], nil
+	return gasUsed, contractAddr[:], logs, nil
 }
 
 func applyCall(
@@ -87,16 +92,30 @@ func applyCall(
 	gasAvail uint64,
 	intrinsic uint64,
 ) (uint64, []byte, error) {
+	g, ret, _, err := applyCallWithContext(st, tx, execVM, gasAvail, intrinsic, 0, 0, false)
+	return g, ret, err
+}
+
+func applyCallWithContext(
+	st *DB,
+	tx *core.Transaction,
+	execVM *vm.VM,
+	gasAvail uint64,
+	intrinsic uint64,
+	blockHeight uint64,
+	blockTime int64,
+	readOnly bool,
+) (uint64, []byte, [][]byte, error) {
 
 	contractAcct := st.GetAccount(tx.To)
 	if contractAcct.CodeHash == crypto.ZeroHash {
-		return intrinsic, nil, errors.New("call target is not a contract")
+		return intrinsic, nil, nil, errors.New("call target is not a contract")
 	}
 
 	if tx.Amount > 0 {
 		sender := st.GetAccount(tx.From)
 		if sender.Balance < tx.Amount {
-			return intrinsic, nil, errors.New("insufficient balance for call value")
+			return intrinsic, nil, nil, errors.New("insufficient balance for call value")
 		}
 		sender.Balance -= tx.Amount
 		st.SetAccount(tx.From, sender)
@@ -104,14 +123,14 @@ func applyCall(
 		contractAcct = st.GetAccount(tx.To)
 		newBal, carry := bits.Add64(contractAcct.Balance, tx.Amount, 0)
 		if carry != 0 {
-			return intrinsic, nil, errors.New("integer overflow in contract balance")
+			return intrinsic, nil, nil, errors.New("integer overflow in contract balance")
 		}
 		contractAcct.Balance = newBal
 		st.SetAccount(tx.To, contractAcct)
 	}
 
 	if execVM == nil {
-		return intrinsic, nil, nil
+		return intrinsic, nil, nil, nil
 	}
 
 	// Lazily load and compile persisted contract WASM bytecode after node restarts.
@@ -119,7 +138,7 @@ func applyCall(
 	if !execVM.HasModule(contractAcct.CodeHash) {
 		if code := st.GetCode(contractAcct.CodeHash); len(code) > 0 {
 			if err := execVM.Deploy(ctx, tx.To, code); err != nil {
-				return intrinsic, nil, fmt.Errorf("reload contract bytecode: %w", err)
+				return intrinsic, nil, nil, fmt.Errorf("reload contract bytecode: %w", err)
 			}
 		}
 	}
@@ -142,14 +161,17 @@ func applyCall(
 		ContractAddr: tx.To,
 		CallerAddr:   tx.From,
 		Value:        tx.Amount,
+		BlockHeight:  blockHeight,
+		BlockTime:    blockTime,
 		GasLimit:     gasAvail,
+		ReadOnly:     readOnly,
 	}
 
 	callCtx := context.WithValue(ctx, vm.ExecCtxKey{}, ec)
 	result, err := execVM.Call(callCtx, ec, contractAcct.CodeHash, funcName, params...)
 	gasUsed := intrinsic + ec.TotalGasUsed()
 	if err != nil {
-		return gasUsed, nil, fmt.Errorf("call reverted: %w", err)
+		return gasUsed, nil, nil, fmt.Errorf("call reverted: %w", err)
 	}
 
 	var returnData []byte
@@ -159,5 +181,5 @@ func applyCall(
 		returnData = append(returnData, b8...)
 	}
 
-	return gasUsed, returnData, nil
+	return gasUsed, returnData, ec.Logs, nil
 }

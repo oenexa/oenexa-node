@@ -94,13 +94,15 @@ jobs:
           restore-keys: |
             tools-${{ runner.os }}-go${{ steps.setup_go.outputs.go-version }}-golangci-v2.15.0-gosec-v2.30.0-
 
-      - name: Verify Module Graph and Build All Binaries
+      - name: Verify Module Graph, Configs, and Build All Binaries
         if: steps.scope.outputs.docs_only != 'true'
         env:
           BASE_REF: ${{ steps.scope.outputs.base_ref }}
         run: |
           go mod verify
           go build -mod=readonly -trimpath ./...
+          go run -mod=readonly ./cmd/node config validate --config configs/mainnet.toml
+          go run -mod=readonly ./cmd/node config validate --config configs/testnet.toml
           if [ "${{ steps.scope.outputs.full_mode }}" = "true" ] || bash scripts/delta-check.sh submodule-changed "$BASE_REF"; then
             (cd deploy/extractions/oenexa-identity && go mod verify && go build -mod=readonly -trimpath ./...)
           else
@@ -135,9 +137,10 @@ jobs:
           [ -x "$GOPATH_BIN/golangci-lint" ] || go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
           [ -x "$GOPATH_BIN/gosec" ] || go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
           [ -x "$GOPATH_BIN/govulncheck" ] || go install golang.org/x/vuln/cmd/govulncheck@latest
-          "$GOPATH_BIN/gosec" ./...
+          "$GOPATH_BIN/gosec" -exclude-dir=deploy/extractions ./...
           "$GOPATH_BIN/govulncheck" ./...
           "$GOPATH_BIN/golangci-lint" run ./...
+          (cd deploy/extractions/oenexa-identity && "$GOPATH_BIN/gosec" ./... && "$GOPATH_BIN/govulncheck" ./...)
 
       - name: Check for Tracked Secrets, Cross-Repo Deps, and Stale URLs
         run: |

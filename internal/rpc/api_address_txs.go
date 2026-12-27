@@ -63,7 +63,7 @@ func (a *API) getAddressTransactions(req *Request) *Response {
 	if a.blockStore != nil {
 		indexed, idxErr := a.blockStore.GetTransactionsByAddress(addr, limit)
 		if idxErr != nil {
-			return errResponse(req.ID, CodeInternalError, "query address transactions: "+idxErr.Error())
+			return errResponse(req.ID, CodeInternalError, "failed to query address transactions")
 		}
 		for _, rec := range indexed {
 			items = append(items, buildAddressTxItem(

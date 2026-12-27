@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -151,6 +152,7 @@ func executeZKShield(cmd *cobra.Command, w *crypto.Wallet) error {
 		Amount:    flagShieldAmount,
 		GasLimit:  core.GasShield,
 		GasPrice:  baseFee,
+		Timestamp: time.Now().UnixNano(),
 		PublicKey: w.PublicKey,
 		Data:      payload,
 	}
@@ -220,6 +222,7 @@ func executeZKUnshield(cmd *cobra.Command, w *crypto.Wallet, toAddr [crypto.Addr
 		Amount:    flagShieldAmount,
 		GasLimit:  core.GasUnshield,
 		GasPrice:  baseFee,
+		Timestamp: time.Now().UnixNano(),
 		PublicKey: w.PublicKey,
 		Data:      payload,
 	}
@@ -308,6 +311,7 @@ func executeZKShieldedTransfer(cmd *cobra.Command, w *crypto.Wallet) error {
 		From:      w.Address,
 		GasLimit:  core.GasShieldedTransfer,
 		GasPrice:  baseFee,
+		Timestamp: time.Now().UnixNano(),
 		PublicKey: w.PublicKey,
 		Data:      payload,
 	}

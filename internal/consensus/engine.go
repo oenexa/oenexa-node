@@ -214,32 +214,6 @@ func (e *Engine) blockByHeightLocked(h uint64) *core.Block {
 	return nil
 }
 
-func (e *Engine) appendChainLocked(blk *core.Block) {
-	if blk == nil {
-		return
-	}
-	expected := e.heightLocked()
-	switch {
-	case blk.Header.Height == expected:
-		e.chain = append(e.chain, blk)
-	case blk.Header.Height > expected:
-		for e.heightLocked() <= blk.Header.Height {
-			e.chain = append(e.chain, nil)
-		}
-		e.chain[blk.Header.Height-e.chainBase] = blk
-	case blk.Header.Height >= e.chainBase:
-		e.chain[blk.Header.Height-e.chainBase] = blk
-	}
-
-	if e.blockByHeightFn != nil && len(e.chain) > MaxInMemoryChainBlocks {
-		trim := len(e.chain) - RetainedChainTailBlocks
-		e.chainBase += uint64(trim) // #nosec G115 -- trim > 0
-		tail := make([]*core.Block, RetainedChainTailBlocks)
-		copy(tail, e.chain[trim:])
-		e.chain = tail
-	}
-}
-
 // Signer returns the active validator signer.
 func (e *Engine) Signer() ValidatorSigner {
 	e.mu.Lock()

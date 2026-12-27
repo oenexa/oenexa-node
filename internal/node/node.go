@@ -165,17 +165,8 @@ func (n *Node) Start(ctx context.Context) {
 	if n.p2pNode != nil {
 		if err := n.p2pNode.Start(ctx); err != nil {
 			log.Printf("[p2p] start failed: %v", err)
-		} else {
-			for _, addr := range n.cfg.P2P.BootstrapPeers {
-				target := addr
-				spawn(func() {
-					if err := n.p2pNode.Connect(ctx, target); err != nil {
-						log.Printf("[p2p] bootstrap %s failed: %v", target, err)
-					} else {
-						n.p2pNode.TriggerDHTDiscovery(ctx)
-					}
-				})
-			}
+		} else if len(n.cfg.P2P.BootstrapPeers) > 0 {
+			spawn(func() { n.bootstrapLoop(ctx) })
 		}
 	}
 
@@ -187,6 +178,7 @@ func (n *Node) Start(ctx context.Context) {
 	}
 
 	spawn(func() { n.blockLoop(ctx) })
+	spawn(func() { n.telemetryLoop(ctx) })
 
 	if n.rpcServer != nil {
 		n.rpcServer.Start(ctx)
@@ -206,11 +198,15 @@ func (n *Node) Start(ctx context.Context) {
 
 // blockLoop receives committed blocks, persists them, broadcasts them, and updates metrics.
 func (n *Node) blockLoop(ctx context.Context) {
+	lastCommit := time.Now()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case blk := <-n.engine.CommitCh():
+			now := time.Now()
+			metrics.BlockProductionDuration.Observe(now.Sub(lastCommit).Seconds())
+			lastCommit = now
 			h := blk.Header.Height
 			reward := core.BlockReward(h)
 			supply := core.CirculatingSupply(h)
@@ -246,7 +242,9 @@ func (n *Node) blockLoop(ctx context.Context) {
 			}
 
 			metrics.ChainHeight.Set(float64(h))
-			metrics.BlocksProduced.Inc()
+			if n.wallet != nil && blk.Header.ValidatorAddr == n.wallet.Address {
+				metrics.BlocksProduced.Inc()
+			}
 			metrics.TxProcessed.Add(float64(len(blk.Txs)))
 			metrics.FeeBurned.Add(float64(blk.Header.BurnedFees))
 			metrics.BaseFee.Set(float64(blk.Header.BaseFee))
@@ -321,6 +319,9 @@ func (n *Node) shutdown() {
 		}
 
 		n.closeStores()
+		if n.wallet != nil {
+			n.wallet.Zeroize()
+		}
 		log.Println("[node] shutdown complete")
 	})
 }

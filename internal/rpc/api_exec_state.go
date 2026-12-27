@@ -13,14 +13,26 @@ import (
 )
 
 type callArgs struct {
-	From  string `json:"from"`
-	To    string `json:"to"`
-	Value string `json:"value"`
-	Data  string `json:"data"`
+	From     string `json:"from"`
+	To       string `json:"to"`
+	Value    string `json:"value"`
+	Data     string `json:"data"`
+	GasLimit string `json:"gasLimit"`
+	Gas      string `json:"gas"`
 }
 
-// call executes a smart contract query locally without broadcasting a transaction.
+func parseFlexUint64(s string) (uint64, error) {
+	if len(s) >= 2 && (s[:2] == "0x" || s[:2] == "0X") {
+		return strconv.ParseUint(s[2:], 16, 64)
+	}
+	return strconv.ParseUint(s, 10, 64)
+}
+
+// call executes a read-only smart contract query locally without mutating node state.
 func (a *API) call(req *Request) *Response {
+	if a.st == nil {
+		return errResponse(req.ID, CodeInternalError, "state unavailable")
+	}
 	var params []json.RawMessage
 	if err := json.Unmarshal(req.Params, &params); err != nil || len(params) == 0 {
 		return errResponse(req.ID, CodeInvalidParams, "params: [call_obj, block_num]")
@@ -30,9 +42,22 @@ func (a *API) call(req *Request) *Response {
 		return errResponse(req.ID, CodeInvalidParams, "invalid call object")
 	}
 
+	gasLimit := uint64(10_000_000)
+	gasStr := args.GasLimit
+	if gasStr == "" {
+		gasStr = args.Gas
+	}
+	if gasStr != "" {
+		parsedGas, err := parseFlexUint64(gasStr)
+		if err != nil || parsedGas == 0 || parsedGas > core.BlockGasLimit {
+			return errResponse(req.ID, CodeInvalidParams, "invalid call gasLimit")
+		}
+		gasLimit = parsedGas
+	}
+
 	tx := &core.Transaction{
 		Type:     core.TxCall,
-		GasLimit: 10_000_000,
+		GasLimit: gasLimit,
 		GasPrice: 0,
 	}
 
@@ -51,14 +76,7 @@ func (a *API) call(req *Request) *Response {
 		tx.To = addr
 	}
 	if args.Value != "" {
-		valStr := args.Value
-		var v uint64
-		var err error
-		if len(valStr) >= 2 && (valStr[:2] == "0x" || valStr[:2] == "0X") {
-			v, err = strconv.ParseUint(valStr[2:], 16, 64)
-		} else {
-			v, err = strconv.ParseUint(valStr, 10, 64)
-		}
+		v, err := parseFlexUint64(args.Value)
 		if err != nil {
 			return errResponse(req.ID, CodeInvalidParams, "invalid call value: "+err.Error())
 		}
@@ -72,10 +90,21 @@ func (a *API) call(req *Request) *Response {
 		tx.Data = data
 	}
 
-	// Create a snapshot to ensure the read-only call does not mutate the node state
+	// Create a snapshot and populate caller's current nonce so read-only calls work
+	// even for accounts with nonce > 0, and enforce ReadOnly VM execution.
 	snap := a.st.Snapshot()
+	tx.Nonce = snap.GetNonce(tx.From)
 
-	res, err := state.ApplyTransaction(snap, tx, 10_000_000, a.execVM, 0)
+	var blkHeight uint64
+	var blkTime int64
+	if h := a.engineHeight(); h > 0 {
+		blkHeight = h - 1
+		if tip := a.lookupBlockByHeight(blkHeight); tip != nil {
+			blkTime = tip.Header.Timestamp
+		}
+	}
+
+	res, err := state.ApplyTransactionWithBlockContext(snap, tx, gasLimit, a.execVM, 0, blkHeight, blkTime, true)
 	if err != nil {
 		return errResponse(req.ID, CodeInternalError, fmt.Sprintf("execution reverted: %v", err))
 	}
@@ -174,17 +203,29 @@ func (a *API) getTransactionByHash(req *Request) *Response {
 	return okResponse(req.ID, nil)
 }
 
+func (a *API) committedTipHeight() uint64 {
+	h := a.engineHeight()
+	if h == 0 {
+		return 0
+	}
+	return h - 1
+}
+
 func (a *API) getCirculatingSupply(req *Request) *Response {
 	h := a.engineHeight()
-	grossNano := core.CirculatingSupply(h)
+	tipH := a.committedTipHeight()
+	grossNano := core.CirculatingSupply(tipH)
 	burnedNano := a.cumulativeBurnedFees(h)
-	supplyNano := core.NetCirculatingSupply(h, burnedNano)
+	supplyNano := core.NetCirculatingSupply(tipH, burnedNano)
 	return okResponse(req.ID, map[string]interface{}{
-		"height":                        h,
+		"height":                        tipH,
 		"gross_circulating_supply_nano": grossNano,
 		"burned_fees_nano":              burnedNano,
+		"burned_fees_nano_str":          strconv.FormatUint(burnedNano, 10),
 		"circulating_supply_nano":       supplyNano,
+		"circulating_supply_nano_str":   strconv.FormatUint(supplyNano, 10),
 		"circulating_supply_onxc":       float64(supplyNano) / float64(core.OneONXC),
+		"max_supply_nano_str":           strconv.FormatUint(core.MaxSupply, 10),
 		"max_supply_onxc":               float64(core.MaxSupply) / float64(core.OneONXC),
 		"ticker":                        core.Ticker,
 		"coin_name":                     core.CoinName,
@@ -193,8 +234,9 @@ func (a *API) getCirculatingSupply(req *Request) *Response {
 
 func (a *API) getTotalSupply(req *Request) *Response {
 	h := a.engineHeight()
+	tipH := a.committedTipHeight()
 	burnedNano := a.cumulativeBurnedFees(h)
-	netNano := core.NetCirculatingSupply(h, burnedNano)
+	netNano := core.NetCirculatingSupply(tipH, burnedNano)
 	shieldedNano := uint64(0)
 	stateSupply := uint64(0)
 	if a.st != nil {
@@ -202,29 +244,38 @@ func (a *API) getTotalSupply(req *Request) *Response {
 		stateSupply = a.st.TotalSupply()
 	}
 	return okResponse(req.ID, map[string]interface{}{
-		"total_supply_nano":    netNano,
-		"total_supply_onxc":    float64(netNano) / float64(core.OneONXC),
-		"max_supply_onxc":      float64(core.MaxSupply) / float64(core.OneONXC),
-		"burned_fees_nano":     burnedNano,
-		"state_supply_nano":    stateSupply,
-		"shielded_supply_nano": shieldedNano,
-		"ticker":               core.Ticker,
-		"coin_name":            core.CoinName,
+		"total_supply_nano":       netNano,
+		"total_supply_nano_str":   strconv.FormatUint(netNano, 10),
+		"total_supply_onxc":       float64(netNano) / float64(core.OneONXC),
+		"max_supply_nano_str":     strconv.FormatUint(core.MaxSupply, 10),
+		"max_supply_onxc":         float64(core.MaxSupply) / float64(core.OneONXC),
+		"burned_fees_nano":        burnedNano,
+		"burned_fees_nano_str":    strconv.FormatUint(burnedNano, 10),
+		"state_supply_nano":       stateSupply,
+		"state_supply_nano_str":   strconv.FormatUint(stateSupply, 10),
+		"shielded_supply_nano":    shieldedNano,
+		"shielded_supply_nano_str": strconv.FormatUint(shieldedNano, 10),
+		"ticker":                  core.Ticker,
+		"coin_name":               core.CoinName,
 	})
 }
 
 func (a *API) getTokenomics(req *Request) *Response {
 	h := a.engineHeight()
-	reward := core.BlockReward(h)
+	tipH := a.committedTipHeight()
+	reward := core.BlockReward(tipH)
+	if tipH == 0 {
+		reward = core.BlockReward(1)
+	}
 	burnedNano := a.cumulativeBurnedFees(h)
-	circ := core.NetCirculatingSupply(h, burnedNano)
-	countdown := core.HalvingCountdown(h)
+	circ := core.NetCirculatingSupply(tipH, burnedNano)
+	countdown := core.HalvingCountdown(tipH)
 	era := uint64(0)
-	if h > 0 {
-		era = (h - 1) / core.HalvingInterval
+	if tipH > 0 {
+		era = (tipH - 1) / core.HalvingInterval
 	}
 	return okResponse(req.ID, map[string]interface{}{
-		"height":                    h,
+		"height":                    tipH,
 		"current_block_reward":      reward,
 		"current_block_reward_onxc": float64(reward) / float64(core.OneONXC),
 		"halving_era":               era,
@@ -233,16 +284,18 @@ func (a *API) getTokenomics(req *Request) *Response {
 		"treasury_allocation_onxc":  float64(core.TreasuryAllocation) / float64(core.OneONXC),
 		"liquidity_reserve_onxc":    float64(core.LiquidityReserve) / float64(core.OneONXC),
 		"staking_bootstrap_onxc":    float64(core.StakingBootstrap) / float64(core.OneONXC),
+		"circulating_supply_nano_str": strconv.FormatUint(circ, 10),
 		"circulating_supply_onxc":   float64(circ) / float64(core.OneONXC),
+		"burned_fees_nano_str":      strconv.FormatUint(burnedNano, 10),
 		"max_supply_onxc":           float64(core.MaxSupply) / float64(core.OneONXC),
 		"ticker":                    core.Ticker,
 		"coin_name":                 core.CoinName,
-		"staking_yield_apy_67pct":   core.StakingYieldEstimate(h, 0.67),
+		"staking_yield_apy_67pct":   core.StakingYieldEstimate(tipH, 0.67),
 	})
 }
 
 func (a *API) getStakingInfo(req *Request) *Response {
-	h := a.engineHeight()
+	tipH := a.committedTipHeight()
 	validators := 1
 	if a.engine != nil {
 		if vc := a.engine.ValidatorCount(); vc > 0 {
@@ -250,11 +303,11 @@ func (a *API) getStakingInfo(req *Request) *Response {
 		}
 	}
 	return okResponse(req.ID, map[string]interface{}{
-		"height":                  h,
+		"height":                  tipH,
 		"target_bonded_ratio":     0.67,
-		"estimated_apy_at_50pct":  core.StakingYieldEstimate(h, 0.50),
-		"estimated_apy_at_67pct":  core.StakingYieldEstimate(h, 0.67),
-		"estimated_apy_at_80pct":  core.StakingYieldEstimate(h, 0.80),
+		"estimated_apy_at_50pct":  core.StakingYieldEstimate(tipH, 0.50),
+		"estimated_apy_at_67pct":  core.StakingYieldEstimate(tipH, 0.67),
+		"estimated_apy_at_80pct":  core.StakingYieldEstimate(tipH, 0.80),
 		"active_validators":       validators,
 		"unbonding_period_blocks": consensus.DefaultUnbondingDelayBlocks,
 	})

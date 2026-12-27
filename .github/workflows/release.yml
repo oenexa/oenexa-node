@@ -52,11 +52,13 @@ jobs:
             exit 1
           fi
 
-      - name: Verify Module Integrity, Build, Vet, Scanners, Race Tests & Fuzz Gate
+      - name: Verify Module Integrity, Configs, Build, Vet, Scanners, Race Tests & Fuzz Gate
         run: |
           go mod verify
           go vet -mod=readonly ./...
           go build -mod=readonly -trimpath ./...
+          go run -mod=readonly ./cmd/node config validate --config configs/mainnet.toml
+          go run -mod=readonly ./cmd/node config validate --config configs/testnet.toml
           GOPATH_BIN="$(go env GOPATH)/bin"
           [ -x "$GOPATH_BIN/golangci-lint" ] || go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
           [ -x "$GOPATH_BIN/gosec" ] || go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
@@ -64,7 +66,7 @@ jobs:
           "$GOPATH_BIN/gosec" -exclude-dir=deploy/extractions ./...
           "$GOPATH_BIN/govulncheck" ./...
           "$GOPATH_BIN/golangci-lint" run ./...
-          (cd deploy/extractions/oenexa-identity && go mod verify && go vet -mod=readonly ./... && CGO_ENABLED=1 go test -mod=readonly -race -count=1 ./...)
+          (cd deploy/extractions/oenexa-identity && go mod verify && go vet -mod=readonly ./... && "$GOPATH_BIN/gosec" ./... && "$GOPATH_BIN/govulncheck" ./... && CGO_ENABLED=1 go test -mod=readonly -race -count=1 ./...)
           CGO_ENABLED=1 go test -mod=readonly -race -count=1 -timeout 5m ./...
           go test -mod=readonly -run='^$' -fuzz=FuzzTransactionValidate -fuzztime=5s ./internal/core
           go test -mod=readonly -run='^$' -fuzz=FuzzBinaryBlockDecode -fuzztime=5s ./internal/storage
@@ -99,6 +101,9 @@ jobs:
             chmod 600 "$KS_TMP"
             export RELEASE_KEYSTORE="$KS_TMP"
             export ONXC_PASSWORD="$RELEASE_KEYSTORE_PASSWORD"
+          elif [ "${{ github.event_name }}" = "push" ] && [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "ERROR: Tagged releases require RELEASE_KEYSTORE_B64 and RELEASE_KEYSTORE_PASSWORD for ML-DSA-65 signing"
+            exit 1
           fi
 
           VERSION="${REL_VERSION}" bash scripts/build-release.sh "${REL_VERSION}"

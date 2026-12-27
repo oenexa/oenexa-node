@@ -12,10 +12,13 @@ import (
 const (
 	VotePrevote   uint8 = 0x01
 	VotePrecommit uint8 = 0x02
+
+	voteDomainSeparator = "OENEXA_VOTE_V1"
 )
 
 // Vote is a signed BFT vote from a validator.
 type Vote struct {
+	ChainID   uint64
 	Type      uint8
 	Height    uint64
 	Round     uint32
@@ -25,16 +28,26 @@ type Vote struct {
 	Signature []byte
 }
 
+func (v *Vote) effectiveChainID() uint64 {
+	if v == nil || v.ChainID == 0 {
+		return core.ChainID
+	}
+	return v.ChainID
+}
+
 // EvidenceKey returns the deterministic deduplication key for a validator equivocation proof.
 func EvidenceKey(ev core.EquivocationEvidence) string {
 	return fmt.Sprintf("%s:%d:%d:%d", crypto.ToHex(ev.Voter), ev.Height, ev.Round, ev.VoteType)
 }
 
-// payload returns the canonical bytes that are signed.
+// payload returns the domain-separated canonical bytes that are signed.
 func (v *Vote) payload() []byte {
-	buf := make([]byte, 0, 64)
-	buf = append(buf, v.Type)
+	buf := make([]byte, 0, len(voteDomainSeparator)+8+1+8+4+crypto.HashSize+crypto.AddressSize)
+	buf = append(buf, []byte(voteDomainSeparator)...)
 	b8 := make([]byte, 8)
+	binary.BigEndian.PutUint64(b8, v.effectiveChainID())
+	buf = append(buf, b8...)
+	buf = append(buf, v.Type)
 	binary.BigEndian.PutUint64(b8, v.Height)
 	buf = append(buf, b8...)
 	b4 := make([]byte, 4)
@@ -53,6 +66,20 @@ func (v *Vote) Sign(privKeyBytes []byte) error {
 	}
 	v.Signature = sig
 	return nil
+}
+
+// VerifyForChain checks the vote's ChainID, type, key binding, and ML-DSA-65 signature.
+func (v *Vote) VerifyForChain(expectedChainID uint64) error {
+	if v == nil {
+		return errors.New("nil vote")
+	}
+	if expectedChainID == 0 {
+		expectedChainID = core.ChainID
+	}
+	if v.effectiveChainID() != expectedChainID {
+		return fmt.Errorf("vote chain id mismatch: got %d, want %d", v.effectiveChainID(), expectedChainID)
+	}
+	return v.Verify()
 }
 
 // Verify checks the vote's ML-DSA-65 signature and type validity.

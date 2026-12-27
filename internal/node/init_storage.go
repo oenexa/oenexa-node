@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/oenexa/oenexa/internal/consensus"
 	"github.com/oenexa/oenexa/internal/core"
 	"github.com/oenexa/oenexa/internal/crypto"
 	"github.com/oenexa/oenexa/internal/keystore"
@@ -74,6 +75,12 @@ func (n *Node) initStateAndChain() ([]*core.Block, [][crypto.AddressSize]byte, e
 	}
 
 	genesisCfg := core.DefaultGenesisConfig(initialValidators)
+	if n.cfg.Chain.NetworkID > 0 {
+		genesisCfg.ChainID = int(n.cfg.Chain.NetworkID) // #nosec G115 -- NetworkID is uint32 chain identifier
+	}
+	if err := genesisCfg.Validate(); err != nil {
+		return nil, nil, fmt.Errorf("validate genesis config: %w", err)
+	}
 	genesisBlock := genesisCfg.Build()
 
 	hasTip, err := n.blockStore.HasTip()
@@ -164,17 +171,34 @@ func (n *Node) resumeState(storedTip uint64, storedTipHash [crypto.HashSize]byte
 	return storedTip, nil
 }
 
-// loadChain reads blocks from storage and returns them as a slice indexed by height.
-// If the database is empty or partially populated, the contiguous prefix starting at genesis is returned.
+// loadChain reads the genesis block plus a bounded trailing window of persisted blocks
+// ending at tip, cleanly supporting both pruned and snapshot-fast-synced nodes whose
+// earliest historical heights (1..prunedBelow-1) have been pruned from disk.
 func (n *Node) loadChain(genesis *core.Block, tip uint64) []*core.Block {
-	chain := make([]*core.Block, tip+1)
-	chain[0] = genesis
-	for h := uint64(1); h <= tip; h++ {
-		blk, err := n.blockStore.GetBlockByHeight(h)
-		if err != nil {
-			return chain[:h]
+	chain := []*core.Block{genesis}
+	if tip == 0 {
+		return chain
+	}
+	startH := uint64(1)
+	if prunedBelow, err := n.blockStore.PrunedBelow(); err == nil && prunedBelow > startH {
+		startH = prunedBelow
+	}
+	if tip >= consensus.RetainedChainTailBlocks {
+		windowStart := tip - consensus.RetainedChainTailBlocks + 1
+		if windowStart > startH {
+			startH = windowStart
 		}
-		chain[h] = blk
+	}
+	for h := startH; h <= tip; h++ {
+		blk, err := n.blockStore.GetBlockByHeight(h)
+		if err != nil || blk == nil {
+			if len(chain) == 1 {
+				// Gap before tip (e.g. snapshot at tip only): keep scanning forward.
+				continue
+			}
+			break
+		}
+		chain = append(chain, blk)
 	}
 	return chain
 }
@@ -199,12 +223,19 @@ func resolveDataPath(dataDir, rel string) string {
 func loadOrCreateWallet(ksPath, password string) (*crypto.Wallet, error) {
 	if _, err := os.Stat(ksPath); os.IsNotExist(err) {
 		if password == "" {
-			w, _ := crypto.NewWallet()
+			w, err := crypto.NewWallet()
+			if err != nil {
+				return nil, fmt.Errorf("generate ephemeral wallet: %w", err)
+			}
 			log.Println("[keystore] no keystore file; generated ephemeral wallet (not saved)")
 			return w, nil
 		}
-		w, _ := crypto.NewWallet()
+		w, err := crypto.NewWallet()
+		if err != nil {
+			return nil, fmt.Errorf("generate wallet: %w", err)
+		}
 		if err := keystore.Encrypt(ksPath, password, w); err != nil {
+			w.Zeroize()
 			return nil, fmt.Errorf("save keystore: %w", err)
 		}
 		log.Printf("[keystore] new wallet saved to %s", ksPath)

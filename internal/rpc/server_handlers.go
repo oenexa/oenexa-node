@@ -74,10 +74,11 @@ func (s *Server) handleSingle(w http.ResponseWriter, r *http.Request, body []byt
 		writeJSON(w, errResponse(req.ID, CodeUnauthorized, "unauthorized admin RPC method"))
 		return
 	}
-	metrics.RPCRequests.WithLabelValues(req.Method).Inc()
+	metricMethod := s.api.MetricMethodLabel(req.Method)
+	metrics.RPCRequests.WithLabelValues(metricMethod).Inc()
 	resp := s.api.Dispatch(&req)
 	if resp.Error != nil {
-		metrics.RPCErrors.WithLabelValues(req.Method).Inc()
+		metrics.RPCErrors.WithLabelValues(metricMethod).Inc()
 	}
 	writeJSON(w, resp)
 }
@@ -112,10 +113,11 @@ func (s *Server) handleBatch(w http.ResponseWriter, r *http.Request, body []byte
 			responses = append(responses, errResponse(req.ID, CodeUnauthorized, "unauthorized admin RPC method"))
 			continue
 		}
-		metrics.RPCRequests.WithLabelValues(req.Method).Inc()
+		metricMethod := s.api.MetricMethodLabel(req.Method)
+		metrics.RPCRequests.WithLabelValues(metricMethod).Inc()
 		resp := s.api.Dispatch(&req)
 		if resp.Error != nil {
-			metrics.RPCErrors.WithLabelValues(req.Method).Inc()
+			metrics.RPCErrors.WithLabelValues(metricMethod).Inc()
 		}
 		responses = append(responses, resp)
 	}
@@ -141,17 +143,17 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 	var height uint64
 	var stateRoot string
+	var baseFee uint64
 	var peers int
 	var pending int
 	ver := upgrade.Current().String()
 
 	if s.api != nil {
-		if s.api.engine != nil {
-			height = s.api.engine.Height()
-			if height > 0 {
-				if blk := s.api.engine.BlockByHeight(height - 1); blk != nil {
-					stateRoot = "0x" + hex.EncodeToString(blk.Header.StateRoot[:])
-				}
+		height = s.api.effectiveTipHeight()
+		if height > 0 {
+			if blk := s.api.lookupBlockByHeight(height - 1); blk != nil {
+				stateRoot = "0x" + hex.EncodeToString(blk.Header.StateRoot[:])
+				baseFee = blk.Header.BaseFee
 			}
 		}
 		if s.api.peersFn != nil {
@@ -176,6 +178,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"version":      ver,
 		"network":      netName,
 		"chain_height": height,
+		"base_fee":     baseFee,
 		"peer_count":   peers,
 		"pending_tx":   pending,
 		"state_root":   stateRoot,
