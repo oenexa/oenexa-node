@@ -79,6 +79,7 @@ func init() {
 	rootCmd.AddCommand(dbCmd)
 	rootCmd.AddCommand(zkCmd)
 	rootCmd.AddCommand(releaseCmd)
+	rootCmd.AddCommand(configCmd)
 	rootCmd.AddCommand(versionCmd)
 }
 
@@ -118,7 +119,7 @@ func init() {
 	startCmd.Flags().BoolVar(&flagTestnet, "testnet", false, "use testnet defaults")
 }
 
-func runStart(_ *cobra.Command, _ []string) error {
+func runStart(cmd *cobra.Command, _ []string) error {
 	cfg, err := loadConfig()
 	if err != nil {
 		return err
@@ -138,9 +139,12 @@ func runStart(_ *cobra.Command, _ []string) error {
 	}
 	if flagMetrics {
 		cfg.Metrics.Enabled = true
-		if flagMetricAddr != "" {
-			cfg.Metrics.ListenAddr = flagMetricAddr
-		}
+	}
+	if cmd != nil && cmd.Flags().Changed("metrics-addr") && flagMetricAddr != "" {
+		cfg.Metrics.ListenAddr = flagMetricAddr
+	}
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("invalid config: %w", err)
 	}
 
 	if err := node.ConfigureLogging(cfg.Node.LogLevel); err != nil {
@@ -181,6 +185,32 @@ func runStart(_ *cobra.Command, _ []string) error {
 // ─────────────────────────────────────────────────────────────────────────────
 // oenexa-node version
 // ─────────────────────────────────────────────────────────────────────────────
+
+var configCmd = &cobra.Command{
+	Use:   "config",
+	Short: "Validate node configuration files",
+}
+
+var configValidateCmd = &cobra.Command{
+	Use:   "validate",
+	Short: "Parse and validate a TOML configuration file for mainnet/testnet readiness",
+	RunE: func(_ *cobra.Command, _ []string) error {
+		cfg, err := loadConfig()
+		if err != nil {
+			return err
+		}
+		if err := cfg.Validate(); err != nil {
+			return err
+		}
+		fmt.Printf("config OK (network_id=%d name=%q bootstrap_peers=%d zk_enabled=%v)\n",
+			cfg.Chain.NetworkID, cfg.Chain.Name, len(cfg.P2P.BootstrapPeers), cfg.ZK.Enabled)
+		return nil
+	},
+}
+
+func init() {
+	configCmd.AddCommand(configValidateCmd)
+}
 
 var versionCmd = &cobra.Command{
 	Use:   "version",

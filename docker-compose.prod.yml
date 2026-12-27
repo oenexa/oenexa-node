@@ -24,7 +24,9 @@ services:
       start
       --config /data/config.toml
       --datadir /data
+      --rpc-listen 0.0.0.0:8545
       --metrics
+      --metrics-addr 0.0.0.0:9090
     healthcheck:
       test: ["CMD", "/healthcheck"]
       interval: 15s
@@ -62,6 +64,7 @@ services:
       - "127.0.0.1:9091:9090"
     volumes:
       - ./configs/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/rules.yaml:/etc/prometheus/rules.yaml:ro
       - prometheus-data:/prometheus
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"

@@ -1,8 +1,6 @@
 package rosetta
 
 import (
-	"bytes"
-	"encoding/gob"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -103,6 +101,9 @@ func validateTransferOperations(ops []*Operation) (fromAddr, toAddr [crypto.Addr
 		if op == nil || op.Account == nil || op.Amount == nil {
 			return fromAddr, toAddr, 0, errors.New("operation missing account or amount")
 		}
+		if op.Type != "TRANSFER" {
+			return fromAddr, toAddr, 0, fmt.Errorf("unsupported construction operation type %q", op.Type)
+		}
 		if op.Amount.Currency.Symbol != CurrencySymbol || op.Amount.Currency.Decimals != CurrencyDecimals {
 			return fromAddr, toAddr, 0, errors.New("unsupported currency")
 		}
@@ -147,32 +148,35 @@ func (e accountParseErr) Error() string    { return e.err.Error() }
 
 // POST /construction/parse
 func (h *Handler) handleConstructionParse(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
 	var req ConstructionParseRequest
 	if err := readBody(r, &req); err != nil || !h.checkNetwork(req.NetworkIdentifier) {
 		h.writeError(w, ErrInvalidNetwork)
 		return
 	}
 
-	raw, err := hex.DecodeString(strings.TrimPrefix(req.Transaction, "0x"))
+	raw, err := hex.DecodeString(strings.TrimPrefix(strings.TrimPrefix(req.Transaction, "0x"), "0X"))
 	if err != nil {
 		h.writeError(w, ErrInvalidPayload)
 		return
 	}
 
-	var tx core.Transaction
-	if err := gob.NewDecoder(bytes.NewReader(raw)).Decode(&tx); err != nil {
+	tx, err := core.DecodeRawTransaction(raw)
+	if err != nil {
 		h.writeError(w, ErrInvalidPayload)
 		return
 	}
 
 	var signers []*AccountIdentifier
 	if req.Signed {
-		if err := tx.BasicValidate(); err != nil {
+		if err := tx.ValidateForChain(h.effectiveChainID()); err != nil {
 			h.writeError(w, ErrInvalidPayload)
 			return
 		}
 		signers = []*AccountIdentifier{{Address: crypto.ToHex(tx.From)}}
-	} else if tx.Type != core.TxTransfer || tx.Version != core.ProtocolVersion || len(tx.Signature) != 0 {
+	} else if tx.Type != core.TxTransfer || tx.Version != core.ProtocolVersion || len(tx.Signature) != 0 || tx.GasLimit == 0 || tx.GasPrice < core.MinGasPrice {
 		h.writeError(w, ErrInvalidPayload)
 		return
 	}
@@ -207,6 +211,99 @@ func (h *Handler) handleConstructionParse(w http.ResponseWriter, r *http.Request
 			"gas_limit": tx.GasLimit,
 			"chain_id":  tx.ChainID,
 			"timestamp": tx.Timestamp,
+		},
+	}
+	h.writeJSON(w, http.StatusOK, resp)
+}
+
+// POST /construction/hash
+func (h *Handler) handleConstructionHash(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	var req ConstructionHashRequest
+	if err := readBody(r, &req); err != nil || !h.checkNetwork(req.NetworkIdentifier) {
+		h.writeError(w, ErrInvalidNetwork)
+		return
+	}
+
+	raw, err := hex.DecodeString(strings.TrimPrefix(strings.TrimPrefix(req.SignedTransaction, "0x"), "0X"))
+	if err != nil {
+		h.writeError(w, ErrInvalidPayload)
+		return
+	}
+	tx, err := core.DecodeRawTransaction(raw)
+	if err != nil {
+		h.writeError(w, ErrInvalidPayload)
+		return
+	}
+	if err := tx.ValidateForChain(h.effectiveChainID()); err != nil {
+		h.writeError(w, ErrInvalidPayload)
+		return
+	}
+
+	resp := &ConstructionHashResponse{
+		TransactionIdentifier: TransactionIdentifier{
+			Hash: crypto.ToHex(tx.ComputeHash()),
+		},
+	}
+	h.writeJSON(w, http.StatusOK, resp)
+}
+
+// POST /construction/submit
+func (h *Handler) handleConstructionSubmit(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	var req ConstructionSubmitRequest
+	if err := readBody(r, &req); err != nil || !h.checkNetwork(req.NetworkIdentifier) {
+		h.writeError(w, ErrInvalidNetwork)
+		return
+	}
+	if h.pool == nil {
+		h.writeError(w, ErrInternal)
+		return
+	}
+
+	raw, err := hex.DecodeString(strings.TrimPrefix(strings.TrimPrefix(req.SignedTransaction, "0x"), "0X"))
+	if err != nil {
+		h.writeError(w, ErrInvalidPayload)
+		return
+	}
+	tx, err := core.DecodeRawTransaction(raw)
+	if err != nil {
+		h.writeError(w, ErrInvalidPayload)
+		return
+	}
+	if err := tx.ValidateForChain(h.effectiveChainID()); err != nil {
+		h.writeError(w, ErrInvalidPayload)
+		return
+	}
+	if h.state != nil {
+		var tipBaseFee uint64
+		if tipH := h.engineHeight(); tipH > 0 {
+			if tip := h.lookupBlockByHeight(tipH - 1); tip != nil {
+				tipBaseFee = tip.Header.BaseFee
+			}
+		}
+		if err := h.pool.ValidateTxStateForPool(tx, h.state, tipBaseFee); err != nil {
+			h.writeError(w, ErrBroadcastFailed)
+			return
+		}
+	}
+
+	if err := h.pool.Add(tx); err != nil {
+		h.writeError(w, ErrBroadcastFailed)
+		return
+	}
+
+	if h.broadcastFn != nil {
+		h.broadcastFn(tx)
+	}
+
+	resp := &ConstructionSubmitResponse{
+		TransactionIdentifier: TransactionIdentifier{
+			Hash: crypto.ToHex(tx.ComputeHash()),
 		},
 	}
 	h.writeJSON(w, http.StatusOK, resp)

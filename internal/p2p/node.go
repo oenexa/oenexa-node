@@ -18,7 +18,6 @@ import (
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/p2p/discovery/mdns"
-	"github.com/libp2p/go-libp2p/p2p/net/connmgr"
 
 	"github.com/oenexa/oenexa/internal/core"
 	oenexaCrypto "github.com/oenexa/oenexa/internal/crypto"
@@ -133,7 +132,7 @@ func NewNodeWithOptions(local *Identity, opts NodeOptions) (*Node, error) {
 	}
 	listenAddr := fmt.Sprintf("/ip4/%s/tcp/%d", listenHost, opts.ListenPort)
 
-	cm, err := connmgr.NewConnManager(50, 200, connmgr.WithGracePeriod(time.Minute))
+	cm, err := newP2PConnManager(opts.MaxPeers)
 	if err != nil {
 		return nil, fmt.Errorf("connmgr: %w", err)
 	}

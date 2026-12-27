@@ -138,6 +138,10 @@ func handleKeygen(args ...[]string) {
 			fmt.Println("Error: --password or ONXC_PASSWORD is required when writing --keystore")
 			return
 		}
+		if _, statErr := os.Stat(*ks); statErr == nil {
+			fmt.Printf("Error: keystore already exists at %s (refusing to overwrite)\n", *ks)
+			return
+		}
 		if err := keystore.Encrypt(*ks, password, wallet); err != nil {
 			fmt.Printf("Error saving keystore: %v\n", err)
 			return
@@ -184,6 +188,14 @@ func handleRecover(args []string) {
 		password := *pw
 		if password == "" {
 			password = os.Getenv("ONXC_PASSWORD")
+		}
+		if password == "" {
+			fmt.Println("Error: --password or ONXC_PASSWORD is required when writing --keystore")
+			return
+		}
+		if _, statErr := os.Stat(*ks); statErr == nil {
+			fmt.Printf("Error: keystore already exists at %s (refusing to overwrite)\n", *ks)
+			return
 		}
 		if err := keystore.Encrypt(*ks, password, w); err != nil {
 			fmt.Printf("Error saving keystore: %v\n", err)
@@ -288,9 +300,10 @@ func handleBalance(addrStr, rpcURL string, tokens ...string) {
 		fmt.Printf("Error decoding balance: %v\n", err)
 		return
 	}
-	balONXC := float64(balNano) / float64(core.OneONXC)
+	whole := balNano / core.OneONXC
+	frac := balNano % core.OneONXC
 
 	fmt.Println("=== OENEXA Balance ===")
 	fmt.Printf("Address : %s\n", addrStr)
-	fmt.Printf("Balance : %.9f ONXC (%d nano-ONXC)\n", balONXC, balNano)
+	fmt.Printf("Balance : %d.%09d ONXC (%d nano-ONXC)\n", whole, frac, balNano)
 }

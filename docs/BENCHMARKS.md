@@ -134,3 +134,23 @@ BenchmarkCluster_MultiNodePolicySuite-20    	       1	1361697000 ns/op	       51
 PASS
 ok  	github.com/oenexa/oenexa/test	1.523s
 ```
+
+## 5. Post-Hardening Verification Benchmarks (`2026-12-27`, `feat/mainnet-production-readiness`)
+
+Re-measured after adding `OENEXA_VOTE_V1 || ChainID` BFT vote domain separation, `>2/3` `CommitVotes` certificate generation/verification, `ONXTX01` canonical binary codec, and strict snapshot state replacement:
+
+- **Hardware / Runtime:** `windows/amd64`, `12th Gen Intel(R) Core(TM) i9-12900H` (20 logical CPUs), `go1.27.5`, `GOWORK=off`, `CGO_ENABLED=0`
+- **Command:** `go test -mod=readonly -run='^$' -bench='BenchmarkTransactionComputeHash|BenchmarkMLDSA|BenchmarkTPS_ApplyBlock|BenchmarkBFT_|BenchmarkStorage_SnapshotExportVerify' -benchtime=50ms -benchmem ./internal/core ./internal/crypto ./internal/state ./internal/consensus ./internal/storage`
+- **Limitations:** Single-host loopback / in-process microbenchmarks (`0ms` WAN RTT); real-world multi-region WAN finality latency scales with inter-validator RTT plus ML-DSA-65 wire payload size (`~5.6 KB/tx`, `~7.3 KB/vote`).
+
+| Package / Benchmark | Throughput / Latency | Allocs / Memory |
+|:---|:---|:---|
+| `core/BenchmarkTransactionComputeHash` | `5,739 ns/op` | `2,304 B/op`, `1 allocs/op` |
+| `crypto/BenchmarkMLDSASign` | `575,642 ns/op` (`0.58 ms`) | `77,634 B/op`, `5 allocs/op` |
+| `crypto/BenchmarkMLDSAVerify` | `80,632 ns/op` (`80.6 µs`) | `41,417 B/op`, `5 allocs/op` |
+| `state/BenchmarkTPS_ApplyBlock_500Tx` | `569,593 tx/s` (`0.88 ms / 500 tx`) | `1,525,180 B/op`, `19,860 allocs/op` |
+| `state/BenchmarkTPS_ApplyBlockParallel_500Tx` | `345,853 tx/s` (`1.45 ms / 500 tx`) | `1,636,750 B/op`, `19,998 allocs/op` |
+| `consensus/BenchmarkBFT_ConsensusFinality_4Validators` | `17.29 ms/finality`, `1,446 tx/s` | `6,828,733 B/op`, `3,284 allocs/op` |
+| `consensus/BenchmarkBFT_VoteSignAndVerify` | `384,610 ns/op` | `119,269 B/op`, `12 allocs/op` |
+| `storage/BenchmarkStorage_SnapshotExportVerify` | `88,596 accounts/s` (`1.13 ms/op`) | `974,140 B/op`, `6,924 allocs/op` |
+

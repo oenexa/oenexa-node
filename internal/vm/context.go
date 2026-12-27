@@ -18,7 +18,10 @@ var ErrFunctionNotFound = errors.New("exported function not found")
 var ErrStorageQuotaExceeded = errors.New("contract storage write quota exceeded")
 
 // MaxStorageWritesPerCall bounds distinct contract storage slots written in a single call.
-const MaxStorageWritesPerCall = 1024
+const (
+	MaxStorageWritesPerCall = 1024
+	MaxLogsPerCall          = 64
+)
 
 // ExecCtxKey is the context key for ExecutionContext.
 type ExecCtxKey struct{}
@@ -43,9 +46,20 @@ type ExecutionContext struct {
 	GasUsed       uint64 // Host operation gas
 	StepsUsed     uint64 // Deterministic WASM instruction / branch gas
 	ReadOnly      bool
+	Logs          [][]byte
 	storageWrites map[uint32]struct{}
 
 	lastErr error
+}
+
+// AddLog records a contract event log entry in memory up to MaxLogsPerCall.
+func (ec *ExecutionContext) AddLog(entry []byte) {
+	if ec == nil || len(ec.Logs) >= MaxLogsPerCall {
+		return
+	}
+	cp := make([]byte, len(entry))
+	copy(cp, entry)
+	ec.Logs = append(ec.Logs, cp)
 }
 
 // RecordStorageWrite tracks distinct storage slots modified in this call and rejects

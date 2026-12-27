@@ -231,8 +231,9 @@ func TestRPC_ChainInfoHeightZeroAndStakingAndBurnedSupply(t *testing.T) {
 	}
 
 	circ := rpcCall(t, ts, "onxc_getCirculatingSupply", nil)
-	gross := core.CirculatingSupply(engine.Height())
-	wantNet := core.NetCirculatingSupply(engine.Height(), blk1.Header.BurnedFees)
+	tipH := engine.Height() - 1
+	gross := core.CirculatingSupply(tipH)
+	wantNet := core.NetCirculatingSupply(tipH, blk1.Header.BurnedFees)
 	if circ["burned_fees_nano"] != float64(blk1.Header.BurnedFees) {
 		t.Fatalf("expected burned_fees_nano=%d, got %v", blk1.Header.BurnedFees, circ["burned_fees_nano"])
 	}

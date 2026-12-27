@@ -167,7 +167,9 @@ func parseWitnessParam(target string) (interface{}, error) {
 
 func extractJSONUint64(raw json.RawMessage, field string) (uint64, error) {
 	var data map[string]interface{}
-	if err := json.Unmarshal(raw, &data); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&data); err != nil {
 		return 0, err
 	}
 	v, ok := data[field]
@@ -175,6 +177,14 @@ func extractJSONUint64(raw json.RawMessage, field string) (uint64, error) {
 		return 0, nil
 	}
 	switch n := v.(type) {
+	case json.Number:
+		s := n.String()
+		if strings.ContainsAny(s, ".eE-") {
+			return 0, fmt.Errorf("non-integer %s value %q", field, s)
+		}
+		return strconv.ParseUint(s, 10, 64)
+	case string:
+		return strconv.ParseUint(strings.TrimSpace(n), 10, 64)
 	case float64:
 		if n < 0 {
 			return 0, fmt.Errorf("negative %s value", field)

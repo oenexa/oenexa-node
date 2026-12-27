@@ -98,9 +98,10 @@ func OpenPersistentLocalSigner(addr [crypto.AddressSize]byte, pubKey, privKey []
 		for kStr, h := range st.VotesAtHeight {
 			var round uint32
 			var vType uint8
-			if _, err := fmt.Sscanf(kStr, "%d:%d", &round, &vType); err == nil {
-				s.votesAtHeight[voteKey{round: round, voteType: vType}] = h
+			if n, err := fmt.Sscanf(kStr, "%d:%d", &round, &vType); err != nil || n != 2 {
+				return nil, fmt.Errorf("corrupt signer HWM vote entry key %q", kStr)
 			}
+			s.votesAtHeight[voteKey{round: round, voteType: vType}] = h
 		}
 	} else if !errors.Is(err, os.ErrNotExist) && err != nil {
 		return nil, fmt.Errorf("read signer HWM file: %w", err)
@@ -152,6 +153,68 @@ func (s *LocalSigner) persistHWMLocked() error {
 		return err
 	}
 	return os.Rename(tmpPath, s.hwmPath)
+}
+
+// EnsureHWMFloor guarantees the persisted validator high-water mark at hwmPath
+// strictly rejects any future vote or block proposal at or below committedHeight
+// (used during disaster-recovery database restoration to prevent double-signing
+// on a fresh host). Existing higher HWMs are never lowered.
+func EnsureHWMFloor(hwmPath string, committedHeight uint64) error {
+	if hwmPath == "" || committedHeight == 0 {
+		return nil
+	}
+	nextSafeHeight := committedHeight + 1
+	var st persistentHWMState
+	if data, err := os.ReadFile(hwmPath); err == nil && len(data) > 0 { // #nosec G304 -- operator-configured HWM file
+		if err := json.Unmarshal(data, &st); err != nil {
+			return fmt.Errorf("corrupt existing HWM file %s: %w", hwmPath, err)
+		}
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read existing HWM file: %w", err)
+	}
+	changed := false
+	if !st.HasVoted || st.LastVoteHeight < nextSafeHeight {
+		st.LastVoteHeight = nextSafeHeight
+		st.VotesAtHeight = nil
+		st.HasVoted = true
+		changed = true
+	}
+	if !st.HasProposed || st.LastBlockHeight < nextSafeHeight {
+		st.LastBlockHeight = nextSafeHeight
+		st.LastBlockHash = [crypto.HashSize]byte{}
+		st.HasProposed = true
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(hwmPath), 0o700); err != nil {
+		return err
+	}
+	payload, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmpPath := hwmPath + ".tmp"
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // #nosec G304 -- atomic temp file alongside configured HWM path
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(payload); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return os.Rename(tmpPath, hwmPath)
 }
 
 // Address returns the validator address.
@@ -271,80 +334,4 @@ func (s *LocalSigner) signBlockWithFn(blk *core.Block, signFn func([]byte) ([]by
 	blk.Signature = sig
 	blk.Hash = computedHash
 	return nil
-}
-
-// KMSSigner integrates remote Cloud KMS / HSM hardware signing while maintaining
-// local anti-slashing invariants.
-type KMSSigner struct {
-	guard  *LocalSigner
-	keyURI string
-	signFn func(payload []byte) ([]byte, error)
-}
-
-// NewKMSSigner wraps a remote signing function with an anti-slashing guard.
-func NewKMSSigner(
-	addr [crypto.AddressSize]byte,
-	pubKey []byte,
-	keyURI string,
-	remoteSignFn func(payload []byte) ([]byte, error),
-) *KMSSigner {
-	return &KMSSigner{
-		guard:  NewLocalSigner(addr, pubKey, nil),
-		keyURI: keyURI,
-		signFn: remoteSignFn,
-	}
-}
-
-// OpenPersistentKMSSigner creates a KMS/HSM signer backed by an fsync-persisted high-water mark file.
-func OpenPersistentKMSSigner(
-	addr [crypto.AddressSize]byte,
-	pubKey []byte,
-	keyURI string,
-	hwmPath string,
-	remoteSignFn func(payload []byte) ([]byte, error),
-) (*KMSSigner, error) {
-	if remoteSignFn == nil {
-		return nil, errors.New("kms signer remote function cannot be nil")
-	}
-	guard, err := OpenPersistentLocalSigner(addr, pubKey, nil, hwmPath)
-	if err != nil {
-		return nil, err
-	}
-	return &KMSSigner{
-		guard:  guard,
-		keyURI: keyURI,
-		signFn: remoteSignFn,
-	}, nil
-}
-
-func (k *KMSSigner) Address() [crypto.AddressSize]byte {
-	return k.guard.Address()
-}
-
-func (k *KMSSigner) PublicKey() []byte {
-	return k.guard.PublicKey()
-}
-
-func (k *KMSSigner) KeyURI() string {
-	return k.keyURI
-}
-
-func (k *KMSSigner) SignVote(v *Vote) error {
-	return k.guard.signVoteWithFn(v, func(payload []byte) ([]byte, error) {
-		sig, err := k.signFn(payload)
-		if err != nil {
-			return nil, fmt.Errorf("remote kms sign vote: %w", err)
-		}
-		return sig, nil
-	})
-}
-
-func (k *KMSSigner) SignBlock(blk *core.Block) error {
-	return k.guard.signBlockWithFn(blk, func(payload []byte) ([]byte, error) {
-		sig, err := k.signFn(payload)
-		if err != nil {
-			return nil, fmt.Errorf("remote kms sign block: %w", err)
-		}
-		return sig, nil
-	})
 }

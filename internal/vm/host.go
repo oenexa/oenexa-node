@@ -2,7 +2,6 @@ package vm
 
 import (
 	"context"
-	"fmt"
 	"math"
 
 	"github.com/oenexa/oenexa/internal/crypto"
@@ -150,7 +149,7 @@ func hostBalance() api.GoModuleFunc {
 	}
 }
 
-// hostLog implements env.onxc_log(ptr i32, len i32)
+// hostLog implements env.onxc_log(ptr i32, len i32), capturing bounded logs into ExecutionContext.
 func hostLog() api.GoModuleFunc {
 	return func(ctx context.Context, mod api.Module, stack []uint64) {
 		ptr, length := asUint32(stack[0]), asUint32(stack[1])
@@ -171,7 +170,9 @@ func hostLog() api.GoModuleFunc {
 		if !ok {
 			return
 		}
-		fmt.Printf("[contract log] %q\n", b)
+		if ec != nil {
+			ec.AddLog(b)
+		}
 	}
 }
 
@@ -249,6 +250,21 @@ func hostBlockHeight() api.GoModuleFunc {
 			panic(ErrOutOfGas)
 		}
 		stack[0] = ec.BlockHeight
+	}
+}
+
+// hostBlockTimestamp implements env.onxc_block_timestamp() -> i64
+func hostBlockTimestamp() api.GoModuleFunc {
+	return func(ctx context.Context, mod api.Module, stack []uint64) {
+		ec := GetExecCtx(ctx)
+		if ec == nil {
+			stack[0] = 0
+			return
+		}
+		if err := ec.UseGas(gasCostBlockHeight); err != nil {
+			panic(ErrOutOfGas)
+		}
+		stack[0] = uint64(ec.BlockTime) // #nosec G115 -- two's-complement WASM i64 representation
 	}
 }
 

@@ -74,16 +74,32 @@ Run every command from a clean checkout (`GOWORK=off` isolates from any parent `
 
 ---
 
-## 4. Mandatory External Sign-Off Before Mainnet Launch
+## 4. Mandatory External Sign-Off & Operational Release Gates
 
-Do **NOT** declare public mainnet readiness until independent third parties complete:
+> **Governance Law:** Coding and internal verification agents CANNOT provide external security certification, legal/regulatory approval, or authorize live asset deployment. Any gate missing external sign-off MUST remain **`BLOCKED`** and MUST NEVER be bypassed.
+
+| Release Gate | Owner | Required Evidence | Current Status |
+|:---|:---|:---|:---|
+| **External Security Audit (L1 Node & Cryptography)** | Independent 3rd-party auditing firm | Signed final report covering BFT consensus, SMT, WASM metering, P2P/sync, RPC/Rosetta, keystore/HWM, and remediation re-test | **BLOCKED** (pending external engagement) |
+| **ZK Circuit Audit & Public MPC Ceremony** | Independent ZK auditor + public ceremony participants | Signed `ceremony_manifest.json` + `[zk] require_audit_manifest = true` + `trusted_audit_pubkeys`. Default MUST remain `[zk] enabled = false` | **BLOCKED** (fail-closed default enforced) |
+| **Bridge Security Review & Custody Authorization** | Security Architecture Board + 3rd-party bridge auditor | Approved custody model (validator-attested vs MPC/TSS vs light client), smart contract audit of `WrappedONXC.sol`, native L1 escrow audit, relayer ops drill | **BLOCKED** (no live bridge active) |
+| **Legal Compliance & Token Classification** | Qualified external legal counsel | Formal legal opinion on ONXC utility/commodity/asset status across target jurisdictions and genesis allocation governance (`5M` Treasury / `3M` Liquidity / `2M` Staking Bootstrap) | **BLOCKED** (no legal opinion on file) |
+| **EU MiCA Assessment & Whitepaper Readiness** | Qualified EU regulatory counsel + Product/Compliance | MiCA Title II/III crypto-asset whitepaper notification & legal sign-off matching actual implementation | **BLOCKED** (pending legal & whitepaper sign-off) |
+| **Exchange Technical Documentation** | Core Protocol Engineering | Verified [`docs/EXCHANGE_LISTING_DOSSIER.md`](EXCHANGE_LISTING_DOSSIER.md), Rosetta v1.4.14 conformance tests, Go & TypeScript SDKs with shared test vectors | **READY FOR REVIEW** (pending live mainnet RPC/bootstrap coords & external audit report) |
+| **Liquidity Authorization** | Treasury / Multi-Sig Governance | Signed governance resolution authorizing allocation of any portion of the `3,000,000 ONXC` genesis liquidity reserve; zero automatic public liquidity deployment | **BLOCKED** (requires explicit authorization) |
+| **Mainnet Operational Readiness** | SRE / Validator Operations | Provisioned production seed nodes (`/dns4/.../p2p/<PeerID>`), DNS & TLS for `rpc/node/chain.oenexa.com`, multi-node soak test, alert routing, tested DR backup/restore | **BLOCKED** (pending production hosts, seed PeerIDs, and multi-node soak) |
+| **Incident Response Readiness** | Security & On-Call Operations | 24/7 on-call rotation, tested pause/rollback drills, `security@oenexa.com` PGP key published, emergency validator coordination channel | **BLOCKED** (pending operational staffing & dry-run drill) |
+
+### Detailed Audit Scope Required Before Unblocking
 
 1. **Independent Security & Cryptographic Audit:**
    - Independent third-party audit of `internal/zk` R1CS circuits (`ShieldCircuit`, `UnshieldCircuit`, `ShieldedTransferCircuit`, `RollupTxStepCircuit`), execution of a verifiable multi-party trusted setup ceremony (`oenexa-node zk audit` + `oenexa-node zk mpc` per [`docs/ZK_CIRCUIT_AUDIT_SPEC.md`](ZK_CIRCUIT_AUDIT_SPEC.md)), and verification of signed `ceremony_manifest.json` (`require_audit_manifest = true` + `trusted_audit_pubkeys`) before setting `[zk] enabled = true` in production (default remains fail-closed `zk.enabled = false`)
    - BFT consensus safety/liveness edge cases (`internal/consensus`), Sparse Merkle Trie edge cases (`internal/mpt`), WASM fuel instrumentation (`internal/vm/metering.go`), and keystore/HWM persistence (`internal/keystore`, `internal/consensus/signer.go`)
    - P2P GossipSub & direct stream anti-DoS/Sybil enforcement (`internal/p2p`, `internal/sync`)
+   - Smart contracts (`oenexa-contracts`: `WrappedONXC.sol`, `OenexaLiquidityPool.sol`, `OenexaMpcVault.sol`, `OenexaProofOfReserves.sol`, `OenexaSolvencyCircuitBreaker.sol`) using Foundry fuzz/invariant suites and Slither
    - Integration review of prototype modules (`internal/rollup`, `internal/oracle`, `internal/contracts/*`) if activated on-chain
 2. **Independent Legal & Regulatory Review:**
    - Jurisdictional classification of **ONXC** and genesis allocations (`5M` Treasury / `3M` Liquidity / `2M` Staking Bootstrap)
+   - EU MiCA compliance & whitepaper validation
    - Privacy / shielded-pool compliance requirements for validators, RPC operators, and exchanges
    - Open-source license compliance audit across `go.mod` / container base layers and terms of service for public RPC gateways

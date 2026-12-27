@@ -102,23 +102,32 @@ func (a *API) blockByHeight(req *Request) *Response {
 		if err := json.Unmarshal(req.Params, &rawParams); err == nil && len(rawParams) > 0 {
 			switch v := rawParams[0].(type) {
 			case float64:
-				if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v >= float64(math.MaxUint64) {
-					return errResponse(req.ID, CodeInvalidParams, "height out of uint64 range")
+				if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v >= float64(math.MaxUint64) || math.Trunc(v) != v {
+					return errResponse(req.ID, CodeInvalidParams, "height must be a non-negative integer")
 				}
 				height = uint64(v)
 			case string:
-				if len(v) >= 2 && (v[:2] == "0x" || v[:2] == "0X") {
-					parsed, err := strconv.ParseUint(v[2:], 16, 64)
-					if err != nil {
-						return errResponse(req.ID, CodeInvalidParams, "invalid hex height: "+err.Error())
+				switch v {
+				case "latest", "finalized", "safe":
+					if h := a.engineHeight(); h > 0 {
+						height = h - 1
 					}
-					height = parsed
-				} else {
-					parsed, err := strconv.ParseUint(v, 10, 64)
-					if err != nil {
-						return errResponse(req.ID, CodeInvalidParams, "invalid height string: "+err.Error())
+				case "earliest":
+					height = 0
+				default:
+					if len(v) >= 2 && (v[:2] == "0x" || v[:2] == "0X") {
+						parsed, err := strconv.ParseUint(v[2:], 16, 64)
+						if err != nil {
+							return errResponse(req.ID, CodeInvalidParams, "invalid hex height: "+err.Error())
+						}
+						height = parsed
+					} else {
+						parsed, err := strconv.ParseUint(v, 10, 64)
+						if err != nil {
+							return errResponse(req.ID, CodeInvalidParams, "invalid height string: "+err.Error())
+						}
+						height = parsed
 					}
-					height = parsed
 				}
 			default:
 				return errResponse(req.ID, CodeInvalidParams, "params: [height uint64|string]")
@@ -171,12 +180,16 @@ func (a *API) getBalance(req *Request) *Response {
 	bal := a.st.GetBalance(addr)
 	return okResponse(req.ID, map[string]interface{}{
 		"balance_nano_onxc": bal,
+		"balance_nano_str":  strconv.FormatUint(bal, 10),
 		"balance_onxc":      float64(bal) / float64(core.OneONXC),
 		"balance":           bal,
 	})
 }
 
 func (a *API) getShieldedBalance(req *Request) *Response {
+	if a.st == nil || a.st.CommitmentTree() == nil {
+		return errResponse(req.ID, CodeInternalError, "shielded state unavailable")
+	}
 	return okResponse(req.ID, map[string]interface{}{
 		"shielded_balance_nano_onxc": a.st.GetShieldedBalance(),
 		"tree_leaf_count":            a.st.CommitmentTree().LeafCount(),
@@ -250,15 +263,26 @@ func (a *API) getShieldedWitness(req *Request) *Response {
 }
 
 func (a *API) getTurnstileStatus(req *Request) *Response {
+	if a.st == nil {
+		return errResponse(req.ID, CodeInternalError, "state unavailable")
+	}
 	trans := a.st.TotalTransparentSupply()
-	shielded := a.st.GetShieldedBalance()
+	shieldedBal := a.st.GetShieldedBalance()
 	total := a.st.TotalSupply()
+	preserved := trans+shieldedBal == total
+	status := "SECURE"
+	if !preserved {
+		status = "MISMATCH"
+	}
 	return okResponse(req.ID, map[string]interface{}{
 		"transparent_supply_nano_onxc": trans,
-		"shielded_supply_nano_onxc":    shielded,
+		"transparent_supply_nano_str":  strconv.FormatUint(trans, 10),
+		"shielded_supply_nano_onxc":    shieldedBal,
+		"shielded_supply_nano_str":     strconv.FormatUint(shieldedBal, 10),
 		"total_supply_nano_onxc":       total,
-		"invariant_preserved":          trans+shielded == total,
-		"status":                       "SECURE",
+		"total_supply_nano_str":        strconv.FormatUint(total, 10),
+		"invariant_preserved":          preserved,
+		"status":                       status,
 	})
 }
 

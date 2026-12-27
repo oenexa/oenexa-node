@@ -23,6 +23,31 @@ type Response struct {
 	Error   *RPCError       `json:"error,omitempty"`
 }
 
+// MarshalJSON enforces JSON-RPC 2.0 section 5: error responses omit "result",
+// while success responses ALWAYS emit "result" (including explicit JSON null).
+func (r Response) MarshalJSON() ([]byte, error) {
+	if r.Error != nil {
+		return json.Marshal(struct {
+			JSONRPC string          `json:"jsonrpc"`
+			ID      json.RawMessage `json:"id"`
+			Error   *RPCError       `json:"error"`
+		}{
+			JSONRPC: r.JSONRPC,
+			ID:      r.ID,
+			Error:   r.Error,
+		})
+	}
+	return json.Marshal(struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Result  interface{}     `json:"result"`
+	}{
+		JSONRPC: r.JSONRPC,
+		ID:      r.ID,
+		Result:  r.Result,
+	})
+}
+
 // RPCError carries a JSON-RPC error object.
 type RPCError struct {
 	Code    int    `json:"code"`

@@ -42,9 +42,11 @@ type Server struct {
 	readyFn      func() bool
 	networkName  string
 	wasmDir      string
-	streamMu     sync.RWMutex
-	streamSeq    uint64
-	streamSubs   map[uint64]chan *BlockInfo
+	streamMu       sync.RWMutex
+	streamSeq      uint64
+	streamSubs     map[uint64]chan *BlockInfo
+	streamSubIPs   map[uint64]string
+	streamIPCounts map[string]int
 }
 
 // NewServer creates a JSON-RPC HTTP server that listens on addr.
@@ -65,19 +67,33 @@ func NewServer(addr string, api *API, readTimeout, writeTimeout time.Duration) *
 		rateBurst:   250,
 		buckets:     make(map[string]*ipBucket),
 		networkName: "mainnet",
-		wasmDir:     resolveDefaultWasmDir(),
-		streamSubs:  make(map[uint64]chan *BlockInfo),
+		wasmDir:        resolveDefaultWasmDir(),
+		streamSubs:     make(map[uint64]chan *BlockInfo),
+		streamSubIPs:   make(map[uint64]string),
+		streamIPCounts: make(map[string]int),
 	}
 	mux.HandleFunc("/", s.handleRPC)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
 	mux.HandleFunc("/livez", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("alive"))
 	})
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
 		s.mu.Lock()
 		fn := s.readyFn
 		s.mu.Unlock()
@@ -96,6 +112,10 @@ func NewServer(addr string, api *API, readTimeout, writeTimeout time.Duration) *
 	// Mount Coinbase Rosetta v1.4.14 Data & Construction API endpoints
 	if api != nil {
 		rosettaHandler := rosetta.NewHandler(api.engine, api.st, api.pool, api.peersFn, api.broadcastTxFn)
+		rosettaHandler.SetChainID(api.effectiveChainID())
+		if api.version != "" {
+			rosettaHandler.SetNodeVersion(api.version)
+		}
 		if api.blockStore != nil {
 			rosettaHandler.SetBlockStore(api.blockStore)
 		}

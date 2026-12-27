@@ -69,10 +69,12 @@ func (e *Engine) produceBlock(_ context.Context) error {
 		return nil
 	}
 
-	// If a previously signed proposal or valid block owned by this proposer already exists
-	// at this height, reuse it instead of minting a conflicting timestamped hash.
+	// Tendermint liveness: if any polka-backed validBlock exists for this height
+	// (even if originally proposed by another validator that subsequently crashed),
+	// re-propose it so locked validators can converge and commit. Otherwise reuse
+	// any prior own proposal for this height instead of minting a conflicting hash.
 	var blk *core.Block
-	if candidate := e.validBlock; candidate != nil && candidate.Header.Height == height && candidate.Header.ValidatorAddr == e.validatorAddr {
+	if candidate := e.validBlock; candidate != nil && candidate.Header.Height == height {
 		blk = candidate
 	} else if e.proposal != nil && e.proposal.Header.Height == height && e.proposal.Header.ValidatorAddr == e.validatorAddr {
 		blk = e.proposal
@@ -100,6 +102,10 @@ func (e *Engine) produceBlock(_ context.Context) error {
 		e.proposalState = snap
 		e.proposalResults = res
 	}
+	if e.heightProposals == nil {
+		e.heightProposals = make(map[[crypto.HashSize]byte]*core.Block)
+	}
+	e.heightProposals[blk.Hash] = blk
 	e.step = StepPrevote
 
 	log.Printf("[consensus] Proposing block %d (%x)", height, blk.Hash[:4])
@@ -156,7 +162,9 @@ func (e *Engine) verifyEvidenceLocked(ev core.EquivocationEvidence, currentHeigh
 	if e.appliedEvidence[EvidenceKey(ev)] {
 		return errors.New("duplicate equivocation evidence already applied")
 	}
+	chainID := e.effectiveChainIDLocked()
 	vA := &Vote{
+		ChainID:   chainID,
 		Type:      ev.VoteType,
 		Height:    ev.Height,
 		Round:     ev.Round,
@@ -166,6 +174,7 @@ func (e *Engine) verifyEvidenceLocked(ev core.EquivocationEvidence, currentHeigh
 		Signature: ev.SigA,
 	}
 	vB := &Vote{
+		ChainID:   chainID,
 		Type:      ev.VoteType,
 		Height:    ev.Height,
 		Round:     ev.Round,
@@ -174,10 +183,10 @@ func (e *Engine) verifyEvidenceLocked(ev core.EquivocationEvidence, currentHeigh
 		PublicKey: ev.PublicKey,
 		Signature: ev.SigB,
 	}
-	if err := vA.Verify(); err != nil {
+	if err := vA.VerifyForChain(chainID); err != nil {
 		return fmt.Errorf("invalid evidence vote A: %w", err)
 	}
-	if err := vB.Verify(); err != nil {
+	if err := vB.VerifyForChain(chainID); err != nil {
 		return fmt.Errorf("invalid evidence vote B: %w", err)
 	}
 	return nil

@@ -47,6 +47,7 @@ var walletNewCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("generate wallet: %w", err)
 		}
+		defer w.Zeroize()
 		if err := keystore.Encrypt(ksPath, password, w); err != nil {
 			return fmt.Errorf("save keystore: %w", err)
 		}
@@ -236,7 +237,9 @@ var walletExportVKCmd = &cobra.Command{
 			return fmt.Errorf("unlock wallet: %w", err)
 		}
 		defer w.Zeroize()
-		vk := crypto.Hash256(append([]byte("OENEXA_VIEWING_KEY"), w.PrivateKey...))
+		vkInput := append([]byte("OENEXA_VIEWING_KEY"), w.PrivateKey...)
+		defer clear(vkInput)
+		vk := crypto.Hash256(vkInput)
 		fmt.Printf("Viewing Key: %s\n", hex.EncodeToString(vk[:]))
 		return nil
 	},

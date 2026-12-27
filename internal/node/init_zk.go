@@ -40,6 +40,7 @@ func (n *Node) initZK() error {
 			return err
 		}
 		err = zk.VerifyCeremonyManifest(manifest, vkDir, zk.CeremonyVerifyOptions{
+			ExpectedChainID:      chainIDOrDefault(uint64(n.cfg.Chain.NetworkID)),
 			ExpectedBundleVKSHA3: n.cfg.ZK.VerifyingKeySHA3,
 			TrustedAuditPubKeys:  n.cfg.ZK.TrustedAuditPubKeys,
 			RequireAudit:         n.cfg.ZK.RequireAuditManifest,

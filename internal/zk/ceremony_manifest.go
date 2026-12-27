@@ -56,6 +56,7 @@ type CeremonyManifest struct {
 
 // CeremonyVerifyOptions configures runtime or CLI verification of a CeremonyManifest.
 type CeremonyVerifyOptions struct {
+	ExpectedChainID      uint64
 	ExpectedBundleVKSHA3 string
 	TrustedAuditPubKeys  []string
 	RequireAudit         bool
@@ -213,6 +214,9 @@ func LoadCeremonyManifest(path string) (*CeremonyManifest, error) {
 func VerifyCeremonyManifest(m *CeremonyManifest, keyDir string, opts CeremonyVerifyOptions) error {
 	if m == nil || m.SchemaVersion != CeremonyManifestSchema || m.Phase1 == nil {
 		return errors.New("zk manifest: invalid or incomplete ceremony manifest")
+	}
+	if opts.ExpectedChainID > 0 && m.ChainID != opts.ExpectedChainID {
+		return fmt.Errorf("zk manifest: chain_id %d does not match expected %d", m.ChainID, opts.ExpectedChainID)
 	}
 	if _, ok, err := parseDigestHex(m.Phase1.CommonsFileSHA3); err != nil || !ok {
 		return errors.New("zk manifest: invalid phase 1 commons sha3")

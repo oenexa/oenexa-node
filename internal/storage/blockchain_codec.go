@@ -118,6 +118,25 @@ func encodeBlock(blk *core.Block) ([]byte, error) {
 		}
 	}
 
+	if len(blk.CommitVotes) > 0 {
+		buf.Write([]byte("OENEXA_COMMIT_V1"))
+		binary.BigEndian.PutUint32(b4[:], uint32(len(blk.CommitVotes))) // #nosec G115 -- validator count bounded
+		buf.Write(b4[:])
+		for _, cv := range blk.CommitVotes {
+			binary.BigEndian.PutUint64(b8[:], cv.Height)
+			buf.Write(b8[:])
+			binary.BigEndian.PutUint32(b4[:], cv.Round)
+			buf.Write(b4[:])
+			buf.Write(cv.Voter[:])
+			if err := encodeBytesField(&buf, cv.PublicKey); err != nil {
+				return nil, err
+			}
+			if err := encodeBytesField(&buf, cv.Signature); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	return buf.Bytes(), nil
 }
 
@@ -264,6 +283,40 @@ func decodeBlockV2FromStart(payload []byte) (*core.Block, error) {
 				return nil, err
 			}
 			blk.Evidence[i] = ev
+		}
+	}
+
+	if r.Len() > 0 {
+		const commitTag = "OENEXA_COMMIT_V1"
+		var tag [len(commitTag)]byte
+		if n, err := r.Read(tag[:]); err != nil || n != len(commitTag) || string(tag[:]) != commitTag {
+			return nil, fmt.Errorf("storage: trailing %d unparsed bytes in block", r.Len()+n)
+		}
+		if n, err := r.Read(b4[:]); err != nil || n != 4 {
+			return nil, errors.New("storage: truncated commit vote count")
+		}
+		cvCount := binary.BigEndian.Uint32(b4[:])
+		if cvCount > maxStoredEvidencePerBlock*16 {
+			return nil, fmt.Errorf("storage: commit vote count %d exceeds limit", cvCount)
+		}
+		blk.CommitVotes = make([]core.CommitVote, cvCount)
+		var cvHdr [8 + 4 + crypto.AddressSize]byte
+		for i := uint32(0); i < cvCount; i++ {
+			if n, err := r.Read(cvHdr[:]); err != nil || n != len(cvHdr) {
+				return nil, fmt.Errorf("storage: truncated commit vote %d", i)
+			}
+			cv := core.CommitVote{
+				Height: binary.BigEndian.Uint64(cvHdr[0:8]),
+				Round:  binary.BigEndian.Uint32(cvHdr[8:12]),
+			}
+			copy(cv.Voter[:], cvHdr[12:])
+			if cv.PublicKey, err = readBytesField(r); err != nil {
+				return nil, err
+			}
+			if cv.Signature, err = readBytesField(r); err != nil {
+				return nil, err
+			}
+			blk.CommitVotes[i] = cv
 		}
 	}
 

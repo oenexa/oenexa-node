@@ -33,21 +33,30 @@ func (e *Engine) ProcessProposal(blk *core.Block) error {
 	}
 
 	proposer := e.validatorSet.ProposerForRound(height, e.round)
+	blockSigner := proposer
 	if proposer == nil || proposer.VotingPower == 0 || blk.Header.ValidatorAddr != proposer.Address {
-		if other := e.validatorSet.Get(blk.Header.ValidatorAddr); other != nil &&
+		other := e.validatorSet.Get(blk.Header.ValidatorAddr)
+		if other != nil &&
 			other.VotingPower > 0 &&
 			len(other.PublicKey) == crypto.PublicKeySize &&
 			blk.VerifyValidatorSig(other.PublicKey) == nil {
-			return ErrWrongRoundProposer
+			// Tendermint liveness: allow re-proposing a polka-backed / locked validBlock
+			// originally signed by an active validator even after a view-change round.
+			if e.hasPolkaForBlockLocked(blk.Hash) {
+				blockSigner = other
+			} else {
+				return ErrWrongRoundProposer
+			}
+		} else {
+			return errors.New("invalid proposer")
 		}
-		return errors.New("invalid proposer")
 	}
 
 	// Mandatory cryptographic signature verification for EVERY proposer (local or remote).
-	if len(proposer.PublicKey) != crypto.PublicKeySize {
-		return fmt.Errorf("proposer %s missing valid ML-DSA-65 public key", crypto.ToHex(proposer.Address))
+	if len(blockSigner.PublicKey) != crypto.PublicKeySize {
+		return fmt.Errorf("proposer %s missing valid ML-DSA-65 public key", crypto.ToHex(blockSigner.Address))
 	}
-	if err := blk.VerifyValidatorSig(proposer.PublicKey); err != nil {
+	if err := blk.VerifyValidatorSig(blockSigner.PublicKey); err != nil {
 		return fmt.Errorf("invalid block validator signature: %w", err)
 	}
 
@@ -134,13 +143,13 @@ func (e *Engine) ProcessProposal(blk *core.Block) error {
 		return errors.New("validator income overflow")
 	}
 	if income > 0 {
-		valAcc := snap.GetAccount(proposer.Address)
+		valAcc := snap.GetAccount(blk.Header.ValidatorAddr)
 		newBal, c2 := bits.Add64(valAcc.Balance, income, 0)
 		if c2 != 0 {
 			return errors.New("validator balance overflow")
 		}
 		valAcc.Balance = newBal
-		snap.SetAccount(proposer.Address, valAcc)
+		snap.SetAccount(blk.Header.ValidatorAddr, valAcc)
 	}
 
 	// Apply deterministic slashing penalties from verified evidence.
@@ -161,8 +170,11 @@ func (e *Engine) ProcessProposal(blk *core.Block) error {
 	}
 
 	// Tendermint locking invariant: do not prevote for a block conflicting with our lock
-	// unless a valid polka exists in a strictly newer round.
+	// unless a valid polka exists in a strictly newer round; emit a nil prevote instead
+	// so the round can advance cleanly.
 	if e.lockedBlock != nil && e.lockedBlock.Hash != blk.Hash && !e.hasPolkaSinceLocked(blk.Hash) {
+		e.step = StepPrevote
+		e.castVoteLocked(VotePrevote, height, crypto.ZeroHash)
 		return nil
 	}
 

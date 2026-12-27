@@ -20,10 +20,9 @@ max_peers           = 50
 enable_dht          = false       # set true with /p2p/<PeerID> bootstrap addrs for Kademlia DHT routing
 dht_mode            = "auto"      # auto | server | client | auto_server
 dht_protocol_prefix = "/oenexa"
-bootstrap_peers = [
-  "oenexa-testnet-seed1.oenexa.io:18765",
-  "oenexa-testnet-seed2.oenexa.io:18765",
-]
+# Populate with verified testnet seed libp2p multiaddrs including /p2p/<PeerID>, e.g.:
+#   "/dns4/testnet-seed1.oenexa.com/tcp/18765/p2p/<PeerID>"
+bootstrap_peers = []
 
 [rpc]
 enabled      = true

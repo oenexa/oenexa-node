@@ -93,6 +93,8 @@ const (
 type Handler struct {
 	blockchain  string
 	network     string
+	chainID     uint64
+	nodeVersion string
 	engine      *consensus.Engine
 	state       *state.DB
 	pool        *mempool.Mempool
@@ -100,6 +102,34 @@ type Handler struct {
 	peersFn     func() int
 	peerIDsFn   func() []string
 	broadcastFn func(*core.Transaction)
+}
+
+// SetChainID configures the active chain ID used by Construction API metadata and validation.
+func (h *Handler) SetChainID(chainID uint64) {
+	if h != nil && chainID > 0 {
+		h.chainID = chainID
+	}
+}
+
+func (h *Handler) effectiveChainID() uint64 {
+	if h == nil || h.chainID == 0 {
+		return core.ChainID
+	}
+	return h.chainID
+}
+
+// SetNodeVersion configures the node software version reported by /network/options.
+func (h *Handler) SetNodeVersion(ver string) {
+	if h != nil && ver != "" {
+		h.nodeVersion = ver
+	}
+}
+
+func (h *Handler) effectiveNodeVersion() string {
+	if h == nil || h.nodeVersion == "" {
+		return NodeVersion
+	}
+	return h.nodeVersion
 }
 
 // SetBlockStore attaches an indexed BlockStore for historical /block lookups.
@@ -165,14 +195,29 @@ func (h *Handler) writeJSON(w http.ResponseWriter, status int, val interface{}) 
 }
 
 func (h *Handler) writeError(w http.ResponseWriter, rosettaErr *Error) {
-	status := http.StatusInternalServerError
-	if rosettaErr.Code < 100 {
-		status = http.StatusBadRequest
-	}
-	h.writeJSON(w, status, rosettaErr)
+	// Coinbase Rosetta v1.4.14 mandates HTTP 500 for Rosetta Error objects.
+	h.writeJSON(w, http.StatusInternalServerError, rosettaErr)
+}
+
+func (h *Handler) writeTransportError(w http.ResponseWriter, rosettaErr *Error) {
+	h.writeJSON(w, http.StatusBadRequest, rosettaErr)
 }
 
 const maxRosettaRequestBody = 4 << 20 // 4 MiB
+
+var errRosettaBodyTooLarge = errors.New("request body exceeds maximum allowed size")
+
+func requirePost(w http.ResponseWriter, r *http.Request) bool {
+	if r == nil || r.Method == http.MethodPost {
+		return true
+	}
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return false
+	}
+	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	return false
+}
 
 func readBody(r *http.Request, target interface{}) error {
 	if r == nil || r.Body == nil {
@@ -183,7 +228,7 @@ func readBody(r *http.Request, target interface{}) error {
 		return err
 	}
 	if len(body) > maxRosettaRequestBody {
-		return errors.New("request body exceeds maximum allowed size")
+		return errRosettaBodyTooLarge
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()

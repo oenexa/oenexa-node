@@ -38,13 +38,24 @@ type BlockHeader struct {
 	BurnedFees    uint64 // total nano-ONXC burned in this block (BaseFee × GasUsed)
 }
 
-// Block is a header plus its transactions, equivocation evidence, and validator signature.
+// CommitVote is a validator precommit signature attesting to a committed block.
+type CommitVote struct {
+	Height    uint64
+	Round     uint32
+	Voter     [crypto.AddressSize]byte
+	PublicKey []byte
+	Signature []byte
+}
+
+// Block is a header plus its transactions, equivocation evidence, optional BFT commit
+// certificate votes, and proposer signature. CommitVotes are NOT part of ComputeHash().
 type Block struct {
-	Header    BlockHeader
-	Txs       []*Transaction
-	Evidence  []EquivocationEvidence
-	Signature []byte // ML-DSA-65 signature over signingBytes()
-	Hash      [crypto.HashSize]byte
+	Header      BlockHeader
+	Txs         []*Transaction
+	Evidence    []EquivocationEvidence
+	CommitVotes []CommitVote
+	Signature   []byte // ML-DSA-65 signature over signingBytes()
+	Hash        [crypto.HashSize]byte
 }
 
 // Encode returns the canonical byte encoding of the header (for hashing / signing).
@@ -181,10 +192,8 @@ func (b *Block) ValidateBasic() error {
 	if b.Header.BaseFee < MinBaseFee {
 		return fmt.Errorf("block base fee %d below minimum %d", b.Header.BaseFee, MinBaseFee)
 	}
-	if len(b.Txs) > 0 {
-		if err := b.ValidateTransactions(); err != nil {
-			return err
-		}
+	if err := b.ValidateTransactions(); err != nil {
+		return err
 	}
 	if b.Hash != b.ComputeHash() {
 		return errors.New("block hash does not match header contents")

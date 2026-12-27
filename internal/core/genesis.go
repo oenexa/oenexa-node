@@ -59,6 +59,48 @@ func DefaultGenesisConfig(validators [][crypto.AddressSize]byte) *GenesisConfig 
 	}
 }
 
+// NewMainnetGenesisConfig constructs a validated mainnet genesis configuration
+// enforcing the exact 10,000,000 ONXC premine split:
+//   - TreasuryAllocation (5,000,000 ONXC) -> treasuryAddr
+//   - LiquidityReserve   (3,000,000 ONXC) -> liquidityAddr (included inside GenesisPremine)
+//   - StakingBootstrap   (2,000,000 ONXC) -> stakingBootstrapAddr
+// All three reserve addresses must be distinct and non-zero to prevent accidental double allocation.
+func NewMainnetGenesisConfig(
+	treasuryAddr, liquidityAddr, stakingBootstrapAddr [crypto.AddressSize]byte,
+	validators []GenesisValidator,
+) (*GenesisConfig, error) {
+	if err := VerifyPremineSplit(); err != nil {
+		return nil, err
+	}
+	zero := [crypto.AddressSize]byte{}
+	if treasuryAddr == zero || liquidityAddr == zero || stakingBootstrapAddr == zero {
+		return nil, errors.New("genesis premine reserve addresses must be non-zero")
+	}
+	if treasuryAddr == liquidityAddr || treasuryAddr == stakingBootstrapAddr || liquidityAddr == stakingBootstrapAddr {
+		return nil, errors.New("genesis premine reserve addresses must be distinct to preserve accounting separation")
+	}
+	if len(validators) == 0 {
+		return nil, errors.New("mainnet genesis requires at least one validator")
+	}
+
+	alloc := map[[crypto.AddressSize]byte]uint64{
+		treasuryAddr:         TreasuryAllocation,
+		liquidityAddr:        LiquidityReserve,
+		stakingBootstrapAddr: StakingBootstrap,
+	}
+	cfg := &GenesisConfig{
+		ChainID:       ChainID,
+		Timestamp:     time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano(),
+		ValidatorAddr: validators[0].Address,
+		Validators:    validators,
+		Allocations:   alloc,
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
 // TotalAllocation returns the sum of all genesis allocations with overflow protection.
 func (cfg *GenesisConfig) TotalAllocation() (uint64, error) {
 	if cfg == nil {

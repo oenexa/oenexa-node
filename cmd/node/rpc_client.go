@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -90,7 +91,9 @@ func rpcCall(endpoint, method string, params interface{}) (map[string]interface{
 		return nil, fmt.Errorf("RPC error %d: %s", resp.Error.Code, resp.Error.Message)
 	}
 	var result map[string]interface{}
-	if err := json.Unmarshal(resp.Result, &result); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(resp.Result))
+	dec.UseNumber()
+	if err := dec.Decode(&result); err != nil {
 		// Might be a scalar (e.g. onxc_blockHeight returns uint64).
 		return map[string]interface{}{"value": string(resp.Result)}, nil
 	}
@@ -117,8 +120,18 @@ func extractString(m map[string]interface{}, key string) string {
 func extractUint64(m map[string]interface{}, key string) uint64 {
 	if v, ok := m[key]; ok {
 		switch n := v.(type) {
+		case json.Number:
+			if parsed, err := strconv.ParseUint(n.String(), 10, 64); err == nil {
+				return parsed
+			}
+		case string:
+			if parsed, err := strconv.ParseUint(strings.TrimSpace(n), 10, 64); err == nil {
+				return parsed
+			}
 		case float64:
-			return uint64(n)
+			if n >= 0 {
+				return uint64(n)
+			}
 		case uint64:
 			return n
 		}

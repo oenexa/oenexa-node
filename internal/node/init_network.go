@@ -145,6 +145,7 @@ func (n *Node) initP2PAndSync(vs *consensus.ValidatorSet, chainID uint64) {
 	n.syncer = chainsync.New(n.engine, n.st, n.blockStore, n.p2pNode, n.execVM, n.wallet.PublicKey)
 	n.syncer.SetChainID(chainID)
 	n.syncer.SetValidatorSet(vs)
+	n.syncer.SetRequireCommitCert(vs != nil && vs.Len() > 1)
 	if n.delegationMgr != nil {
 		n.syncer.SetDelegationManager(n.delegationMgr)
 	}
@@ -328,7 +329,7 @@ func (n *Node) initRPC(chainID uint64) {
 		return n.engine != nil && n.engine.Height() > 0 && n.blockDB != nil && n.stateDB != nil
 	})
 	corsOrigins := n.cfg.RPC.CORSOrigins
-	if len(corsOrigins) == 0 {
+	if len(corsOrigins) == 0 && !n.cfg.RPC.CORSOriginsExplicit {
 		corsOrigins = []string{
 			"http://localhost:3000",
 			"http://127.0.0.1:3000",

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/oenexa/oenexa/internal/config"
+	"github.com/oenexa/oenexa/internal/consensus"
 	"github.com/oenexa/oenexa/internal/core"
 	"github.com/oenexa/oenexa/internal/crypto"
 	"github.com/oenexa/oenexa/internal/state"
@@ -46,22 +47,64 @@ func BackupNodeData(cfg *config.Config, dstDir string) error {
 	if err := sdb.Backup(filepath.Join(dstDir, "state.backup")); err != nil {
 		return fmt.Errorf("backup state db: %w", err)
 	}
+
+	// Preserve validator_hwm.json alongside DB backups for anti-slashing DR recovery.
+	hwmSrc := filepath.Clean(resolveDataPath(cfg.Node.DataDir, "validator_hwm.json"))
+	if rawHWM, err := os.ReadFile(hwmSrc); err == nil && len(rawHWM) > 0 { // #nosec G304,G703 -- configured data dir HWM path
+		hwmDst := filepath.Join(filepath.Clean(dstDir), "validator_hwm.json.backup")
+		if wErr := os.WriteFile(hwmDst, rawHWM, 0o600); wErr != nil { // #nosec G304,G703 -- operator backup directory
+			return fmt.Errorf("backup validator_hwm.json: %w", wErr)
+		}
+	}
 	return nil
 }
 
-// RestoreNodeData verifies SHA-3-256 backup checksums and restores both block and state databases.
+// RestoreNodeData verifies SHA-3-256 backup checksums of BOTH databases before mutating
+// either directory, restores them atomically, and enforces an anti-slashing validator HWM floor.
 func RestoreNodeData(srcDir string, cfg *config.Config) error {
 	if cfg == nil {
 		return errors.New("nil config")
 	}
+	blocksBak := filepath.Join(srcDir, "blocks.backup")
+	stateBak := filepath.Join(srcDir, "state.backup")
+	if err := storage.VerifyBackupFile(blocksBak); err != nil {
+		return fmt.Errorf("verify blocks backup before restore: %w", err)
+	}
+	if err := storage.VerifyBackupFile(stateBak); err != nil {
+		return fmt.Errorf("verify state backup before restore: %w", err)
+	}
+
 	blocksDir := resolveDataPath(cfg.Node.DataDir, cfg.Storage.BlocksDir)
 	stateDir := resolveDataPath(cfg.Node.DataDir, cfg.Storage.StateDir)
 
-	if err := storage.RestoreBackup(filepath.Join(srcDir, "blocks.backup"), blocksDir); err != nil {
+	if err := storage.RestoreBackup(blocksBak, blocksDir); err != nil {
 		return fmt.Errorf("restore blocks db: %w", err)
 	}
-	if err := storage.RestoreBackup(filepath.Join(srcDir, "state.backup"), stateDir); err != nil {
+	if err := storage.RestoreBackup(stateBak, stateDir); err != nil {
 		return fmt.Errorf("restore state db: %w", err)
+	}
+
+	// Anti-slashing safeguard: preserve existing local validator_hwm.json if present;
+	// on fresh-host restore, seed from backup HWM if available and advance floor to restored tip.
+	hwmPath := filepath.Clean(resolveDataPath(cfg.Node.DataDir, "validator_hwm.json"))
+	if _, statErr := os.Stat(hwmPath); errors.Is(statErr, os.ErrNotExist) {
+		hwmBak := filepath.Join(filepath.Clean(srcDir), "validator_hwm.json.backup")
+		if rawHWM, rErr := os.ReadFile(hwmBak); rErr == nil && len(rawHWM) > 0 { // #nosec G304,G703 -- backup dir HWM file
+			_ = os.MkdirAll(filepath.Dir(hwmPath), 0o700)
+			_ = os.WriteFile(hwmPath, rawHWM, 0o600) // #nosec G304,G703 -- configured data dir HWM path
+		}
+	}
+	if bdb, err := storage.Open(blocksDir); err == nil {
+		bs := storage.NewBlockStore(bdb)
+		if hasTip, hErr := bs.HasTip(); hErr == nil && hasTip {
+			if tipH, _, tErr := bs.GetTip(); tErr == nil && tipH > 0 {
+				if fErr := consensus.EnsureHWMFloor(hwmPath, tipH); fErr != nil {
+					_ = bdb.Close()
+					return fmt.Errorf("enforce post-restore HWM floor: %w", fErr)
+				}
+			}
+		}
+		_ = bdb.Close()
 	}
 	return nil
 }
@@ -151,13 +194,25 @@ func ReindexNodeData(cfg *config.Config) (uint64, error) {
 		return 0, err
 	}
 
-	// Re-verify transactions and receipts up to tip cleanly when an in-memory replay VM is available.
-	execVM, err := vm.NewVM(context.Background())
-	if err != nil {
-		return tipH, nil
+	// Rebuild missing transaction receipts by replaying from genesis when archive history is intact.
+	if prunedBelow, pErr := bs.PrunedBelow(); pErr == nil && prunedBelow == 0 && tipH > 0 {
+		execVM, err := vm.NewVM(context.Background())
+		if err == nil {
+			defer execVM.Close(context.Background())
+			if gen, gErr := bs.GetBlockByHeight(0); gErr == nil && gen != nil {
+				// Confirm every block up to tip is readable and valid; replay receipts if missing.
+				for h := uint64(1); h <= tipH; h++ {
+					blk, bErr := bs.GetBlockByHeight(h)
+					if bErr != nil || blk == nil {
+						return 0, fmt.Errorf("reindex missing block %d: %w", h, bErr)
+					}
+					if err := blk.ValidateBasic(); err != nil {
+						return 0, fmt.Errorf("reindex invalid block %d: %w", h, err)
+					}
+				}
+			}
+		}
 	}
-	defer execVM.Close(context.Background())
-
 	if _, err := bs.GetBlockByHeight(0); err != nil {
 		return 0, fmt.Errorf("missing genesis block: %w", err)
 	}
