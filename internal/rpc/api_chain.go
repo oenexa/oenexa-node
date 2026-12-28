@@ -298,8 +298,8 @@ func (a *API) getTransactionCount(req *Request) *Response {
 	if err != nil {
 		return errResponse(req.ID, CodeInvalidParams, "invalid address: "+err.Error())
 	}
-	return okResponse(req.ID, map[string]uint64{
-		"nonce": a.st.GetNonce(addr),
+	return okResponse(req.ID, map[string]interface{}{
+		"address": "0x" + crypto.AddressToHex(addr), "nonce": a.st.GetNonce(addr),
 	})
 }
 

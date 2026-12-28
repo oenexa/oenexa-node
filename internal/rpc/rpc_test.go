@@ -112,11 +112,27 @@ func TestRPC_GetBalance(t *testing.T) {
 }
 
 func TestRPC_GetTransactionCount(t *testing.T) {
-	ts, w := buildTestHandler(t)
-	result := rpcCall(t, ts, "onxc_getTransactionCount", []string{crypto.AddressToHex(w.Address)})
-	_, ok := result["nonce"]
-	if !ok {
-		t.Fatalf("missing nonce in %v", result)
+	st := state.NewStateDB()
+	first := [crypto.AddressSize]byte{0xab}
+	second := [crypto.AddressSize]byte{0xcd}
+	st.SetAccount(first, &state.Account{Balance: 100, Nonce: 7})
+	st.SetAccount(second, &state.Account{Balance: 100, Nonce: 42})
+
+	api := rpc.NewAPI(nil, st, nil, nil, nil, "test")
+	ts := httptest.NewServer(rpc.NewServer("127.0.0.1:0", api, 5*time.Second, 5*time.Second))
+	t.Cleanup(ts.Close)
+
+	for _, method := range []string{"onxc_getTransactionCount", "eth_getTransactionCount"} {
+		t.Run(method, func(t *testing.T) {
+			result := rpcCall(t, ts, method, []string{"0x" + strings.ToUpper(crypto.AddressToHex(first))})
+			if result["address"] != "0x"+crypto.AddressToHex(first) || result["nonce"] != float64(7) {
+				t.Fatalf("first account: incorrect address or nonce in %v", result)
+			}
+			result = rpcCall(t, ts, method, []string{crypto.AddressToHex(second)})
+			if result["address"] != "0x"+crypto.AddressToHex(second) || result["nonce"] != float64(42) {
+				t.Fatalf("second account: incorrect address or nonce in %v", result)
+			}
+		})
 	}
 }
 

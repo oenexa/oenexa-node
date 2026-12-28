@@ -60,7 +60,7 @@ Implemented in `internal/rpc/api.go` and `internal/rpc/quantum_telemetry.go`. Bo
 ### Accounts, Staking, Fees & Shielded Status
 
 - **`onxc_getBalance` / `eth_getBalance`**: `[addressHex]` -> `{ "address", "balance_nano_onxc", "balance_nano_str", "balance_onxc" }` (JavaScript/TypeScript clients MUST read `balance_nano_str` as `BigInt` to preserve precision beyond `2^53`).
-- **`onxc_getTransactionCount` / `eth_getTransactionCount`**: `[addressHex]` -> `{ "address", "nonce" }`.
+- **`onxc_getTransactionCount` / `eth_getTransactionCount`**: `[addressHex]` -> `{ "address", "nonce" }`. `address` is the canonical lowercase, `0x`-prefixed 32-byte account address; `nonce` remains the existing unsigned integer JSON number. JavaScript consumers must reject unsafe integers instead of silently rounding.
 - **`onxc_call` / `eth_call`**: `[{ "to": "<contractHex>", "data": "<hex>", "from": "<callerHex>", "gasLimit": 500000 }]` -> read-only WASM VM execution on state snapshot (populates caller's live nonce, real committed block height/timestamp, and enforces `ReadOnly=true` so storage writes revert without mutating state).
 - **`onxc_feeEstimate`**: Returns `low`, `standard`, and `fast` fee suggestions derived from current tip `base_fee`.
 - **`onxc_gasPrice` / `eth_gasPrice`**: Returns current `base_fee` and suggested tip.
