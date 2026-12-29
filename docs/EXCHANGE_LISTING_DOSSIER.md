@@ -58,7 +58,7 @@
 | Network | `chain_id` (`chain.network_id`) | Rosetta `network_identifier` | Default P2P Port | Default RPC / Rosetta Port | Config File |
 |:---|:---|:---|:---|:---|:---|
 | **Mainnet** | `1` (`0x1`) | `{"blockchain":"oenexa","network":"mainnet"}` | `8765/tcp` | `8545/tcp` (loopback default) | [`configs/mainnet.toml`](../configs/mainnet.toml) |
-| **Testnet** | `2` (`0x2`) | `{"blockchain":"oenexa","network":"testnet"}` | `8765/tcp` | `8545/tcp` | [`configs/testnet.toml`](../configs/testnet.toml) |
+| **Testnet** | `2` (`0x2`) | `{"blockchain":"oenexa","network":"testnet"}` | `18765/tcp` | `18545/tcp` (loopback default) | [`configs/testnet.toml`](../configs/testnet.toml) |
 
 - **Public Mainnet Seed Peer Multiaddrs (`/dns4/.../tcp/8765/p2p/<PeerID>`):** **UNAVAILABLE / BLOCKED** (awaiting production validator infrastructure provisioning; validated by `oenexa-node config validate`).
 - **Canonical Mainnet Genesis Block Hash:** **UNAVAILABLE / BLOCKED** (final genesis validator keys and reserve addresses `5M/3M/2M` must be generated via formal genesis ceremony using `core.NewMainnetGenesisConfig`).

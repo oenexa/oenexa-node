@@ -2,6 +2,100 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: oenexa-testnet
+  labels:
+    environment: testnet
+    app.kubernetes.io/part-of: oenexa-testnet
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+# Namespace-wide ResourceQuota prevents testnet workloads from starving production nodes on shared clusters.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: oenexa-testnet-quota
+  namespace: oenexa-testnet
+spec:
+  hard:
+    requests.cpu: "4"
+    limits.cpu: "8"
+    requests.memory: "4Gi"
+    limits.memory: "12Gi"
+    pods: "8"
+    persistentvolumeclaims: "6"
+    requests.storage: "50Gi"
+---
+# LimitRange bounds any container scheduled into oenexa-testnet.
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: oenexa-testnet-limits
+  namespace: oenexa-testnet
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: "500m"
+        memory: "512Mi"
+        ephemeral-storage: "256Mi"
+      default:
+        cpu: "2000m"
+        memory: "2Gi"
+        ephemeral-storage: "1Gi"
+      max:
+        cpu: "2000m"
+        memory: "3Gi"
+        ephemeral-storage: "2Gi"
+---
+# NetworkPolicy enforces strict default-deny isolation from production namespaces (e.g. oenexa-network).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: oenexa-testnet-isolation
+  namespace: oenexa-testnet
+spec:
+  podSelector:
+    matchLabels:
+      app: oenexa-node
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Intra-testnet P2P & RPC only
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8765
+        - protocol: TCP
+          port: 8545
+    # Allow Prometheus scraping only from explicitly labeled monitoring namespace
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 9090
+  egress:
+    # Intra-testnet P2P & RPC only (blocks all cross-namespace production traffic)
+    - to:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8765
+        - protocol: TCP
+          port: 8545
+    # Cluster DNS resolution inside kube-system only
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -12,42 +106,59 @@ data:
   config.toml: |
     [chain]
     network_id = 2
-    name = "Oenexa Kubernetes Testnet"
+    name = "OENEXA Kubernetes Testnet (ONXC)"
     validators = [
       "4ea5612584d9ddf73994531ee13c4daedca062c9ca50e18ff75ed3d4ebb72803",
       "bfbd0eae0130a0a38c6cf9145146348227fdf9a3d084f71e51dfa5e50a79eeee",
       "b9981f876ff89ac2620b49d19c4928a3f252ebce88741de55815ded0f66b3a55",
       "eab918c3f73ad9f4c815d0ebb27ede7913c262247466416132339fb4c8c818a1",
     ]
-    
+
     [node]
     data_dir = "/data"
     keystore_file = "keystore.json"
     miner_enabled = true
     log_level = "info"
-    
+
     [p2p]
     listen_addr = "0.0.0.0:8765"
+    max_peers = 25
+    enable_dht = false
+    dht_mode = "auto"
+    dht_protocol_prefix = "/oenexa-testnet"
     bootstrap_peers = [
       "/dns4/oenexa-node-0.oenexa-p2p.oenexa-testnet.svc.cluster.local/tcp/8765/p2p/12D3KooWCCJX4qVLL3sUWXpZyG4vXQqX3CyUwjJDUNGvMviiYgRb",
       "/dns4/oenexa-node-1.oenexa-p2p.oenexa-testnet.svc.cluster.local/tcp/8765/p2p/12D3KooWCHAMnJnqxc9tH3snMXyR7EdKAFfBo93xsnrmCc9txrmt",
       "/dns4/oenexa-node-2.oenexa-p2p.oenexa-testnet.svc.cluster.local/tcp/8765/p2p/12D3KooWLnSWguxACmXNzW9abSoogPX7ZkMYR6McpaxZ8k4rYYUm",
       "/dns4/oenexa-node-3.oenexa-p2p.oenexa-testnet.svc.cluster.local/tcp/8765/p2p/12D3KooWNuNMSPVz2WRzvUVeayd4xe3ijm13QGupD6omBq1xHQyi",
     ]
-    max_peers = 50
-    
+
     [rpc]
     enabled = true
     listen_addr = "0.0.0.0:8545"
     cors_origins = []
-    
+    read_timeout = "30s"
+    write_timeout = "30s"
+
     [storage]
-    backend = "leveldb"
-    cache_size_mb = 256
-    
+    blocks_dir = "blocks"
+    state_dir = "state"
+    pruning_mode = "pruned"
+    retain_blocks = 10000
+    fast_sync_min_gap = 256
+
     [metrics]
     enabled = true
     listen_addr = "0.0.0.0:9090"
+
+    [upgrade]
+    release_url = ""
+    check_interval = "24h"
+    auto_apply = false
+
+    [zk]
+    enabled = false
+    require_audit_manifest = true
 ---
 # Provide ONXC_PASSWORD out-of-band before deploying (never commit secrets):
 #   kubectl -n oenexa-testnet create secret generic oenexa-secrets \
@@ -96,7 +207,9 @@ spec:
     metadata:
       labels:
         app: oenexa-node
+        environment: testnet
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -106,7 +219,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: node
-          image: oenexa-node:latest
+          image: oenexa-node:testnet
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
@@ -115,11 +228,13 @@ spec:
               drop: ["ALL"]
           resources:
             requests:
-              cpu: "1000m"
-              memory: "2Gi"
+              cpu: "500m"
+              memory: "512Mi"
+              ephemeral-storage: "256Mi"
             limits:
-              cpu: "4000m"
-              memory: "8Gi"
+              cpu: "1500m"
+              memory: "2Gi"
+              ephemeral-storage: "1Gi"
           livenessProbe:
             httpGet:
               path: /livez
@@ -137,6 +252,8 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
+            - name: GOMEMLIMIT
+              value: "1536MiB"
             - name: ONXC_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -159,17 +276,27 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            - name: tmp
+              mountPath: /tmp
             - name: config
               mountPath: /config
+              readOnly: true
             - name: key-0
               mountPath: /keys/oenexa-node-0
+              readOnly: true
             - name: key-1
               mountPath: /keys/oenexa-node-1
+              readOnly: true
             - name: key-2
               mountPath: /keys/oenexa-node-2
+              readOnly: true
             - name: key-3
               mountPath: /keys/oenexa-node-3
+              readOnly: true
       volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
         - name: config
           configMap:
             name: oenexa-config

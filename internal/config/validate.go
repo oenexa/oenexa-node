@@ -38,6 +38,14 @@ func (c *Config) Validate() error {
 	if mode != "" && mode != "archive" && mode != "pruned" {
 		return fmt.Errorf("config: unsupported storage.pruning_mode %q (want archive or pruned)", c.Storage.PruningMode)
 	}
+	if mode == "pruned" && c.Storage.RetainBlocks == 0 {
+		return errors.New("config: storage.retain_blocks must be > 0 when storage.pruning_mode is \"pruned\"")
+	}
+	if c.Chain.NetworkID == 2 {
+		if err := c.validateTestnetIsolation(); err != nil {
+			return err
+		}
+	}
 	if c.ZK.Enabled && c.Chain.NetworkID == 1 {
 		if !c.ZK.RequireAuditManifest {
 			return errors.New("config: mainnet [zk] enabled=true requires require_audit_manifest=true")
@@ -45,6 +53,24 @@ func (c *Config) Validate() error {
 		if len(c.ZK.TrustedAuditPubKeys) == 0 {
 			return errors.New("config: mainnet [zk] enabled=true requires at least one trusted_audit_pubkeys entry")
 		}
+	}
+	return nil
+}
+
+// validateTestnetIsolation enforces runtime resource limits and production-isolation
+// invariants whenever chain.network_id == 2 (testnet).
+func (c *Config) validateTestnetIsolation() error {
+	if strings.TrimSpace(c.Node.DataDir) == "~/.onxc" {
+		return errors.New("config: testnet node.data_dir must not reuse mainnet default \"~/.onxc\"")
+	}
+	if strings.TrimSpace(c.P2P.DHTProtocolPrefix) == "/oenexa" {
+		return errors.New("config: testnet p2p.dht_protocol_prefix must be isolated from mainnet \"/oenexa\" (e.g. \"/oenexa-testnet\")")
+	}
+	if c.P2P.MaxPeers == 0 || c.P2P.MaxPeers > 50 {
+		return fmt.Errorf("config: testnet p2p.max_peers %d must be between 1 and 50", c.P2P.MaxPeers)
+	}
+	if c.Upgrade.AutoApply {
+		return errors.New("config: testnet upgrade.auto_apply must remain false")
 	}
 	return nil
 }

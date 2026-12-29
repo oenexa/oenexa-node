@@ -1,3 +1,5 @@
+name: oenexa-prod
+
 # docker-compose.prod.yml — OENEXA (ONXC) Production Layer-1 Stack
 # Pure Blockchain Core deployment: oenexa-node + Caddy TLS RPC Gateway + Monitoring
 

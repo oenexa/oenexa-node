@@ -201,6 +201,11 @@ func Load(path string) (*Config, error) {
 	if meta.IsDefined("rpc", "cors_origins") {
 		cfg.RPC.CORSOriginsExplicit = true
 	}
+	// Auto-isolate DHT protocol namespace for testnet configs that omit dht_protocol_prefix
+	// (e.g., oenexa-infra private-onxc generated configs with enable_dht=false).
+	if cfg.Chain.NetworkID == 2 && !meta.IsDefined("p2p", "dht_protocol_prefix") {
+		cfg.P2P.DHTProtocolPrefix = "/oenexa-testnet"
+	}
 	// An explicitly empty release_url disables polling instead of falling back
 	// to the public release endpoint.
 	if cfg.Upgrade.ReleaseURL == "" {
@@ -262,12 +267,21 @@ func Default() *Config {
 	}
 }
 
-// TestnetDefault returns config pre-filled for the public testnet.
+// TestnetDefault returns config pre-filled for the public testnet, isolated from
+// production mainnet ports, data paths, DHT namespace, and release polling.
 func TestnetDefault() *Config {
 	cfg := Default()
 	cfg.Chain.NetworkID = 2
 	cfg.Chain.Name = "OENEXA Testnet"
-	cfg.P2P.BootstrapPeers = nil
 	cfg.Node.DataDir = "~/.onxc-testnet"
+	cfg.P2P.ListenAddr = "0.0.0.0:18765"
+	cfg.P2P.BootstrapPeers = nil
+	cfg.P2P.DHTProtocolPrefix = "/oenexa-testnet"
+	cfg.RPC.ListenAddr = "127.0.0.1:18545"
+	cfg.Storage.PruningMode = "pruned"
+	cfg.Storage.RetainBlocks = 10_000
+	cfg.Metrics.ListenAddr = "127.0.0.1:19090"
+	cfg.Upgrade.ReleaseURL = ""
+	cfg.Upgrade.Disabled = true
 	return cfg
 }

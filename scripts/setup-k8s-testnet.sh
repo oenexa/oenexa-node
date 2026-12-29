@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -e
 
-echo "==> Building Oenexa Docker Image..."
-docker build -t oenexa-node:latest .
+echo "==> Building Oenexa Testnet Docker Image (isolated tag: oenexa-node:testnet)..."
+docker build -t oenexa-node:testnet .
 
 echo "==> Verifying ONXC_PASSWORD environment variable..."
 : "${ONXC_PASSWORD:?Set ONXC_PASSWORD env var before running setup-k8s-testnet.sh}"

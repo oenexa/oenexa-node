@@ -28,7 +28,7 @@ jobs:
       GOWORK: "off"
       CGO_ENABLED: "0"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -74,7 +74,7 @@ jobs:
       - name: Set up Go
         id: setup_go
         if: steps.scope.outputs.docs_only != 'true'
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -85,7 +85,7 @@ jobs:
 
       - name: Cache Static Analysis Tools
         if: steps.scope.outputs.docs_only != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ env.GOPATH_BIN }}
@@ -103,6 +103,9 @@ jobs:
           go build -mod=readonly -trimpath ./...
           go run -mod=readonly ./cmd/node config validate --config configs/mainnet.toml
           go run -mod=readonly ./cmd/node config validate --config configs/testnet.toml
+          go run -mod=readonly ./cmd/node config validate --config configs/docker-testnet.toml
+          go run -mod=readonly ./cmd/node config validate --config deploy/k8s/testnet-config.toml
+          ONXC_TESTNET_PASSWORD=ci-validation-placeholder docker compose -f docker-compose.testnet.yml config -q
           if [ "${{ steps.scope.outputs.full_mode }}" = "true" ] || bash scripts/delta-check.sh submodule-changed "$BASE_REF"; then
             (cd deploy/extractions/oenexa-identity && go mod verify && go build -mod=readonly -trimpath ./...)
           else
@@ -197,10 +200,10 @@ jobs:
       packages: write
     if: github.event_name == 'push' && needs.quality-and-tests.outputs.run_image_build == 'true'
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
@@ -210,7 +213,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push OENEXA Node Image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
