@@ -1,3 +1,5 @@
+name: oenexa-testnet
+
 # docker-compose.testnet.yml — OENEXA 4-Validator Isolated Local Testnet
 # Enforces strict CPU/RAM/PID/log resource limits, read-only rootfs, dropped Linux capabilities,
 # loopback-only non-colliding RPC ports (18545-18548), dedicated internal bridge network, and
@@ -31,7 +33,7 @@ x-testnet-node: &testnet-node
       max-size: "20m"
       max-file: "3"
   environment:
-    ONXC_PASSWORD: "${ONXC_PASSWORD:?ONXC_PASSWORD must be set in environment or .env}"
+    ONXC_PASSWORD: "${ONXC_TESTNET_PASSWORD:?ONXC_TESTNET_PASSWORD must be set in environment or .env.testnet}"
     GOMEMLIMIT: "768MiB"
   healthcheck:
     test: ["CMD", "/healthcheck", "http://127.0.0.1:8545"]

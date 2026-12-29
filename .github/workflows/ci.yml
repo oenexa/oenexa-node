@@ -105,7 +105,7 @@ jobs:
           go run -mod=readonly ./cmd/node config validate --config configs/testnet.toml
           go run -mod=readonly ./cmd/node config validate --config configs/docker-testnet.toml
           go run -mod=readonly ./cmd/node config validate --config deploy/k8s/testnet-config.toml
-          ONXC_PASSWORD=ci-validation-placeholder docker compose -f docker-compose.testnet.yml config -q
+          ONXC_TESTNET_PASSWORD=ci-validation-placeholder docker compose -f docker-compose.testnet.yml config -q
           if [ "${{ steps.scope.outputs.full_mode }}" = "true" ] || bash scripts/delta-check.sh submodule-changed "$BASE_REF"; then
             (cd deploy/extractions/oenexa-identity && go mod verify && go build -mod=readonly -trimpath ./...)
           else

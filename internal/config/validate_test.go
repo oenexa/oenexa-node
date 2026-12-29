@@ -203,3 +203,38 @@ func TestValidate_RejectsUnsafeTestnetConfigs(t *testing.T) {
 		})
 	}
 }
+
+func TestLoad_TestnetAutoIsolatesOmittedDHTPrefix(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "private-onxc.toml")
+	content := `
+[chain]
+network_id = 2
+name = "OENEXA Private ONXC Testnet"
+
+[node]
+data_dir = "/data"
+keystore_file = "/keys/keystore.json"
+
+[p2p]
+listen_addr = "0.0.0.0:8765"
+max_peers = 8
+enable_dht = false
+
+[storage]
+pruning_mode = "archive"
+`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write temp config: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.P2P.DHTProtocolPrefix != "/oenexa-testnet" {
+		t.Fatalf("expected auto-isolated /oenexa-testnet prefix, got %q", cfg.P2P.DHTProtocolPrefix)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected private-onxc style testnet config to pass Validate(): %v", err)
+	}
+}

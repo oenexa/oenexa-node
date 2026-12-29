@@ -201,6 +201,11 @@ func Load(path string) (*Config, error) {
 	if meta.IsDefined("rpc", "cors_origins") {
 		cfg.RPC.CORSOriginsExplicit = true
 	}
+	// Auto-isolate DHT protocol namespace for testnet configs that omit dht_protocol_prefix
+	// (e.g., oenexa-infra private-onxc generated configs with enable_dht=false).
+	if cfg.Chain.NetworkID == 2 && !meta.IsDefined("p2p", "dht_protocol_prefix") {
+		cfg.P2P.DHTProtocolPrefix = "/oenexa-testnet"
+	}
 	// An explicitly empty release_url disables polling instead of falling back
 	// to the public release endpoint.
 	if cfg.Upgrade.ReleaseURL == "" {

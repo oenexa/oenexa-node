@@ -200,25 +200,22 @@ run-local: build build-cli ## Build and start a local standalone devnet node (re
 	$(BINARY) start \
 	  --config configs/local-dev.toml
 
-run-node: build   ## Build and start a local node (miner, testnet config; requires ONXC_PASSWORD)
-	@[ -n "$(ONXC_PASSWORD)" ] || (echo "Set ONXC_PASSWORD env var first" && exit 1)
-	@echo "▶ Starting local testnet node…"
-	$(BINARY) start \
+run-node: build   ## Build and start a local node (miner, testnet config; requires ONXC_TESTNET_PASSWORD or ONXC_PASSWORD)
+	@[ -n "$(or $(ONXC_TESTNET_PASSWORD),$(ONXC_PASSWORD))" ] || (echo "Set ONXC_TESTNET_PASSWORD (or ONXC_PASSWORD) env var first" && exit 1)
+	@echo "▶ Starting local testnet node (isolated ports 18545/18765/19090)…"
+	ONXC_PASSWORD="$(or $(ONXC_TESTNET_PASSWORD),$(ONXC_PASSWORD))" $(BINARY) start \
 	  --config configs/testnet.toml \
-	  --miner \
-	  --rpc-listen 127.0.0.1:8545 \
-	  --metrics \
-	  --metrics-addr 127.0.0.1:9090
+	  --miner
 
-testnet-up:       ## Start the Docker Compose testnet stack
-	@cp -n configs/mainnet.toml data/config.toml 2>/dev/null || true
-	docker compose up -d
+testnet-up:       ## Start the isolated Docker Compose testnet stack
+	@[ -n "$(ONXC_TESTNET_PASSWORD)" ] || (echo "Set ONXC_TESTNET_PASSWORD env var first (isolated from production ONXC_PASSWORD)" && exit 1)
+	docker compose -f docker-compose.testnet.yml up -d
 
-testnet-down:     ## Stop the Docker Compose testnet stack
-	docker compose down
+testnet-down:     ## Stop the isolated Docker Compose testnet stack
+	docker compose -f docker-compose.testnet.yml down
 
-testnet-logs:     ## Tail logs from the Docker Compose stack
-	docker compose logs -f
+testnet-logs:     ## Tail logs from the isolated Docker Compose testnet stack
+	docker compose -f docker-compose.testnet.yml logs -f
 
 ## ── Wallet helpers ───────────────────────────────────────────────────────────
 
