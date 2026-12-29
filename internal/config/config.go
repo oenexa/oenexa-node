@@ -262,12 +262,21 @@ func Default() *Config {
 	}
 }
 
-// TestnetDefault returns config pre-filled for the public testnet.
+// TestnetDefault returns config pre-filled for the public testnet, isolated from
+// production mainnet ports, data paths, DHT namespace, and release polling.
 func TestnetDefault() *Config {
 	cfg := Default()
 	cfg.Chain.NetworkID = 2
 	cfg.Chain.Name = "OENEXA Testnet"
-	cfg.P2P.BootstrapPeers = nil
 	cfg.Node.DataDir = "~/.onxc-testnet"
+	cfg.P2P.ListenAddr = "0.0.0.0:18765"
+	cfg.P2P.BootstrapPeers = nil
+	cfg.P2P.DHTProtocolPrefix = "/oenexa-testnet"
+	cfg.RPC.ListenAddr = "127.0.0.1:18545"
+	cfg.Storage.PruningMode = "pruned"
+	cfg.Storage.RetainBlocks = 10_000
+	cfg.Metrics.ListenAddr = "127.0.0.1:19090"
+	cfg.Upgrade.ReleaseURL = ""
+	cfg.Upgrade.Disabled = true
 	return cfg
 }

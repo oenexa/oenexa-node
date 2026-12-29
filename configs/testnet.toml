@@ -1,7 +1,12 @@
 # OENEXA Testnet Configuration (Native Coin: ONXC)
 # ────────────────────────────────────────────────────────────────────────────
-# Use this config to join the public testnet.
-# Start with: oenexa-node start --config configs/testnet.toml
+# Isolated from Mainnet (Chain ID 1) via network_id = 2, dedicated data_dir,
+# distinct ports (18545/18765/19090), isolated DHT namespace (/oenexa-testnet),
+# loopback-only RPC/metrics, and bounded pruned storage.
+# Validate before starting:
+#   oenexa-node config validate --config configs/testnet.toml
+# Start with:
+#   oenexa-node start --config configs/testnet.toml
 
 [chain]
 network_id = 2
@@ -11,36 +16,44 @@ name       = "OENEXA Testnet (ONXC)"
 data_dir      = "~/.onxc-testnet"
 keystore_file = "keystore.json"
 miner_enabled = false
-log_level     = "debug"   # more verbose on testnet
+log_level     = "info"    # avoid debug log amplification on shared hosts
 
 [p2p]
 listen_addr         = "0.0.0.0:18765"
 external_addr       = ""
-max_peers           = 50
-enable_dht          = false       # set true with /p2p/<PeerID> bootstrap addrs for Kademlia DHT routing
-dht_mode            = "auto"      # auto | server | client | auto_server
-dht_protocol_prefix = "/oenexa"
+max_peers           = 25
+enable_dht          = false               # set true with /p2p/<PeerID> testnet bootstrap addrs
+dht_mode            = "auto"              # auto | server | client | auto_server
+dht_protocol_prefix = "/oenexa-testnet"   # strictly isolated from Mainnet "/oenexa" DHT
 # Populate with verified testnet seed libp2p multiaddrs including /p2p/<PeerID>, e.g.:
 #   "/dns4/testnet-seed1.oenexa.com/tcp/18765/p2p/<PeerID>"
 bootstrap_peers = []
 
 [rpc]
-enabled      = true
-listen_addr  = "127.0.0.1:18545"
-cors_origins = ["*"]   # permissive on testnet
+enabled       = true
+listen_addr   = "127.0.0.1:18545"   # loopback only; never collides with Mainnet :8545
+cors_origins  = []                  # fail-closed; explicitly allowlist test origins if needed
 read_timeout  = "30s"
 write_timeout = "30s"
 
 [storage]
-blocks_dir = "blocks"
-state_dir  = "state"
+blocks_dir        = "blocks"
+state_dir         = "state"
+pruning_mode      = "pruned"   # bound disk growth on shared hosts
+retain_blocks     = 10000
+fast_sync_min_gap = 256
 
 [metrics]
-enabled     = true   # expose metrics on testnet for dashboards
-listen_addr = "0.0.0.0:19090"
+enabled     = true
+listen_addr = "127.0.0.1:19090"   # loopback only; never expose publicly or collide with :9090
 
 [upgrade]
-release_url    = "https://api.github.com/repos/oenexa/oenexa-node/releases/latest"
-check_interval       = "30m"
+release_url          = ""     # disable production release polling on testnet
+check_interval       = "24h"
 auto_apply           = false
-min_activation_delay = 86400  # ~48h at 2s/block
+min_activation_delay = 86400
+
+[zk]
+# Fail-closed until independent third-party circuit audit and public MPC ceremony complete.
+enabled                = false
+require_audit_manifest = true

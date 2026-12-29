@@ -34,7 +34,9 @@ Equivalent `Makefile` targets: `make build`, `make build-cli`, `make build-healt
 
 ## 2. Configuration (`config.toml`)
 
-See [`configs/local-dev.toml`](../configs/local-dev.toml), [`configs/docker-devnet.toml`](../configs/docker-devnet.toml), [`configs/testnet.toml`](../configs/testnet.toml), and [`configs/mainnet.toml`](../configs/mainnet.toml).
+See [`configs/local-dev.toml`](../configs/local-dev.toml), [`configs/docker-devnet.toml`](../configs/docker-devnet.toml), [`configs/testnet.toml`](../configs/testnet.toml), [`configs/docker-testnet.toml`](../configs/docker-testnet.toml), [`deploy/k8s/testnet-config.toml`](../deploy/k8s/testnet-config.toml), and [`configs/mainnet.toml`](../configs/mainnet.toml).
+
+Testnet configurations (`network_id = 2`) are strictly isolated from production mainnet by `oenexa-node config validate` (distinct `data_dir`, isolated `/oenexa-testnet` DHT prefix, non-colliding ports `18545/18765/19090`, bounded `max_peers <= 50`, `pruned` storage with `retain_blocks > 0`, and `auto_apply = false`), plus container CPU/RAM/PID limits in [`docker-compose.testnet.yml`](../docker-compose.testnet.yml) and `ResourceQuota`/`LimitRange`/`NetworkPolicy` isolation in [`deploy/k8s/testnet.yaml`](../deploy/k8s/testnet.yaml).
 
 Key sections (`internal/config/config.go`):
 
