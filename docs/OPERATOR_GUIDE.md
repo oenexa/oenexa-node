@@ -6,7 +6,7 @@ This guide covers building `oenexa-node` and `oenexa-cli` for **ONX Chain** from
 
 ## 1. Prerequisites & Clean-Checkout Build
 
-- **Go:** `1.27.4` or newer (matching `go.mod`)
+- **Go:** `1.27.5` or newer (matching `go.mod`)
 - **Pure-Go Builds (`CGO_ENABLED=0`):** Required binaries build statically with no C compiler required (`GOWORK=off` isolates the build if a parent `go.work` exists).
 
 ```bash
@@ -64,7 +64,7 @@ Key sections (`internal/config/config.go`):
 - `[rpc]`:
   - `enabled`: HTTP/HTTPS JSON-RPC + Rosetta server toggle.
   - `listen_addr`: defaults to safe localhost `"127.0.0.1:8545"`. Place behind TLS reverse proxy or configure `tls_cert_file` / `tls_key_file` for native TLS 1.3.
-  - `auth_token`: optional Bearer token (`Authorization: Bearer <token>`). Health endpoints `/healthz`, `/livez`, `/readyz` stay unauthenticated for probes.
+  - `auth_token`: optional Bearer token (`Authorization: Bearer <token>`). Check [probe compatibility](NODE_CHANGE_GUIDE.md) before upgrading. Health endpoints `/healthz`, `/livez`, `/readyz` stay unauthenticated for probes.
   - `admin_token` / `admin_methods`: optional separate Bearer token protecting administrative diagnostics (`onxc_getQuantumSecurityReport`, `onxc_getConsensusStatus`, or custom allowlists).
   - `tls_cert_file` / `tls_key_file`: optional PEM certificate and key paths for native TLS 1.3 serving.
   - `cors_origins`: strict origin allowlist; empty defaults to local origins (`http://localhost:3000`, `http://127.0.0.1:3000`, `http://localhost:5173`, `http://127.0.0.1:5173`) when unauthenticated or denies cross-origin requests when `auth_token` is enabled.

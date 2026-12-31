@@ -1,53 +1,51 @@
 package main
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
+	"strings"
 	"testing"
 )
 
-func TestHealthcheck_Healthy(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			"jsonrpc": "2.0",
-			"id":      1,
-			"result":  100,
+func TestProbeContract(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, body string
+		status           int
+		ok               bool
+	}{
+		{"ready", "/", "ready", http.StatusOK, true}, {"alive", "/livez", "alive", http.StatusOK, true}, {"healthy", "/healthz", "ok", http.StatusOK, true},
+		{"empty", "/", "", http.StatusOK, false}, {"unexpected", "/readyz", "ok", http.StatusOK, false}, {"error", "/", `{"error":{}}`, http.StatusOK, false},
+		{"overlong", "/", "ready" + strings.Repeat(" ", 1000), http.StatusOK, false}, {"unavailable", "/", "ready", http.StatusServiceUnavailable, false},
+		{"redirect", "/redirect", "", http.StatusFound, false}, {"custom", "/custom", "ready", http.StatusOK, false},
+	} {
+		t.Run("Given "+tc.name+", When probing, Then enforce endpoint semantics", func(t *testing.T) {
+			// Given
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/redirect" {
+					http.Redirect(w, r, "/readyz", http.StatusFound)
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer ts.Close()
+			// When
+			err := runHealthcheck(ts.URL + tc.path)
+			// Then
+			if (err == nil) != tc.ok {
+				t.Fatalf("expected success %v, got %v", tc.ok, err)
+			}
 		})
-	}))
-	defer ts.Close()
-
-	os.Setenv("OENEXA_RPC_URL", ts.URL)
-	defer os.Unsetenv("OENEXA_RPC_URL")
-
-	client := http.Client{}
-	resp, err := client.Post(ts.URL, "application/json", nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("expected 200 OK, got %d", resp.StatusCode)
 	}
 }
 
-func TestHealthcheck_Unhealthy(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer ts.Close()
-
-	client := http.Client{}
-	resp, err := client.Post(ts.URL, "application/json", nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusOK {
-		t.Errorf("expected non-200 status, got %d", resp.StatusCode)
+func TestProbeErrorPrivacy(t *testing.T) {
+	// Given
+	const marker = "private-marker"
+	// When
+	err := runHealthcheck("ftp://localhost/?key=" + marker)
+	// Then
+	if err == nil || strings.Contains(err.Error(), marker) {
+		t.Fatal("expected redacted invalid URL")
 	}
 }

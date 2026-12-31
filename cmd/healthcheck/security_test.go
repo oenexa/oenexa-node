@@ -35,6 +35,7 @@ func TestRunHealthcheck_Responses(t *testing.T) {
 	status := http.StatusOK
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
+		_, _ = w.Write([]byte("ready"))
 	}))
 	defer ts.Close()
 

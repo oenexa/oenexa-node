@@ -10,7 +10,7 @@ The node is assembled in `internal/node`. The CLI starts it through `cmd/node`, 
 
 | Priority | Finding | Evidence |
 | --- | --- | --- |
-| 1 | The healthcheck accepts any HTTP 200 response, including a JSON-RPC error or an invalid response body. The tests in `healthcheck_test.go` exercise the test server directly. | `cmd/healthcheck/main.go`, `cmd/healthcheck/healthcheck_test.go` |
+| 1 | Probe responses now require the expected marker. Review the [rollout steps](NODE_CHANGE_GUIDE.md) for existing deployments. | `cmd/healthcheck/main.go`, `cmd/healthcheck/healthcheck_test.go` |
 | 1 | The Rosetta transaction converter labels every operation `SUCCESS`, including when called for a pending transaction. It calculates the fee from the gas limit and price without consulting the stored receipt. | `internal/rosetta/data_block.go`, `internal/rosetta/data_network.go`, `internal/storage/blockchain.go` |
 | 1 | Benchmark reports can retain the default network label after `-net-delay` changes. Comparisons show a zero percentage when the baseline is zero and do not flag different workloads. | `cmd/onx-bench/main.go`, `internal/benchmark/spec.go`, `internal/benchmark/report.go` |
 | 1 | `SaveJSON` describes its write as atomic, but currently calls `os.WriteFile` directly. An interrupted write can leave a partial report. | `internal/benchmark/report.go` |
@@ -18,7 +18,7 @@ The node is assembled in `internal/node`. The CLI starts it through `cmd/node`, 
 | 2 | Shutdown closes stores after a five second wait even when tracked goroutines have not finished. The timeout behavior needs a defined outcome and a reproducible lifecycle test. | `internal/node/node.go` |
 | 3 | `BlockProductionDuration` is declared as a histogram, but the reviewed source search found no observation calls. Confirm where the measurement should start and end. | `internal/metrics/metrics.go`, `internal/node/node.go` |
 | 3 | Resource reporting calls a before and after goroutine difference `PeakGoroutines`. The heap difference also drops decreases to zero. Clarify what each metric measures. | `internal/benchmark/metrics.go`, `internal/benchmark/spec.go` |
-| 3 | The operator guide lists Go 1.27.4 while `go.mod` requires 1.27.5. | `docs/OPERATOR_GUIDE.md`, `go.mod` |
+| 3 | Operator guide aligned with the module version. Recheck on each toolchain update. | `docs/OPERATOR_GUIDE.md`, `go.mod` |
 
 These are source observations. Confirm the behavior with focused tests before changing implementation.
 
@@ -32,11 +32,11 @@ These are source observations. Confirm the behavior with focused tests before ch
 
 ## Step 2. Make health and runtime reporting useful
 
-1. Add tests that call `runHealthcheck` with a valid response, a JSON-RPC error, malformed JSON and a missing result.
-2. Parse the response and report success only for the expected successful response. Keep transport and HTTP failures distinguishable in the output.
+1. Run the loopback tests for the three expected probe markers, empty and oversized bodies, redirects and 503 responses.
+2. Verify an invalid URL produces a redacted diagnostic. Check the deployed probe path against the node handler.
 3. Decide which production interval the block duration histogram should measure. Add an observation at the matching lifecycle point and test it. Check existing consumers before changing the metric name or removing it.
 
-**Done when** healthcheck exit status reflects the RPC result and the duration metric has a documented, testable meaning.
+**Done when** healthcheck exit status reflects the probe response and the duration metric has a documented, testable meaning.
 
 ## Step 3. Align Rosetta responses with recorded outcomes
 
