@@ -42,7 +42,8 @@ Key sections (`internal/config/config.go`):
 
 - `[chain]`:
   - `network_id`: `1` (mainnet), `2` (testnet), `1337` (local/docker devnet). Enforced on transaction `ChainID`.
-  - `validators`: list of validator hex addresses; non-empty validator sets with remote peers require `validator_public_keys` mapping each remote address to its `1952`-byte hex ML-DSA-65 public key.
+  - Network 1 requires `genesis_manifest`, `genesis_digest` and `genesis_signers`. Follow the [ceremony guide](MAINNET_GENESIS.md). A successful configuration parse alone does not verify approvals. Never reuse unsigned network 1 databases.
+  - For other networks, `validators`: list of validator hex addresses; non-empty validator sets with remote peers require `validator_public_keys` mapping each remote address to its `1952`-byte hex ML-DSA-65 public key.
 - `[node]`:
   - `data_dir`: persistent chain/state/HWM directory (default `~/.onxc`).
   - `keystore_file`: keystore filename or path (default `keystore.json`).

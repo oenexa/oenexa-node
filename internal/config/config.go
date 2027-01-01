@@ -24,6 +24,9 @@ type Config struct {
 
 // ChainConfig holds chain-identity settings (cannot be changed after genesis).
 type ChainConfig struct {
+	GenesisManifest string   `toml:"genesis_manifest"`
+	GenesisDigest   string   `toml:"genesis_digest"`
+	GenesisSigners  []string `toml:"genesis_signers"`
 	// NetworkID distinguishes mainnet (1) from testnet (2) etc.
 	NetworkID uint32 `toml:"network_id"`
 	// Name is a human-readable label displayed in logs.
@@ -236,8 +239,8 @@ func Default() *Config {
 			DHTProtocolPrefix: "/oenexa",
 		},
 		RPC: RPCConfig{
-			Enabled:      true,
-			ListenAddr:   "127.0.0.1:8545",
+			Enabled:    true,
+			ListenAddr: "127.0.0.1:8545",
 			CORSOrigins: []string{
 				"http://localhost:3000",
 				"http://127.0.0.1:3000",

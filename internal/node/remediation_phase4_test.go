@@ -36,6 +36,7 @@ func TestPhase4_NodePersistsSlashesAndDelegationsAcrossRestart(t *testing.T) {
 
 	makeCfg := func() *config.Config {
 		cfg := config.Default()
+		cfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 		cfg.Node.DataDir = dataDir
 		cfg.Node.KeystoreFile = "keystore.json"
 		cfg.Node.MinerEnabled = false
@@ -84,8 +85,8 @@ func TestPhase4_NodePersistsSlashesAndDelegationsAcrossRestart(t *testing.T) {
 		t.Fatalf("pool.Add TxStake: %v", err)
 	}
 
-	vA := &consensus.Vote{Type: consensus.VotePrevote, Height: 1, Round: 0, BlockHash: crypto.Hash256([]byte("blkA")), Voter: wPeer.Address, PublicKey: wPeer.PublicKey}
-	vB := &consensus.Vote{Type: consensus.VotePrevote, Height: 1, Round: 0, BlockHash: crypto.Hash256([]byte("blkB")), Voter: wPeer.Address, PublicKey: wPeer.PublicKey}
+	vA := &consensus.Vote{ChainID: stakeTx.ChainID, Type: consensus.VotePrevote, Height: 1, Round: 0, BlockHash: crypto.Hash256([]byte("blkA")), Voter: wPeer.Address, PublicKey: wPeer.PublicKey}
+	vB := &consensus.Vote{ChainID: stakeTx.ChainID, Type: consensus.VotePrevote, Height: 1, Round: 0, BlockHash: crypto.Hash256([]byte("blkB")), Voter: wPeer.Address, PublicKey: wPeer.PublicKey}
 	_ = vA.Sign(wPeer.PrivateKey)
 	_ = vB.Sign(wPeer.PrivateKey)
 	_ = n1.engine.AcceptVote(vA)

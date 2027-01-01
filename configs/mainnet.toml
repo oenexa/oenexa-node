@@ -4,6 +4,9 @@
 
 [chain]
 network_id = 1
+# Template only. Before startup independently provision genesis_manifest,
+# genesis_digest and genesis_signers under [chain]. See docs/MAINNET_GENESIS.md.
+# Leave validators and validator_public_keys unset on network 1.
 name       = "OENEXA Mainnet (ONXC)"
 
 [node]

@@ -9,6 +9,10 @@
 | Distribution, custody, exchange credit, trading or liquidity | Separate written approvals per activity, provider and jurisdiction | Gate 6 and all applicable [release checklist](RELEASE_CHECKLIST.md) controls |
 | Shielded transfers, ZK rollups and bridges | Separate governance and independent specialist review | Remain disabled. Record formal exclusion from the candidate and verify rejection on every live path. No unapproved waiver. |
 
+## GEN-01 through GEN-05 engineering update
+
+The [ceremony implementation and rehearsal guide](MAINNET_GENESIS.md) supersedes the startup behavior described in the original baseline. The candidate now requires a verified manifest for network 1. Operator independence, production custody, live approvals, independent builds and external sign-off remain outstanding. The launch decision remains NO-GO.
+
 ## Baseline and evidence
 
 Reviewed main at `ef7185698f99980e37d849572aab259603100c18` after PR #14. Its tree and local `cba2398` both resolve to `92e10b55f993fda4351386c3dc4c129121f26c75`. The checks below ran against that tree with Go 1.27.5 on Windows amd64. No release tags were returned by the fetch and no workflow runs were returned for this merge SHA. Treat release and CI evidence as unverified. Repeat on the exact candidate.
@@ -31,7 +35,7 @@ Both templates passed with zero bootstrap peers and ZK off. All nine packages pa
 
 ## 1. First engineering milestone — make genesis reproducible
 
-**Blocker.** [Node startup](../internal/node/init_storage.go) calls `DefaultGenesisConfig`. That [constructor](../internal/core/genesis.go) distributes the premine among validators. An empty validator list falls back to the local wallet. The separate `NewMainnetGenesisConfig` constructor allocates the three reserves. A passing [constructor test](../internal/core/tokenomics_property_test.go) cannot prove the daemon uses it. Different fresh nodes can consequently start with different ownership or roots.
+**Baseline blocker at ef71856.** [Node startup](../internal/node/init_storage.go) calls `DefaultGenesisConfig`. That [constructor](../internal/core/genesis.go) distributes the premine among validators. An empty validator list falls back to the local wallet. The separate `NewMainnetGenesisConfig` constructor allocates the three reserves. A passing [constructor test](../internal/core/tokenomics_property_test.go) cannot prove the daemon uses it. Different fresh nodes can consequently start with different ownership or roots.
 
 | Work item | Owner | Acceptance test required before merge |
 | --- | --- | --- |

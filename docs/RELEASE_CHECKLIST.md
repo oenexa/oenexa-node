@@ -4,6 +4,11 @@ Use this checklist before tagging any release or deploying a validator/node upgr
 
 ---
 
+## Mainnet genesis preflight
+
+- [ ] Follow the [signed ceremony procedure](MAINNET_GENESIS.md). Verify the independently pinned roster, canonical bytes, all approvals and reserve proofs on separate hosts.
+- [ ] Inventory automatic deploy targets and reject unsigned network 1 data. Rehearse a paired backup restore with the correct signer high-water mark.
+
 ## 1. Clean-Checkout Verification
 
 Run every command from a clean checkout (`GOWORK=off` isolates from any parent `go.work`):

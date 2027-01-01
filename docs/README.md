@@ -2,6 +2,8 @@
 
 Engineering, protocol, operator, security, and audit documentation for **ONX Chain** (`oenexa-node`) arranged by domain:
 
+[Mainnet genesis ceremony](MAINNET_GENESIS.md) covers manifest assembly, approvals, reserve proofs and incompatible storage.
+
 [ONXC public launch plan](ONXC_PUBLIC_LAUNCH_PLAN.md) records the current decision, genesis blocker, testnet criteria and separate approvals for mainnet and market access.
 
 [Node change and release guide](NODE_CHANGE_GUIDE.md) covers RPC contracts, probe checks, testing, canary rollout and rollback.

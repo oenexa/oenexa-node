@@ -182,6 +182,12 @@ func (cfg *GenesisConfig) Build() *Block {
 
 // genesisStateRoot produces the deterministic Sparse Merkle Trie root matching StateDB.CommitRoot.
 func genesisStateRoot(allocs map[[crypto.AddressSize]byte]uint64) [crypto.HashSize]byte {
+	return (&GenesisConfig{Allocations: allocs}).AllocationTrie().Root()
+}
+
+// AllocationTrie reconstructs a fresh trie for genesis balance proofs.
+func (cfg *GenesisConfig) AllocationTrie() *mpt.Trie {
+	allocs := cfg.Allocations
 	keys := make([][crypto.AddressSize]byte, 0, len(allocs))
 	for k := range allocs {
 		keys = append(keys, k)
@@ -196,5 +202,5 @@ func genesisStateRoot(allocs map[[crypto.AddressSize]byte]uint64) [crypto.HashSi
 		valHash := mpt.EncodeAccountHash(0, allocs[k], crypto.ZeroHash, crypto.ZeroHash)
 		_ = tr.Update(k, valHash)
 	}
-	return tr.Root()
+	return tr
 }

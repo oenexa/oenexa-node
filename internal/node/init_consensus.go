@@ -51,6 +51,11 @@ func (n *Node) initConsensus(chain []*core.Block, vs *consensus.ValidatorSet, ch
 			return fmt.Errorf("load consensus snapshot: %w", err)
 		}
 		if len(rawSnap) > 0 {
+			if n.approval != nil {
+				if err := n.checkSnapshotRoster(rawSnap, chain[len(chain)-1].Header.Height); err != nil {
+					return err
+				}
+			}
 			if err := consensus.ApplyConsensusSnapshot(rawSnap, vs, n.delegationMgr); err != nil {
 				return fmt.Errorf("restore consensus snapshot: %w", err)
 			}

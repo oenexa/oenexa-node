@@ -1,6 +1,7 @@
 package node
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -24,7 +25,16 @@ func chainIDOrDefault(networkID uint64) uint64 {
 // initWallet loads the configured keystore or creates an ephemeral/new wallet.
 func (n *Node) initWallet(keystorePassword string) error {
 	ksPath := resolveDataPath(n.cfg.Node.DataDir, n.cfg.Node.KeystoreFile)
-	wallet, err := loadOrCreateWallet(ksPath, keystorePassword)
+	var wallet *crypto.Wallet
+	var err error
+	if n.approval != nil && (n.cfg.Node.MinerEnabled || keystorePassword != "") {
+		if keystorePassword == "" {
+			return errors.New("mainnet signer requires an existing encrypted keystore")
+		}
+		wallet, err = keystore.Decrypt(ksPath, keystorePassword)
+	} else {
+		wallet, err = loadOrCreateWallet(ksPath, keystorePassword)
+	}
 	if err != nil {
 		return fmt.Errorf("wallet: %w", err)
 	}
@@ -60,6 +70,9 @@ func (n *Node) initStorage() error {
 	n.blockStore = storage.NewBlockStore(bdb)
 	n.stateStore = storage.NewStateStore(sdb)
 
+	if err := n.checkGenesisStores(); err != nil {
+		return err
+	}
 	if err := n.blockStore.Migrate(); err != nil {
 		return fmt.Errorf("migrate block store: %w", err)
 	}
@@ -74,8 +87,11 @@ func (n *Node) initStateAndChain() ([]*core.Block, [][crypto.AddressSize]byte, e
 		return nil, nil, err
 	}
 
-	genesisCfg := core.DefaultGenesisConfig(initialValidators)
-	if n.cfg.Chain.NetworkID > 0 {
+	var genesisCfg *core.GenesisConfig
+	if n.approval != nil {
+		genesisCfg = n.approval.Config
+	} else {
+		genesisCfg = core.DefaultGenesisConfig(initialValidators)
 		genesisCfg.ChainID = int(n.cfg.Chain.NetworkID) // #nosec G115 -- NetworkID is uint32 chain identifier
 	}
 	if err := genesisCfg.Validate(); err != nil {
@@ -103,8 +119,11 @@ func (n *Node) initStateAndChain() ([]*core.Block, [][crypto.AddressSize]byte, e
 		}
 	}
 
+	if err := n.verifyMainnetTip(); err != nil {
+		return nil, nil, err
+	}
 	persistedGenesis := genesisBlock
-	if hasTip {
+	if hasTip && n.approval == nil {
 		if diskGen, err := n.blockStore.GetBlockByHeight(0); err == nil && diskGen != nil {
 			persistedGenesis = diskGen
 		}
@@ -139,6 +158,9 @@ func (n *Node) initFreshGenesis(genesisCfg *core.GenesisConfig, genesisBlock *co
 	}
 	if err := n.stateStore.SaveState(st); err != nil {
 		return fmt.Errorf("persist genesis state: %w", err)
+	}
+	if err := n.pinGenesis(); err != nil {
+		return err
 	}
 	if err := n.blockStore.UpdateTip(0, genesisBlock.Hash); err != nil {
 		return fmt.Errorf("persist genesis tip: %w", err)
@@ -189,7 +211,7 @@ func (n *Node) loadChain(genesis *core.Block, tip uint64) []*core.Block {
 			startH = windowStart
 		}
 	}
-	for h := startH; h <= tip; h++ {
+	for h := startH; h > 0 && h <= tip; h++ {
 		blk, err := n.blockStore.GetBlockByHeight(h)
 		if err != nil || blk == nil {
 			if len(chain) == 1 {

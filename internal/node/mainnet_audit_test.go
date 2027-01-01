@@ -24,6 +24,7 @@ func TestNode_CorruptTipRefusesToWipeDB(t *testing.T) {
 	_ = bdb.Close()
 
 	cfg := config.Default()
+	cfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfg.Node.DataDir = dir
 	cfg.RPC.Enabled = false
 	cfg.Metrics.Enabled = false
@@ -37,6 +38,7 @@ func TestNode_CorruptTipRefusesToWipeDB(t *testing.T) {
 
 func TestNode_InvalidValidatorAddrCleansUpDBHandles(t *testing.T) {
 	cfg := config.Default()
+	cfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfg.Node.DataDir = t.TempDir()
 	cfg.Chain.Validators = []string{"not-valid-hex"}
 	cfg.RPC.Enabled = false
@@ -50,6 +52,7 @@ func TestNode_InvalidValidatorAddrCleansUpDBHandles(t *testing.T) {
 
 func TestNode_SyncReqCapAndVoteValidation(t *testing.T) {
 	cfg := config.Default()
+	cfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfg.Node.DataDir = t.TempDir()
 	cfg.RPC.Enabled = false
 	cfg.Metrics.Enabled = false
@@ -87,6 +90,7 @@ func TestNode_SyncReqCapAndVoteValidation(t *testing.T) {
 func TestNode_RemoteValidatorRequiresPublicKey(t *testing.T) {
 	remote, _ := crypto.NewWallet()
 	cfg := config.Default()
+	cfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfg.Node.DataDir = t.TempDir()
 	cfg.Chain.Validators = []string{crypto.AddressToHex(remote.Address)}
 	cfg.RPC.Enabled = false
@@ -101,6 +105,7 @@ func TestNode_RemoteValidatorRequiresPublicKey(t *testing.T) {
 func TestNode_HeightZeroRestartPreservesDBAndMaintenance(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()
+	cfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfg.Node.DataDir = dir
 	cfg.Node.KeystoreFile = "keystore.json"
 	cfg.RPC.Enabled = false
@@ -137,6 +142,7 @@ func TestNode_HeightZeroRestartPreservesDBAndMaintenance(t *testing.T) {
 
 	// Fresh node producing committed block 1 -> test Verify, Reindex, Backup, and Restore.
 	cfg2 := config.Default()
+	cfg2.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfg2.Node.DataDir = filepath.Join(t.TempDir(), "node2")
 	cfg2.RPC.Enabled = false
 	cfg2.Metrics.Enabled = false
@@ -166,6 +172,7 @@ func TestNode_HeightZeroRestartPreservesDBAndMaintenance(t *testing.T) {
 		t.Fatalf("ReindexNodeData: tip=%d err=%v", tipH, err)
 	}
 	restoreCfg := config.Default()
+	restoreCfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	restoreCfg.Node.DataDir = filepath.Join(t.TempDir(), "restored")
 	if err := RestoreNodeData(bkpDir, restoreCfg); err != nil {
 		t.Fatalf("RestoreNodeData: %v", err)

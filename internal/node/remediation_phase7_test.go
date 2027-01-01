@@ -26,6 +26,7 @@ func TestPhase7_NodeDHTIntegrationStartAndShutdown(t *testing.T) {
 	}
 
 	cfg := config.Default()
+	cfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfg.Node.DataDir = dir
 	cfg.Node.KeystoreFile = "keystore.json"
 	cfg.Node.MinerEnabled = false
@@ -77,6 +78,7 @@ func TestPhase7_NodeZKConfigFailClosedAndPinnedStartup(t *testing.T) {
 
 	// 1. Default config keeps shielded pool disabled (fail-closed).
 	cfg := config.Default()
+	cfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfg.Node.DataDir = dir
 	cfg.Node.KeystoreFile = "keystore.json"
 	cfg.P2P.ListenAddr = "127.0.0.1:0"
@@ -107,6 +109,7 @@ func TestPhase7_NodeZKConfigFailClosedAndPinnedStartup(t *testing.T) {
 	}
 
 	cfgBadPin := config.Default()
+	cfgBadPin.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfgBadPin.Node.DataDir = dir
 	cfgBadPin.Node.KeystoreFile = "keystore.json"
 	cfgBadPin.P2P.ListenAddr = "127.0.0.1:0"

@@ -64,6 +64,7 @@ func TestNode_GracefulShutdownAndUpgradeQuorum(t *testing.T) {
 	}
 
 	cfg4 := config.Default()
+	cfg4.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfg4.Node.DataDir = dir4
 	cfg4.Node.MinerEnabled = false
 	cfg4.RPC.Enabled = false
@@ -119,6 +120,7 @@ func TestNode_GracefulShutdownAndUpgradeQuorum(t *testing.T) {
 
 	// Graceful shutdown test with active miner, RPC, and metrics servers.
 	cfgSingle := config.Default()
+	cfgSingle.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfgSingle.Node.DataDir = t.TempDir()
 	cfgSingle.Node.MinerEnabled = true
 	cfgSingle.RPC.Enabled = true
