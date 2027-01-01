@@ -16,6 +16,7 @@ import (
 
 func TestNodeStartupShutdown(t *testing.T) {
 	cfg := config.Default()
+	cfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfg.P2P.ListenAddr = "127.0.0.1:0"
 	cfg.Node.DataDir = t.TempDir()
 	cfg.Node.MinerEnabled = true
@@ -52,6 +53,7 @@ func TestNodeStartupShutdown(t *testing.T) {
 
 func TestNodeStartupErrors(t *testing.T) {
 	cfg := config.Default()
+	cfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfg.P2P.ListenAddr = "127.0.0.1:-1"
 	cfg.Node.DataDir = t.TempDir()
 
@@ -152,6 +154,7 @@ func TestNodeStartupErrors(t *testing.T) {
 
 func TestNodeLoadChain(t *testing.T) {
 	cfg := config.Default()
+	cfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfg.P2P.ListenAddr = "127.0.0.1:0"
 	cfg.Node.DataDir = t.TempDir()
 	n, err := New(cfg, "")
@@ -180,6 +183,7 @@ func TestNodeLoadChain(t *testing.T) {
 
 func TestResolveDataPath(t *testing.T) {
 	cfg := config.Default()
+	cfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfg.P2P.ListenAddr = "127.0.0.1:0"
 
 	abs := filepath.Join(t.TempDir(), "abs")
@@ -203,6 +207,7 @@ func TestResolveDataPath(t *testing.T) {
 
 func TestNodeDefaultListenAddr(t *testing.T) {
 	cfg := config.Default()
+	cfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfg.P2P.ListenAddr = "" // Trigger the "" default branch
 	cfg.Node.DataDir = t.TempDir()
 	n, err := New(cfg, "")
@@ -213,6 +218,7 @@ func TestNodeDefaultListenAddr(t *testing.T) {
 
 func TestStateLoadErrorInNew(t *testing.T) {
 	cfg := config.Default()
+	cfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfg.P2P.ListenAddr = "127.0.0.1:0"
 	cfg.Node.DataDir = t.TempDir()
 

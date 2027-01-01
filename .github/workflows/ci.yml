@@ -170,10 +170,11 @@ jobs:
           BASE_REF: ${{ steps.scope.outputs.base_ref }}
         run: |
           if [ "${{ steps.scope.outputs.full_mode }}" = "true" ]; then
-            go test -mod=readonly -race -count=1 -timeout 5m ./...
+            # Isolate CPU-heavy packages while retaining race instrumentation and the per-package timeout.
+            go test -mod=readonly -race -p 1 -count=1 -timeout 5m ./...
             (cd deploy/extractions/oenexa-identity && go test -mod=readonly -race -count=1 ./...)
           else
-            bash scripts/delta-check.sh test-changed "$BASE_REF" -- -mod=readonly -race -timeout 5m
+            bash scripts/delta-check.sh test-changed "$BASE_REF" -- -mod=readonly -race -p 1 -timeout 5m
           fi
 
       - name: Fuzz Smoke Tests

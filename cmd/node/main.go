@@ -79,6 +79,7 @@ func init() {
 	rootCmd.AddCommand(dbCmd)
 	rootCmd.AddCommand(zkCmd)
 	rootCmd.AddCommand(releaseCmd)
+	rootCmd.AddCommand(newGenesisCommand())
 	rootCmd.AddCommand(configCmd)
 	rootCmd.AddCommand(versionCmd)
 }

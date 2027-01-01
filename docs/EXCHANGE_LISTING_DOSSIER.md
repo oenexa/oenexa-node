@@ -61,7 +61,7 @@
 | **Testnet** | `2` (`0x2`) | `{"blockchain":"oenexa","network":"testnet"}` | `18765/tcp` | `18545/tcp` (loopback default) | [`configs/testnet.toml`](../configs/testnet.toml) |
 
 - **Public Mainnet Seed Peer Multiaddrs (`/dns4/.../tcp/8765/p2p/<PeerID>`):** **UNAVAILABLE / BLOCKED** (awaiting production validator infrastructure provisioning; validated by `oenexa-node config validate`).
-- **Canonical Mainnet Genesis Block Hash:** **UNAVAILABLE / BLOCKED** (final genesis validator keys and reserve addresses `5M/3M/2M` must be generated via formal genesis ceremony using `core.NewMainnetGenesisConfig`).
+- **Canonical Mainnet Genesis Block Hash:** **UNAVAILABLE / BLOCKED** (final genesis validator keys and reserve addresses `5M/3M/2M` require an independently approved [genesis ceremony](MAINNET_GENESIS.md) and verified reserve proofs).
 - **Planned Public RPC Endpoints:** `https://rpc.oenexa.com`, `https://node.oenexa.com`, `https://chain.oenexa.com` (Caddy TLS proxy configured in `Caddyfile` & `oenexa-infra/caddy/Caddyfile`; live DNS/TLS operational status: **UNAVAILABLE / BLOCKED** until host deployment).
 
 ---
@@ -155,10 +155,10 @@ Docker standalone deployment: [`Dockerfile`](../Dockerfile), [`docker-compose.pr
 ## 11. Explorer, Security, Audit Evidence & Incident Response
 
 - **Blockchain Explorer:** `oenexa-explorer` (React 19 stateless SPA querying canonical node RPC directly; displays finalized blocks, receipts, address history via `onxc_getAddressTransactions`, supply/Turnstile Proof-of-Reserves, and stale-head telemetry warnings). Planned public URL: `https://explorer.oenexa.com` (live public deployment status: **UNAVAILABLE / BLOCKED**).
-- **Security Documentation:** [`SECURITY.md`](../SECURITY.md), [`security/threat-model.md`](../security/threat-model.md), [`docs/CROSS_CHAIN_BRIDGE_ARCHITECTURE.md`](CROSS_CHAIN_BRIDGE_ARCHITECTURE.md).
+- **Security Documentation:** [`SECURITY.md`](SECURITY.md), [`security/threat-model.md`](../security/threat-model.md), [`docs/CROSS_CHAIN_BRIDGE_ARCHITECTURE.md`](CROSS_CHAIN_BRIDGE_ARCHITECTURE.md).
 - **Internal Verification Evidence:** `go mod verify`, `go vet`, `golangci-lint`, `gosec`, `govulncheck`, unit/integration/property/fuzz suites, and reproducible `CGO_ENABLED=0` static builds (internal verification ONLY — **NOT an independent audit**).
 - **Independent External Security Audit Report:** **UNAVAILABLE / BLOCKED** (must be completed and attached prior to live exchange listing).
-- **Incident Response:** [`docs/RUNBOOK.md`](RUNBOOK.md) & [`SECURITY.md`](../SECURITY.md); Security Disclosure Contact: `security@oenexa.com` (PGP key publication & 24/7 on-call escalation rotation: **UNAVAILABLE / BLOCKED** until mainnet operations launch).
+- **Incident Response:** [`docs/RUNBOOK.md`](RUNBOOK.md) & [`SECURITY.md`](SECURITY.md); Security Disclosure Contact: `security@oenexa.com` (PGP key publication & 24/7 on-call escalation rotation: **UNAVAILABLE / BLOCKED** until mainnet operations launch).
 
 ---
 

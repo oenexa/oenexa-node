@@ -13,6 +13,7 @@ import (
 // keystore (ephemeral wallet) and starts + shuts down cleanly.
 func TestNode_NewEphemeral(t *testing.T) {
 	cfg := config.Default()
+	cfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfg.Node.DataDir = t.TempDir()
 	cfg.Node.KeystoreFile = "keystore.json"
 	cfg.Node.MinerEnabled = false      // no block production in this test
@@ -52,6 +53,7 @@ func TestNode_WithMiner(t *testing.T) {
 	}
 
 	cfg := config.Default()
+	cfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfg.Node.DataDir = t.TempDir()
 	cfg.Node.KeystoreFile = "keystore.json"
 	cfg.Node.MinerEnabled = true

@@ -4,6 +4,8 @@
 
 ## Documentation Index
 
+**Network 1 requires a signed genesis manifest.** The stock mainnet template cannot boot without approvals. Read the [ceremony guide](docs/MAINNET_GENESIS.md) and [launch plan](docs/ONXC_PUBLIC_LAUNCH_PLAN.md) before upgrading.
+
 - [Protocol Specification](docs/PROTOCOL.md) — coin parameters, binary formats, EIP-1559 fees, BFT consensus, WASM metering, shielded Turnstile, P2P & sync
 - [Architecture Decision Records](docs/adr/) — post-quantum BFT consensus, persistent supply accounting, and fail-closed ZK policy
 - [Operator Guide](docs/OPERATOR_GUIDE.md) — build, TOML config, systemd/Docker/K8s packaging, keystores, backups/restore, upgrades & rollback

@@ -31,6 +31,7 @@ import (
 	"github.com/oenexa/oenexa/internal/consensus"
 	"github.com/oenexa/oenexa/internal/core"
 	"github.com/oenexa/oenexa/internal/crypto"
+	"github.com/oenexa/oenexa/internal/genesis"
 	"github.com/oenexa/oenexa/internal/mempool"
 	"github.com/oenexa/oenexa/internal/metrics"
 	"github.com/oenexa/oenexa/internal/p2p"
@@ -44,6 +45,7 @@ import (
 
 // Node is a fully wired OENEXA full node.
 type Node struct {
+	approval        *genesis.Approval
 	cfg             *config.Config
 	wallet          *crypto.Wallet
 	st              *state.DB
@@ -99,8 +101,17 @@ func ConfigureLoggingWithWriter(level string, w io.Writer) error {
 // not persisted (useful for devnet / CI runs).
 func New(cfg *config.Config, keystorePassword string) (*Node, error) {
 	n := &Node{cfg: cfg}
+	if err := n.prepareGenesis(); err != nil {
+		slog.Error("genesis_rejected", "stage", "manifest")
+		return nil, err
+	}
 
 	if err := n.initWallet(keystorePassword); err != nil {
+		return nil, err
+	}
+	if err := n.checkSigner(); err != nil {
+		n.wallet.Zeroize()
+		slog.Error("genesis_rejected", "stage", "signer")
 		return nil, err
 	}
 	if err := n.initStorage(); err != nil {

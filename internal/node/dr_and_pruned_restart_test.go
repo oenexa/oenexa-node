@@ -86,6 +86,7 @@ func seedTestNodeChain(t *testing.T, cfg *config.Config, numBlocks uint64) ([cry
 
 func TestDR_BackupRestoreVerifiesAtomicallyAndEnforcesHWMFloor(t *testing.T) {
 	srcCfg := config.Default()
+	srcCfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	srcCfg.Node.DataDir = t.TempDir()
 	addr, pub, priv := seedTestNodeChain(t, srcCfg, 6)
 
@@ -103,6 +104,7 @@ func TestDR_BackupRestoreVerifiesAtomicallyAndEnforcesHWMFloor(t *testing.T) {
 	}
 
 	dstCfg := config.Default()
+	dstCfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	dstCfg.Node.DataDir = t.TempDir()
 	if err := RestoreNodeData(backupDir, dstCfg); err != nil {
 		t.Fatalf("RestoreNodeData: %v", err)
@@ -141,6 +143,7 @@ func TestDR_BackupRestoreVerifiesAtomicallyAndEnforcesHWMFloor(t *testing.T) {
 
 func TestPrunedNodeRestart_LoadsChainAbovePrunedHeight(t *testing.T) {
 	cfg := config.Default()
+	cfg.Chain.NetworkID = 3 // isolated fixture, no mainnet ceremony
 	cfg.Node.DataDir = t.TempDir()
 	cfg.Node.MinerEnabled = false
 	cfg.P2P.ListenAddr = "127.0.0.1:0"
