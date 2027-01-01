@@ -2,6 +2,8 @@
 
 Engineering, protocol, operator, security, and audit documentation for **ONX Chain** (`oenexa-node`) arranged by domain:
 
+[Node change and release guide](NODE_CHANGE_GUIDE.md) covers RPC contracts, probe checks, testing, canary rollout and rollback.
+
 ## Protocol, API & Benchmarks
 - [`PROTOCOL.md`](./PROTOCOL.md) — Chain parameters, cryptography, block/tx lifecycle, consensus & state machine
 - [`API.md`](./API.md) — JSON-RPC 2.0, Rosetta v1.4.14, WebSocket/SSE streaming & health probes

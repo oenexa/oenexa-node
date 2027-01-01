@@ -40,7 +40,7 @@ Implemented in `internal/rpc/api.go` and `internal/rpc/quantum_telemetry.go`. Bo
 ### Chain & Telemetry
 
 - **`onxc_chainInfo`**: Returns `chain_id`, `chainId`, `network_id`, `height`, `tip_hash`, `tipHash`, `peer_count`, `mempool_len`, `mempool_size`, `validators`, `validator_addr`, `round`, `base_fee`, `baseFee`, `gas_limit`, `gasLimit`, `gas_target_ratio`, `gasTargetRatio`, `version`, `ticker`. (Use `onxc_getCirculatingSupply`, `onxc_getTotalSupply`, or `onxc_getTokenomics` for supply and burned-fee metrics.)
-- **`onxc_blockHeight` / `eth_blockNumber`**: Returns next chain height (`uint64`).
+- **`onxc_blockHeight` / `eth_blockNumber`**: Returns the block count including genesis (`uint64`). For count N > 0, the last index is N − 1. See the [height and probe contracts](NODE_CHANGE_GUIDE.md).
 - **`eth_chainId`**: Returns hex chain ID (`"0x1"` on mainnet, matching `chain.network_id`).
 - **`net_version`**: Returns decimal chain ID string (`"1"` on mainnet).
 - **`web3_clientVersion`**: Returns `"Oenexa/v<version>"`.
@@ -49,7 +49,7 @@ Implemented in `internal/rpc/api.go` and `internal/rpc/quantum_telemetry.go`. Bo
 ### Blocks & Transactions
 
 - **`onxc_recentBlocks` / `onxc_getLatestBlocks`**: `[count]` -> latest blocks (capped).
-- **`onxc_blockByHeight` / `eth_getBlockByNumber`**: `[height]` -> block header, hash, tx count, and transaction summary.
+- **`onxc_blockByHeight` / `eth_getBlockByNumber`**: `[height]` accepts unsigned integer tokens, decimal or 0x strings and the documented tags. Fractional and exponent forms are rejected. Returns the block header, hash, tx count, and transaction summary.
 - **`onxc_blockByHash`**: `[hashHex]` -> block by `32`-byte SHA-3-256 hex hash (requires indexed `BlockStore` for historical lookups beyond RAM window).
 - **`onxc_getTransactionByHash` / `eth_getTransactionByHash`**: `[txHashHex]` -> persisted transaction details (`BlockHeight` / sender / amount / nonce / status).
 - **`onxc_getTransactionReceipt` / `eth_getTransactionReceipt`**: `[txHashHex]` -> indexed execution receipt (`gasUsed`, `effectiveGasPrice`, `status`, `error`). Fails closed when a block lacks receipt execution metadata instead of fabricating success.

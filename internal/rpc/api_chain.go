@@ -93,48 +93,9 @@ func (a *API) recentBlocks(req *Request) *Response {
 }
 
 func (a *API) blockByHeight(req *Request) *Response {
-	var height uint64
-	var intParams []uint64
-	if err := json.Unmarshal(req.Params, &intParams); err == nil && len(intParams) > 0 {
-		height = intParams[0]
-	} else {
-		var rawParams []interface{}
-		if err := json.Unmarshal(req.Params, &rawParams); err == nil && len(rawParams) > 0 {
-			switch v := rawParams[0].(type) {
-			case float64:
-				if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v >= float64(math.MaxUint64) || math.Trunc(v) != v {
-					return errResponse(req.ID, CodeInvalidParams, "height must be a non-negative integer")
-				}
-				height = uint64(v)
-			case string:
-				switch v {
-				case "latest", "finalized", "safe":
-					if h := a.engineHeight(); h > 0 {
-						height = h - 1
-					}
-				case "earliest":
-					height = 0
-				default:
-					if len(v) >= 2 && (v[:2] == "0x" || v[:2] == "0X") {
-						parsed, err := strconv.ParseUint(v[2:], 16, 64)
-						if err != nil {
-							return errResponse(req.ID, CodeInvalidParams, "invalid hex height: "+err.Error())
-						}
-						height = parsed
-					} else {
-						parsed, err := strconv.ParseUint(v, 10, 64)
-						if err != nil {
-							return errResponse(req.ID, CodeInvalidParams, "invalid height string: "+err.Error())
-						}
-						height = parsed
-					}
-				}
-			default:
-				return errResponse(req.ID, CodeInvalidParams, "params: [height uint64|string]")
-			}
-		} else {
-			return errResponse(req.ID, CodeInvalidParams, "params: [height uint64]")
-		}
+	height, ok := parseBlockHeight(req.Params, a.engineHeight)
+	if !ok {
+		return errResponse(req.ID, CodeInvalidParams, "invalid block height")
 	}
 	blk := a.lookupBlockByHeight(height)
 	if blk == nil {

@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,8 +14,8 @@ import (
 
 func validateHTTPURL(raw string) (string, error) {
 	u, err := url.ParseRequestURI(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", fmt.Errorf("invalid http(s) URL: %q", raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" {
+		return "", errors.New("invalid probe URL")
 	}
 	return u.String(), nil
 }
@@ -52,16 +54,22 @@ func runHealthcheck(rawURL string) error {
 		return fmt.Errorf("request creation failed: %w", err)
 	}
 
-	client := http.Client{Timeout: 3 * time.Second}
+	client := http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	// #nosec G704 -- operator-configured RPC healthcheck URL validated above
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("node unreachable: %w", err)
+		return errors.New("node unreachable")
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("unexpected status: %d", resp.StatusCode)
+	}
+	const maxProbeBytes = 32
+	expected := map[string]string{"/healthz": "ok", "/livez": "alive", "/readyz": "ready"}[req.URL.Path]
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProbeBytes+1))
+	if err != nil || len(body) > maxProbeBytes || expected == "" || strings.TrimSpace(string(body)) != expected {
+		return errors.New("invalid probe response")
 	}
 	return nil
 }

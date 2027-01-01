@@ -151,3 +151,16 @@ func TestRPC_FeeEstimate(t *testing.T) {
 		t.Errorf("unexpected error: %v", err)
 	}
 }
+
+func TestBlockHeightRejectsNull(t *testing.T) {
+	t.Run("Given null, When requesting a block, Then reject the height", func(t *testing.T) {
+		// Given
+		ts, _ := buildTestHandler(t)
+		// When
+		failure := rpcCallErr(t, ts, "onxc_blockByHeight", []any{nil})
+		// Then
+		if failure == nil || failure.Code != rpc.CodeInvalidParams {
+			t.Fatalf("expected invalid params, got %v", failure)
+		}
+	})
+}
